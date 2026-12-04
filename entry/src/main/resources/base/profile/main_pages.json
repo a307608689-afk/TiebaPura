@@ -19,6 +19,7 @@
     "pages/GoodCategoryPage",
     "pages/UsageHabitsPage",
     "pages/AutoSignSettings",
-    "pages/SettingsMore"
+    "pages/SettingsMore",
+    "pages/AccountManager"
   ]
 }

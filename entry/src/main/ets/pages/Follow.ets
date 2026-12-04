@@ -20,6 +20,7 @@ import { TiebaService } from '../service/TiebaService';
 import { AuthManager } from '../service/AuthManager';
 import { CacheManager } from '../cache/CacheManager';
 import { CACHE_KEY, CACHE_TTL } from '../common/Constants';
+import { accountKey } from '../service/AccountScope';
 import { FollowItem } from '../model/DataModel';
 import { Theme, Spacing, Radius, isDarkMode, ImmBlur, ImmMaterial, MaterialManager, fs, tabletTopFadeStop } from '../common/Theme';
 import { LoadingView, EmptyView, ErrorView } from '../components/CommonComponents';
@@ -69,7 +70,7 @@ struct Follow {
   async loadFollows(): Promise<void> {
     this.loadState = LoadState.Loading;
     try {
-      const cached = await CacheManager.getInstance().getWithTtl<FollowItem[]>(CACHE_KEY.FOLLOW_LIST);
+      const cached = await CacheManager.getInstance().getWithTtl<FollowItem[]>(accountKey(CACHE_KEY.FOLLOW_LIST));
       if (cached && cached.length > 0) {
         this.follows = cached;
         this.loadState = LoadState.Success;
@@ -78,7 +79,7 @@ struct Follow {
       if (result.list.length > 0) {
         this.follows = result.list;
         this.loadState = LoadState.Success;
-        await CacheManager.getInstance().putWithTtl(CACHE_KEY.FOLLOW_LIST, result.list, CACHE_TTL.FOLLOW_LIST);
+        await CacheManager.getInstance().putWithTtl(accountKey(CACHE_KEY.FOLLOW_LIST), result.list, CACHE_TTL.FOLLOW_LIST);
       } else if (this.follows.length === 0) {
         this.loadState = LoadState.Empty;
       }

@@ -88,6 +88,15 @@ export struct MineTab {
     this.fontScale = AppStorage.get<number>('fontScale') ?? 1.0;
   }
 
+  /** 账号管理行副标题：当前账号 + 其它账号数量（未登录显示引导） */
+  private accountSubtitle(): string {
+    const total: number = AuthManager.getInstance().getAccounts().length;
+    if (!this.loggedIn) {
+      return total > 0 ? `未登录 · 已保存 ${total} 个账号` : '管理登录的账号';
+    }
+    return total > 1 ? `${this.userName} · 另有 ${total - 1} 个账号` : '管理登录的账号';
+  }
+
   private statText(value: number): string {
     if (this.statsLoading) {
       return '…';
@@ -436,6 +445,12 @@ export struct MineTab {
             this.getUIContext().getPromptAction().showToast({ message: '页面打开失败，请稍后重试' });
           });
         })
+
+          this.MineEntry($r('sys.symbol.person'), '账号管理', this.accountSubtitle(), () => {
+            this.getUIContext().getRouter().pushUrl({ url: 'pages/AccountManager' }).catch(() => {
+              this.getUIContext().getPromptAction().showToast({ message: '页面打开失败，请稍后重试' });
+            });
+          })
 
           if (this.loggedIn) {
             Button('退出登录')

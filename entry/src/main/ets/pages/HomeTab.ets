@@ -32,6 +32,7 @@ import {
   IMMERSIVE_EXTRA_SPRING_RESPONSE, IMMERSIVE_EXTRA_SPRING_DAMPING
 } from '../common/ImmersiveReadSensor';
 import { FollowFeedStore, POOL_HIGH, sortThreadsByTimeDesc } from '../service/FollowFeedStore';
+import { accountKey } from '../service/AccountScope';
 import { HistoryStore } from '../service/HistoryStore';
 import { FollowItem, PagedResult, ThreadItem, PersonalContentItem } from '../model/DataModel';
 import { Theme, Spacing, Radius, Breakpoint, CARD_COLUMNS_KEY, isDarkMode, ImmBlur, ImmMaterial, fs, isWideBarDevice, isLargeFoldDevice, isWideFormDevice as detectWideFormDevice, readColumnMode, overrideColumns, isLargeScreenForm, isWideBarFullscreen } from '../common/Theme';
@@ -669,8 +670,8 @@ export struct HomeTab {
     this.loggedIn = AuthManager.getInstance().isLogin();
     // 登录账号变化：关注吧集合失效（仅推荐关注的吧 需按新账号重新拉取）
     this.followForumNamesLoaded = false;
-    // 换号：引擎三件套（游标/池/已消费）全清落盘，下个账号从零供给
-    this.followFeed.resetAll().catch((_e: Error): void => {});
+    // 换号：引擎三件套已按账号隔离落盘，这里丢弃上一账号的内存态并按新账号重新加载（进度不丢）
+    this.followFeed.reloadForAccount().catch((_e: Error): void => {});
     // 会话级去重（正常模式）一并清空
     this.clearSessionDedup();
     // 关注动态按账号隔离：换号/登出后失效，下次进入重新拉取，避免展示上一账号的关注帖
@@ -683,6 +684,13 @@ export struct HomeTab {
     this.homePrefetchGate.reset();
     // 推荐流「仅关注吧」过滤依赖账号关注集合：同样失效，切回推荐页时按新账号重新加载
     this.recommendLoaded = false;
+    // 换号软重启后的首页重载：跨账号缓存已由 AccountSwitcher 清空，这里丢弃内存中的上一账号列表，
+    // 按新账号重新拉取。冷启动首次 tick（homeInitDone=false）跳过，避免与 startBoot 双请求。
+    if (this.homeInitDone && this.homeFeed === HomeFeed.Recommended) {
+      this.threads = [];
+      this.loadState = LoadState.Loading;
+      this.loadHomeThreads(false, false).catch((_e: Error): void => {});
+    }
   }
 
   /** 宿主 onPageShow：从详情页返回时用实时昵称回填当前列表（不重新请求网络） */
@@ -1707,7 +1715,7 @@ export struct HomeTab {
       if (!forceRefresh) {
         // 方案B：过期缓存也先显示，冷启动同样秒开；冷启动不再后台刷新，等用户主动操作
         // 仅关注模式同样缓存直出（缓存内容即上次过滤加载的结果），避免冷启动重复网络加载
-        const cached = await CacheManager.getInstance().getWithTtlAllowStale<ThreadItem[]>(CACHE_KEY.THREAD_LIST);
+        const cached = await CacheManager.getInstance().getWithTtlAllowStale<ThreadItem[]>(accountKey(CACHE_KEY.THREAD_LIST));
         if (cached && cached.data.length > 0) {
           // 缓存直出的内容同样登记进会话级去重（后续翻页不再重复这些 tid）
           this.rememberShown(cached.data);
@@ -1763,7 +1771,7 @@ export struct HomeTab {
       if (list.length > 0) {
         this.enrichHomeInBackground(list);
         // 落盘改走合并 + 滚动空闲调度：不再 await，避免首屏渲染帧上做全表序列化 + flush
-        this.scheduleCacheWrite(CACHE_KEY.THREAD_LIST, list, CACHE_TTL.THREAD_LIST);
+        this.scheduleCacheWrite(accountKey(CACHE_KEY.THREAD_LIST), list, CACHE_TTL.THREAD_LIST);
       }
       this.kickPoolRefill();
     } catch (e) {
@@ -1812,7 +1820,7 @@ export struct HomeTab {
       this.homeHasMore = this.threads.length > 0;
       this.homeStalledPages = 0;
       this.enrichHomeInBackground(this.threads);
-      this.scheduleCacheWrite(CACHE_KEY.THREAD_LIST, this.threads, CACHE_TTL.THREAD_LIST);
+      this.scheduleCacheWrite(accountKey(CACHE_KEY.THREAD_LIST), this.threads, CACHE_TTL.THREAD_LIST);
     } catch (e) {
       // 静默刷新失败保留缓存内容展示，仅记录日志
       console.info(`[HomeTab] home silent refresh fail: ${(e as Error).message}`);
@@ -1963,7 +1971,7 @@ export struct HomeTab {
         // 新增项的昵称后台校准，不阻塞翻页
         this.enrichHomeInBackground(appended);
         // 去 await：落盘不再占住翻页帧，homeLoadingMore 锁也能更早释放（触底反馈更跟手）
-        this.scheduleCacheWrite(CACHE_KEY.THREAD_LIST, this.threads, CACHE_TTL.THREAD_LIST);
+        this.scheduleCacheWrite(accountKey(CACHE_KEY.THREAD_LIST), this.threads, CACHE_TTL.THREAD_LIST);
       } else {
         // 补货/翻页均无新内容：只允许少量连续空轮，随后保护性停止，
         // 避免无限请求（正常模式可能返回重复页；仅关注吧模式可能关注吧帖子已枯竭）。

@@ -25,6 +25,7 @@ import { AutoSignManager, AutoSignProgress, AutoSignStage, AutoSignResult } from
 import { AutoSignNotifier } from '../service/AutoSignNotifier';
 import { CacheManager } from '../cache/CacheManager';
 import { CACHE_KEY, CACHE_TTL } from '../common/Constants';
+import { accountKey } from '../service/AccountScope';
 import { FollowItem, PersonalContentItem } from '../model/DataModel';
 import { Theme, Spacing, Radius, isDarkMode, setDarkMode, fs, ImmMaterial, isWideBarDevice, isLargeFoldDevice, overlayCardWidth, isWideFormDevice as detectWideFormDevice, readColumnMode, overrideColumns, isLargeScreenForm, isWideBarFullscreen } from '../common/Theme';
 import { Haptic } from '../common/Haptic';
@@ -764,7 +765,7 @@ export struct ForumsTab {
         if (this.follows.length === 0) {
           this.forumState = LoadState.Empty;
         }
-        CacheManager.getInstance().putWithTtl(CACHE_KEY.FOLLOW_LIST, this.follows, CACHE_TTL.FOLLOW_LIST).catch(() => {
+        CacheManager.getInstance().putWithTtl(accountKey(CACHE_KEY.FOLLOW_LIST), this.follows, CACHE_TTL.FOLLOW_LIST).catch(() => {
         });
       }
       if (this.isForumPinned(name)) {
@@ -815,7 +816,7 @@ export struct ForumsTab {
         this.forumState = list.length > 0 ? LoadState.Success : LoadState.Empty;
       }
       if (list.length > 0) {
-        await CacheManager.getInstance().putWithTtl(CACHE_KEY.FOLLOW_LIST, list, CACHE_TTL.FOLLOW_LIST);
+        await CacheManager.getInstance().putWithTtl(accountKey(CACHE_KEY.FOLLOW_LIST), list, CACHE_TTL.FOLLOW_LIST);
       }
       // 新关注吧可能补齐足迹头像
       this.enrichRecentAvatars();
@@ -935,7 +936,7 @@ export struct ForumsTab {
     this.forumState = LoadState.Loading;
     this.loadForumPrefs();
     try {
-      const cached = await CacheManager.getInstance().getWithTtl<FollowItem[]>(CACHE_KEY.FOLLOW_LIST);
+      const cached = await CacheManager.getInstance().getWithTtl<FollowItem[]>(accountKey(CACHE_KEY.FOLLOW_LIST));
       if (cached && cached.length > 0) {
         this.follows = cached;
         this.syncFollows();
@@ -947,7 +948,7 @@ export struct ForumsTab {
       this.syncFollows();
       this.forumState = list.length > 0 ? LoadState.Success : LoadState.Empty;
       if (list.length > 0) {
-        await CacheManager.getInstance().putWithTtl(CACHE_KEY.FOLLOW_LIST, list, CACHE_TTL.FOLLOW_LIST);
+        await CacheManager.getInstance().putWithTtl(accountKey(CACHE_KEY.FOLLOW_LIST), list, CACHE_TTL.FOLLOW_LIST);
       }
       // 关注列表已就绪：补齐足迹头像（先查关注吧，仍缺的再按吧名拉取并回写历史缓存）
       this.enrichRecentAvatars();
@@ -1110,7 +1111,7 @@ export struct ForumsTab {
       if (ok) {
         this.pinnedForums = this.pinnedForums.filter((n: string) => n !== target.forumName);
         this.savePinnedForums();
-        await CacheManager.getInstance().putWithTtl(CACHE_KEY.FOLLOW_LIST, this.follows, CACHE_TTL.FOLLOW_LIST);
+        await CacheManager.getInstance().putWithTtl(accountKey(CACHE_KEY.FOLLOW_LIST), this.follows, CACHE_TTL.FOLLOW_LIST);
         Haptic.light();
         this.toast(`已取关「${target.forumName}」`);
       } else {

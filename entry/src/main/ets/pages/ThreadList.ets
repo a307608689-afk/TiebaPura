@@ -28,6 +28,7 @@ import { ThreadItem, ForumHeaderInfo, ForumSearchData, ThreadDetail, PagedResult
 import { Theme, Spacing, Radius, Breakpoint, CARD_COLUMNS_KEY, isDarkMode, ImmBlur, ImmMaterial, MaterialManager, fs, isWideBarDevice, isLargeFoldDevice, isWideFormDevice as detectWideFormDevice, readColumnMode, overrideColumns, isLargeScreenForm, isWideBarFullscreen } from '../common/Theme';
 import { CacheManager } from '../cache/CacheManager';
 import { CACHE_KEY, CACHE_TTL } from '../common/Constants';
+import { accountKey } from '../service/AccountScope';
 import { Haptic } from '../common/Haptic';
 import { PrefetchGate } from '../common/PrefetchGate';
 import {
@@ -999,7 +1000,7 @@ struct ThreadList {
       await TiebaService.getInstance().toggleFollow(this.forumName, !wasLiked, fid);
       // 关注/取关成功：失效关注列表缓存（30min TTL 旧快照会兜底旧数据）+ 广播进吧页。
       // 携带变更内容（吧名/关注态/头像/fid）：服务端关注列表接口有延迟，进吧页先乐观呈现再对账
-      CacheManager.getInstance().delete(CACHE_KEY.FOLLOW_LIST).catch(() => {});
+      CacheManager.getInstance().delete(accountKey(CACHE_KEY.FOLLOW_LIST)).catch(() => {});
       AppStorage.setOrCreate<string>('forumFollowsChangeName', this.forumName);
       AppStorage.setOrCreate<string>('forumFollowsChangeFollowed', wasLiked ? '0' : '1');
       AppStorage.setOrCreate<string>('forumFollowsChangeAvatar', this.forumInfo.avatar);

@@ -27,12 +27,14 @@
  * - Consumed：已展示 tid 记录（FIFO 封顶 + TTL 过期），跨重启持久化，
  *   重启/隔天后看过的帖不再回推——治「一段时间内刷出重复贴」的根。
  *
- * 三件套全部经 CacheManager 落盘；换号 resetAll 全清，切开关不清任何去重状态。
+ * 三件套全部经 CacheManager 落盘，且按账号隔离（key 后缀走 accountKey）：
+ * 换号 reloadForAccount 切到该账号自己的三件套（来回切进度不丢），切开关不清任何去重状态。
  */
 
 import { CacheManager } from '../cache/CacheManager';
 import { ThreadItem } from '../model/DataModel';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { accountKey } from './AccountScope';
 
 const TAG: string = 'FollowFeedStore';
 
@@ -56,9 +58,13 @@ export const CONSUMED_TTL_MS: number = 7 * 24 * 3600 * 1000;
 /** 进池年龄下限：超过 7 天的旧帖不进池（防「挖坟感」） */
 export const THREAD_MAX_AGE_MS: number = 7 * 24 * 3600 * 1000;
 
-const KEY_CURSORS: string = 'followfeed_cursors_v1';
-const KEY_CONSUMED: string = 'followfeed_consumed_v1';
-const KEY_POOL: string = 'followfeed_pool_v1';
+/**
+ * 关注流引擎三件套的落盘 base 键。
+ * 实际读写一律经 accountKey() 加账号后缀：`<base>_<uid>`（游客为 `<base>_guest`）。
+ */
+export const KEY_CURSORS: string = 'followfeed_cursors_v1';
+export const KEY_CONSUMED: string = 'followfeed_consumed_v1';
+export const KEY_POOL: string = 'followfeed_pool_v1';
 
 /** 解析帖子时间字符串 → 毫秒时间戳（兼容秒级/毫秒级数字与格式化字符串），失败返回 0 */
 export function threadTs(createTime: string): number {
@@ -131,6 +137,8 @@ export class FollowFeedStore {
   /** 补货连续零进度轮数（>=2 视为枯竭，熔断停止） */
   private zeroRounds: number = 0;
   private saveScheduled: boolean = false;
+  /** 防抖落盘定时器句柄（切号时必须取消，否则会把上一账号的数据写进新账号的键） */
+  private saveTimer: number = -1;
 
   /** 注入单吧拉取器（宿主页组装：fetchForumFeedOnce + 超时包装） */
   setFetcher(f: BarFetcher): void {
@@ -157,7 +165,7 @@ export class FollowFeedStore {
     try {
       const cm: CacheManager = CacheManager.getInstance();
       const now: number = Date.now();
-      const cursorsRaw: string | undefined = await cm.get(KEY_CURSORS);
+      const cursorsRaw: string | undefined = await cm.get(accountKey(KEY_CURSORS));
       if (cursorsRaw !== undefined && cursorsRaw.length > 0) {
         const entries: CursorEntry[] = JSON.parse(cursorsRaw) as CursorEntry[];
         for (const e of entries) {
@@ -172,7 +180,7 @@ export class FollowFeedStore {
           this.cursors.set(e.name, c);
         }
       }
-      const consumedRaw: string | undefined = await cm.get(KEY_CONSUMED);
+      const consumedRaw: string | undefined = await cm.get(accountKey(KEY_CONSUMED));
       if (consumedRaw !== undefined && consumedRaw.length > 0) {
         const entries: ConsumedEntry[] = JSON.parse(consumedRaw) as ConsumedEntry[];
         for (const e of entries) {
@@ -187,7 +195,7 @@ export class FollowFeedStore {
           this.consumedQueue.push(e.tid);
         }
       }
-      const poolRaw: string | undefined = await cm.get(KEY_POOL);
+      const poolRaw: string | undefined = await cm.get(accountKey(KEY_POOL));
       if (poolRaw !== undefined && poolRaw.length > 0) {
         const payload: PoolPayload = JSON.parse(poolRaw) as PoolPayload;
         if (payload && Array.isArray(payload.data)) {
@@ -386,7 +394,10 @@ export class FollowFeedStore {
     }
   }
 
-  /** 换号全清：内存三件套 + 落盘键一并删除 */
+  /**
+   * 全清「当前账号」的三件套（内存 + 落盘）。
+   * 换号不要用本方法（会把新账号刚加载的数据又清掉）—— 换号用 reloadForAccount。
+   */
   async resetAll(): Promise<void> {
     this.cursors.clear();
     this.pool = [];
@@ -396,9 +407,9 @@ export class FollowFeedStore {
     this.zeroRounds = 0;
     try {
       const cm: CacheManager = CacheManager.getInstance();
-      await cm.delete(KEY_CURSORS);
-      await cm.delete(KEY_CONSUMED);
-      await cm.delete(KEY_POOL);
+      await cm.delete(accountKey(KEY_CURSORS));
+      await cm.delete(accountKey(KEY_CONSUMED));
+      await cm.delete(accountKey(KEY_POOL));
     } catch (e) {
       hilog.error(0x0000, TAG, 'resetAll error: %{public}s', JSON.stringify(e));
     }
@@ -477,10 +488,32 @@ export class FollowFeedStore {
       return;
     }
     this.saveScheduled = true;
-    setTimeout(() => {
+    this.saveTimer = setTimeout(() => {
       this.saveScheduled = false;
+      this.saveTimer = -1;
       this.persist();
     }, 1500);
+  }
+
+  /**
+   * 切号：丢弃内存中的上一账号三件套，并按新账号重新加载落盘数据。
+   * 必须在 activeUid 已切换之后调用（键后缀由 accountKey 实时求值）。
+   */
+  async reloadForAccount(): Promise<void> {
+    this.cursors.clear();
+    this.pool = [];
+    this.poolTids.clear();
+    this.consumed.clear();
+    this.consumedQueue = [];
+    this.zeroRounds = 0;
+    this.refilling = false;
+    this.saveScheduled = false;
+    if (this.saveTimer !== -1) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = -1;
+    }
+    this.loaded = false;
+    await this.load();
   }
 
   private async persist(): Promise<void> {
@@ -494,7 +527,7 @@ export class FollowFeedStore {
         };
         cursorEntries.push(e);
       });
-      await cm.put(KEY_CURSORS, JSON.stringify(cursorEntries));
+      await cm.put(accountKey(KEY_CURSORS), JSON.stringify(cursorEntries));
       const consumedEntries: ConsumedEntry[] = [];
       this.consumedQueue.forEach((tid: string): void => {
         const ts: number | undefined = this.consumed.get(tid);
@@ -503,9 +536,9 @@ export class FollowFeedStore {
           consumedEntries.push(e);
         }
       });
-      await cm.put(KEY_CONSUMED, JSON.stringify(consumedEntries));
+      await cm.put(accountKey(KEY_CONSUMED), JSON.stringify(consumedEntries));
       const payload: PoolPayload = { data: this.pool, savedAt: Date.now() };
-      await cm.put(KEY_POOL, JSON.stringify(payload));
+      await cm.put(accountKey(KEY_POOL), JSON.stringify(payload));
     } catch (e) {
       hilog.error(0x0000, TAG, 'persist error: %{public}s', JSON.stringify(e));
     }

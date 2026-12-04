@@ -460,4 +460,27 @@ export class CacheManager {
       hilog.error(0x0000, TAG, 'delete error: %{public}s', JSON.stringify(e));
     }
   }
+
+  /**
+   * 按前缀删除全部条目（切号时清理「无账号维度」的详情缓存等）。
+   * 低频操作（切号 / 升级清理），逐条删除可接受；失败不抛错。
+   */
+  async deleteByPrefix(prefix: string): Promise<void> {
+    await this.waitReady();
+    if (this.store === null) {
+      return;
+    }
+    try {
+      const all = await this.store.getAll() as Record<string, preferences.ValueType>;
+      const keys: string[] = Object.keys(all);
+      for (const key of keys) {
+        if (key.startsWith(prefix)) {
+          await this.store.delete(key);
+        }
+      }
+      this.scheduleFlush();
+    } catch (e) {
+      hilog.error(0x0000, TAG, 'deleteByPrefix error: %{public}s', JSON.stringify(e));
+    }
+  }
 }

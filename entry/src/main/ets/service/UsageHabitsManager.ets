@@ -22,6 +22,7 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { CacheManager } from '../cache/CacheManager';
 import { CACHE_KEY } from '../common/Constants';
 import { isWideBarFlatDevice } from '../common/Theme';
+import { accountKey } from './AccountScope';
 
 const TAG: string = 'UsageHabitsManager';
 
@@ -120,8 +121,8 @@ export class UsageHabitsManager {
         const cache = CacheManager.getInstance();
         await cache.init(this.context);
         await cache.put(CACHE_KEY.HOME_ONLY_FOLLOW, enabled ? '1' : '0');
-        // 开关状态变化后旧缓存（可能未过滤/已过滤）不再可信，直接清除
-        await cache.delete(CACHE_KEY.THREAD_LIST);
+        // 开关状态变化后旧缓存（可能未过滤/已过滤）不再可信，直接清除（当前账号的推荐流缓存）
+        await cache.delete(accountKey(CACHE_KEY.THREAD_LIST));
       }
     } catch (e) {
       // 忽略持久化错误

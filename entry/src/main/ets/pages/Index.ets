@@ -19,6 +19,8 @@
 ﻿import { common, ConfigurationConstant, Want } from '@kit.AbilityKit';
 import { curves } from '@kit.ArkUI';
 import { AuthManager } from '../service/AuthManager';
+import { AccountSwitcher } from '../service/AccountSwitcher';
+import { accountKey, cleanupLegacyAccountCaches } from '../service/AccountScope';
 import { FontSizeManager } from '../service/FontSizeManager';
 import { UsageHabitsManager } from '../service/UsageHabitsManager';
 import { TiebaService } from '../service/TiebaService';
@@ -338,6 +340,8 @@ struct Index {
       UsageHabitsManager.getInstance().init(this.getUIAbilityContext()),
     ]);
     this.refreshLoginState();
+    // P2：一次性清理按账号隔离之前遗留的无后缀缓存键（幂等，升级首启后即无残留）
+    cleanupLegacyAccountCaches().catch((_e: Error): void => {});
     // 进吧页已抽为自含组件（挂载即加载）：这里仅同步关注吧快照，供「我的」页关注吧统计使用
     this.loadFollowsForMine();
     if (this.loggedIn) {
@@ -362,14 +366,14 @@ struct Index {
       return;
     }
     try {
-      const cached = await CacheManager.getInstance().getWithTtl<FollowItem[]>(CACHE_KEY.FOLLOW_LIST);
+      const cached = await CacheManager.getInstance().getWithTtl<FollowItem[]>(accountKey(CACHE_KEY.FOLLOW_LIST));
       if (cached && cached.length > 0) {
         this.follows = cached;
       }
       const result = await TiebaService.getInstance().fetchFollowList(1);
       if (result.list.length > 0) {
         this.follows = result.list;
-        await CacheManager.getInstance().putWithTtl(CACHE_KEY.FOLLOW_LIST, result.list, CACHE_TTL.FOLLOW_LIST);
+        await CacheManager.getInstance().putWithTtl(accountKey(CACHE_KEY.FOLLOW_LIST), result.list, CACHE_TTL.FOLLOW_LIST);
       }
     } catch (e) {
       // 快照加载失败不阻断启动
@@ -503,7 +507,9 @@ struct Index {
 
   /** 我的页退出登录（由 MineTab 回调触发）：登出→全局登录态刷新→清统计；进吧页已自管，无需再清 forumState */
   private handleMineLogout(): void {
-    AuthManager.getInstance().logout().then(() => {
+    AuthManager.getInstance().logout().then(async () => {
+      // 登出也属于账号态变化：清掉无账号维度的跨账号缓存，避免游客态复用上一账号的首页流
+      await AccountSwitcher.getInstance().notifyAccountChanged();
       this.refreshLoginState();
       this.userStats = { postCount: -1, agreeCount: -1 };
       this.followUserCount = -1;

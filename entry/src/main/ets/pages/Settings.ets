@@ -18,7 +18,7 @@
 
 import { common, Want } from '@kit.AbilityKit';
 import { AuthManager } from '../service/AuthManager';
-import { TiebaService } from '../service/TiebaService';
+import { AccountSwitcher } from '../service/AccountSwitcher';
 import { PRIVACY_POLICY_URL } from '../common/Constants';
 import { Theme, Spacing, Radius, isDarkMode, ImmBlur, ImmMaterial, MaterialManager, fs, tabletTopFadeStop } from '../common/Theme';
 
@@ -77,10 +77,6 @@ struct Settings {
     }
   }
 
-  private openItem(item: string): void {
-    this.getUIContext().getPromptAction().showToast({ message: `${item} 即将开放` });
-  }
-
   /** 打开完整隐私政策：与首启同意弹窗、应用市场「隐私政策网址」共用同一份在线政策（PRIVACY_POLICY_URL） */
   private openPrivacyPolicy(): void {
     const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -96,7 +92,8 @@ struct Settings {
 
   private async handleLogout(): Promise<void> {
     await AuthManager.getInstance().logout();
-    TiebaService.getInstance().invalidateStokenCache();
+    // 账号态变化统一收口：STOKEN 失效 + 跨账号缓存清理 + 广播（原实现只清了 STOKEN，属半套）
+    await AccountSwitcher.getInstance().notifyAccountChanged();
     this.loadUserInfo();
     this.getUIContext().getPromptAction().showToast({ message: '已退出登录' });
   }
@@ -310,11 +307,10 @@ struct Settings {
     .borderRadius(Radius.lg)
     .margin({ bottom: Spacing.lg })
     .onClick(() => {
-      if (!this.loggedIn) {
-        this.getUIContext().getRouter().pushUrl({ url: 'pages/Login' }).catch(() => {});
-      } else {
-        this.openItem('账号管理');
-      }
+      // 账号管理：已登录 / 未登录都进管理页（未登录显示空态 + 添加账号引导）
+      this.getUIContext().getRouter().pushUrl({ url: 'pages/AccountManager' }).catch(() => {
+        this.getUIContext().getPromptAction().showToast({ message: '账号管理打开失败，请稍后重试' });
+      });
     })
   }
 

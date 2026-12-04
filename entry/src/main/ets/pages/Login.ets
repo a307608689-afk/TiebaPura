@@ -19,6 +19,7 @@
 import { webview } from '@kit.ArkWeb';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { AuthManager } from '../service/AuthManager';
+import { AccountSwitcher } from '../service/AccountSwitcher';
 import { TiebaService } from '../service/TiebaService';
 import { UserInfo } from '../model/DataModel';
 import { Theme, Spacing, Radius, isDarkMode, ImmBlur, ImmMaterial, MaterialManager, fs } from '../common/Theme';
@@ -56,6 +57,13 @@ struct Login {
       webview.WebCookieManager.setLazyInitializeWebEngine(true);
     } catch (e) {
       // Web 引擎已初始化时无需重复设置。
+    }
+    // 多账号：进登录页先清空 WebView 登录态。
+    // 不清的话 passport 会直接带出上一个账号的网页登录态，点「添加账号」会静默变成重登旧号。
+    try {
+      webview.WebCookieManager.clearAllCookiesSync();
+    } catch (e) {
+      // 清理失败不阻断登录，仅可能沿用旧网页登录态
     }
   }
 
@@ -196,6 +204,8 @@ struct Login {
         isLogin: true,
       };
       await AuthManager.getInstance().setUserInfo(info);
+      // 账号已归属并在 AuthManager 内设为活跃：统一走切号副作用（STOKEN 失效 + 跨账号缓存清理 + 广播）
+      await AccountSwitcher.getInstance().notifyAccountChanged();
       this.getUIContext().getPromptAction().showToast({ message: user ? `登录成功：${user.name}` : '登录成功' });
       this.getUIContext().getRouter().back();
     } catch (e) {
