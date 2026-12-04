@@ -21,8 +21,11 @@ import { common, Want } from '@kit.AbilityKit';
 import { display } from '@kit.ArkUI';
 import { pasteboard, BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { TiebaService } from '../service/TiebaService';
+import { AuthManager } from '../service/AuthManager';
+import { ReplySheet, ReplyAnchor } from '../components/ReplySheet';
 import { Theme, Spacing, Radius, isDarkMode, ImmBlur, ImmMaterial, MaterialManager, fs, Breakpoint, tabletTopFadeStop, isWideBarDevice, isLargeFoldDevice, overlayCardWidth, isWideFormDevice as detectWideFormDevice } from '../common/Theme';
 import { LoadingView, EmptyView, ErrorView } from '../components/CommonComponents';
+import { MentionCandidate } from '../components/ReplySheet';
 import { EmojiLoader } from '../network/EmojiLoader';
 import { PerfTrace } from '../common/PerfTrace';
 import image from '@ohos.multimedia.image';
@@ -107,6 +110,14 @@ struct SubPostDetail {
   @State errorMsg: string = '';
   @State isDark: boolean = isDarkMode();
   @State loading: boolean = false;
+  // ===== 楼中楼回复面板（P3.7：详情页接入回复能力）=====
+  @State replyShow: boolean = false;
+  @State replyPid: string = '';
+  @State replyAuthor: string = '';
+  @State replyUid: string = '';
+  @State replySubPid: string = '';
+  @State replyMode: string = 'comment';
+  @State replyAnchor: ReplyAnchor = { x: 120, y: 700, width: 296, height: 46 };
   // API26+ 真机沉浸光感：materialSupported 为 true 时 build 走官方 Navigation 标题栏槽位
   // （返回钮 / 吧名胶囊吃 systemMaterial）；其余环境走原自绘悬浮顶栏兜底。
   @State materialSupported: boolean = false;
@@ -572,6 +583,79 @@ struct SubPostDetail {
     }, 2600);
   }
 
+  /** 回复面板 anchor：底部居中的玻璃条矩形（morph 起点） */
+  private replyBarRect(): ReplyAnchor {
+    const w: number = Math.min(this.currentWidth - 48, 343);
+    return { x: (this.currentWidth - w) / 2, y: this.pageHeight - 92, width: w, height: 46 };
+  }
+
+  /** 打开楼中楼回复面板：pid=父楼层（楼中楼挂在其下），subPostPid 非空 = 回复某条评论（A2） */
+  private openReplyPanel(pid: string, author: string, replyUid: string = '', subPostPid: string = ''): void {
+    if (this.tid.length === 0 || pid.length === 0) {
+      this.getUIContext().getPromptAction().showToast({ message: '帖子信息暂不可用' });
+      return;
+    }
+    if (!AuthManager.getInstance().isLogin()) {
+      this.getUIContext().getPromptAction().showToast({ message: '请先登录贴吧账号' });
+      return;
+    }
+    this.replyPid = pid;
+    this.replyAuthor = author;
+    this.replyUid = replyUid;
+    this.replySubPid = subPostPid;
+    this.replyMode = 'comment';
+    this.replyAnchor = this.replyBarRect();
+    this.replyShow = true;
+  }
+
+  /** 详情页回复条矩形内文案（回复对象不同时反馈到占位） */
+  private replyBarText(): string {
+    if (this.replyAuthor.length > 0) {
+      return `回复 @${this.replyAuthor}…`;
+    }
+    return '写回复…';
+  }
+
+  /** 发布成功热刷新（详情页）：新评论 append 到列表 + 总数 +1，界面无感更新 */
+  private onReplyPanelSent(kind: string, newPid: string, content: string): void {
+    if (kind !== 'comment') {
+      return;
+    }
+    const user = AuthManager.getInstance().getUser();
+    const author: string = user !== null && user.name !== undefined && user.name.length > 0 ? user.name : '我';
+    const newComment: CommentItem = {
+      commentId: newPid,
+      author: author,
+      authorAvatar: user !== null && user.avatar !== undefined ? user.avatar : '',
+      authorId: user !== null ? user.userId : '',
+      parentPostId: this.replyPid,
+      content: content,
+      createTime: '刚刚',
+      isAuthor: false,
+    };
+    this.commentsState = [...this.commentsState, newComment];
+    if (this.detail !== null) {
+      this.detail.total = this.detail.total + 1;
+    }
+  }
+
+  /** 详情页评论作者去重（@ 面板候选，P3.7 体验补齐） */
+  private replyMentionCandidates(): MentionCandidate[] {
+    const list: MentionCandidate[] = [];
+    const seen: string[] = [];
+    for (const c of this.commentsState) {
+      const n: string = (c.author ?? '').trim();
+      if (n.length > 0 && seen.indexOf(n) === -1) {
+        seen.push(n);
+        list.push({ name: n, avatar: c.authorAvatar ?? '' });
+      }
+      if (list.length >= 50) {
+        break;
+      }
+    }
+    return list;
+  }
+
   build() {
     if (SUBPOST_OFFICIAL_TITLE_BAR && this.materialSupported) {
       // 官方槽位路径：Navigation + 自定义 title（height 固定 98，与改造前悬浮顶栏几何一致）
@@ -632,8 +716,8 @@ struct SubPostDetail {
               .scrollBar(BarState.Off)
               .clip(false)
               .edgeEffect(EdgeEffect.Spring)
-              // 底部留白维持本页原值 Spacing.xl(20) —— **不是 §4.9 的 160**（本页无底部悬浮层）
-              .padding({ left: Spacing.lg, right: 8, bottom: Spacing.xl })
+              // 底部留白 116：给底部回复条让位（横屏右栏同竖屏，P3.9）
+              .padding({ left: Spacing.lg, right: 8, bottom: 116 })
 
               // 右栏：回复区（保留 id → 定位公式零改动）
               // 弃用 WaterFlow + sections（错位修复二，与 §4.9 同款）：回归 Scroll + 列内独立堆叠
@@ -697,7 +781,9 @@ struct SubPostDetail {
         }
         .layoutWeight(1)
         .scrollBar(BarState.Off)
-        .padding({ left: Spacing.lg, right: Spacing.lg, top: 0, bottom: Spacing.xl })
+        // 底部留白 116：给 P3.7 底部回复条（y = pageHeight − 92，高 46）让位——
+        // 最后一条评论滚上来时能完整越过回复条，不被遮挡（P3.9 用户反馈）
+        .padding({ left: Spacing.lg, right: Spacing.lg, top: 0, bottom: 116 })
         .id('subpost_scroll_content')
         .clip(false)
         .edgeEffect(EdgeEffect.Spring)
@@ -716,9 +802,60 @@ struct SubPostDetail {
         this.LegacyTopBar()
       }
 
+      // 底部回复入口条（P3.7）：点击打开楼中楼回复面板（回复父楼层）
+      Row({ space: 8 }) {
+        Text('写回复…')
+          .fontSize(fs(14, this.fontScale))
+          .fontColor(Theme.textSecondary(this.isDark))
+          .layoutWeight(1)
+        SymbolGlyph($r('sys.symbol.paperplane'))
+          .fontSize(fs(18, this.fontScale))
+          .fontColor([Theme.brand()])
+          .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+          .hitTestBehavior(HitTestMode.None)
+      }
+      .width(Math.min(this.currentWidth - 48, 343))
+      .height(46)
+      .padding({ left: 16, right: 16 })
+      .alignItems(VerticalAlign.Center)
+      .borderRadius(23)
+      .backgroundColor(Theme.bgCard(this.isDark))
+      .border({ width: 0.5, color: Theme.manualGlassBorder() })
+      .backgroundBlurStyle(BlurStyle.Regular, { scale: 0.9 })
+      .shadow(Theme.glassShadowStyle())
+      .position({ x: (this.currentWidth - Math.min(this.currentWidth - 48, 343)) / 2, y: this.pageHeight - 92 })
+      .accessibilityText('回复该楼层')
+      .onClick(() => {
+        const parent: FloorItem | undefined = this.detail !== null ? this.detail.parent : undefined;
+        this.openReplyPanel(this.parentPid, parent?.author ?? '', '');
+      })
+
       // 链接跳转确认浮层（沉浸光感卡片，风格与收藏页确认弹窗一致）
       if (this.showLinkDialog) {
         this.LinkConfirmDialog()
+      }
+
+      // 楼中楼回复面板（P3.7：与主帖详情页同款玻璃卡）
+      if (this.replyShow) {
+        ReplySheet({
+          show: $replyShow,
+          isDark: this.isDark,
+          forumName: this.forumName,
+          tid: this.tid,
+          forumId: this.forumId,
+          panelWidth: Math.min(this.currentWidth - 48, 343),
+          anchor: this.replyAnchor,
+          replyMode: this.replyMode,
+          replyPid: this.replyPid,
+          replyAuthor: this.replyAuthor,
+          replyUid: this.replyUid,
+          replySubPid: this.replySubPid,
+          winW: this.currentWidth,
+          winH: this.pageHeight,
+          mentionCandidates: this.replyMentionCandidates(),
+          onSent: (kind: string, newPid: string, content: string): void => { this.onReplyPanelSent(kind, newPid, content); },
+          onClose: (): void => { this.replyShow = false; }
+        })
       }
     }
     .width('100%')
@@ -1026,7 +1163,7 @@ struct SubPostDetail {
                 }
                 .width('100%')
                 .justifyContent(FlexAlign.Start)
-                // 时间 · 楼中楼号
+                // 时间 · 楼中楼号（A2 详情页：回复触发统一挂在整卡内容行上，见下方 Row.onClick）
                 Row({ space: 0 }) {
                   Text(this.formatFloorTime(comment.createTime))
                     .fontSize(fs(11, this.fontScale))
@@ -1040,8 +1177,12 @@ struct SubPostDetail {
                 .width('100%')
                 .justifyContent(FlexAlign.Start)
                 // 正文（纯图回复去冒号头后无文本片段，整体跳过避免「（无文字内容）」兜底）
+                // A2 整卡方案补全：传 onTap → 单击文字也触发回复
                 if ((comment.fragments ?? []).length > 0 || (comment.content ?? '').length > 0) {
-                  this.RichTextContent(comment.fragments ?? [], comment.content || '（无文字内容）', fs(16), Theme.textPrimary(this.isDark), 26, `sp_cmt_${comment.commentId}`)
+                  this.RichTextContent(comment.fragments ?? [], comment.content || '（无文字内容）', fs(16), Theme.textPrimary(this.isDark), 26, `sp_cmt_${comment.commentId}`,
+                    (): void => {
+                      this.openReplyPanel(this.parentPid, comment.author, comment.authorId ?? '', comment.commentId);
+                    })
                 }
                 if ((comment.images ?? []).length > 0) {
                   // 列内回复卡：跟随列宽（杜绝窄列交叉轴测量歧义）
@@ -1054,6 +1195,11 @@ struct SubPostDetail {
             }
             .width('100%')
             .alignItems(VerticalAlign.Top)
+            // 整卡点击 = 回复该条评论（取证日志：排查"点了没反应"时看这里）
+            .onClick(() => {
+              console.info(`[SPReply] cardReply tap author=${comment.author ?? ''}`);
+              this.openReplyPanel(this.parentPid, comment.author, comment.authorId ?? '', comment.commentId);
+            })
             // 楼中楼点赞按钮：浮在右上角、不占行内宽度，使正文右边缘延伸到卡片右 padding 内缘
             // （与 ThreadDetail 楼中楼预览一致的悬浮方式，确保回复内容行右边界与上方爱心行右边界对齐到同一长度）
             Button({ type: ButtonType.Circle }) {
@@ -1211,7 +1357,7 @@ struct SubPostDetail {
   }
 
   @Builder
-  RichTextContent(fragments: ContentFragment[], fallbackText: string, fontSize: number, fontColor: ResourceColor, lineHeightVal: number, regionKey: string) {
+  RichTextContent(fragments: ContentFragment[], fallbackText: string, fontSize: number, fontColor: ResourceColor, lineHeightVal: number, regionKey: string, onTap?: () => void) {
     Column() {
       if (fragments && fragments.length > 0) {
         // 通过 EmojiLoader HTTP + Referer/UA 防盗链下载→PixelMap，完成后 readyEmojiUrls 触发重绘
@@ -1282,11 +1428,16 @@ struct SubPostDetail {
           .fontColor(fontColor)
           .lineHeight(lineHeightVal)
           .width('100%')
-          // 长按选中复制（与 ThreadDetail.RichTextContent 同款，docs/帖子详细页长按复制文字功能补全.md 方案 A）；
-          // onCopy 弹「复制成功」并自增纪元清除选中态
+          // 长按选中复制（与 ThreadDetail.RichTextContent 同款）；onCopy 弹「复制成功」并自增纪元清除选中态；
+          // 单击正文：onTap 有值时触发（楼中楼评论"点文字=回复"，copyOption Text 吞单击的补全）
           .copyOption(CopyOptions.LocalDevice)
           .draggable(false)
           .onCopy(() => { this.onTextCopied(regionKey); })
+          .onClick(() => {
+            if (onTap !== undefined) {
+              onTap();
+            }
+          })
         }, (copyEpoch: number) => `${regionKey}_${copyEpoch}`)
       } else {
         // 与 Span 分支同款纪元重建：复制完成后清选中态
@@ -1299,6 +1450,11 @@ struct SubPostDetail {
             .copyOption(CopyOptions.LocalDevice)
             .draggable(false)
             .onCopy(() => { this.onTextCopied(regionKey); })
+            .onClick(() => {
+              if (onTap !== undefined) {
+                onTap();
+              }
+            })
         }, (copyEpoch: number) => `${regionKey}_${copyEpoch}`)
       }
     }

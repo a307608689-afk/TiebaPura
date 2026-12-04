@@ -430,6 +430,8 @@ export interface PublishResult {
   success: boolean;
   message: string;
   tid?: string;
+  /** 本次发布产生的新楼层/楼中楼 pid（热刷新本地插入用，P3.4） */
+  newPid?: string;
 }
 
 // 吧主页头部信息

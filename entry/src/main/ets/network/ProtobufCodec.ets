@@ -31,11 +31,20 @@ export class ProtoWriter {
   }
 
   writeString(fieldNumber: number, value: string): void {
-    const data = new util.TextEncoder().encode(value);
     this.writeKey(fieldNumber, 2);
-    this.writeRawVarint(data.length);
-    for (const byte of data) {
-      this.bytes.push(byte);
+    // 根修（P3.3）：util.TextEncoder().encode('') 对空字符串返回 undefined，
+    // 读 data.length 会抛 undefined.length——空串只写长度 0 的合法 protobuf 字段
+    if (!value || value.length === 0) {
+      this.writeRawVarint(0);
+      return;
+    }
+    const data = new util.TextEncoder().encode(value);
+    const dataLen: number = data?.length ?? 0;
+    this.writeRawVarint(dataLen);
+    if (data) {
+      for (const byte of data) {
+        this.bytes.push(byte);
+      }
     }
   }
 

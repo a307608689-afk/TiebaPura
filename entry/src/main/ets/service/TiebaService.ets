@@ -21,6 +21,8 @@ import { taskpool } from '@kit.ArkTS';
 import { HttpClient } from '../network/HttpClient';
 import { ProtoSchema } from '../network/ProtoSchema';
 import { TiebaProtoDecoder } from '../network/TiebaProtoDecoder';
+import { ProtoReader, ProtoWriter } from '../network/ProtobufCodec';
+import { ErrorMessage } from '../model/TiebaProtoSchema';
 import { decodePbPageTask, decodeFrsPageTask, decodePbFloorTask } from '../network/DetailDecodeTask';
 import { connection } from '@kit.NetworkKit';
 import { AuthManager } from './AuthManager';
@@ -255,7 +257,22 @@ interface WebWriteForm {
   __type__?: string;
   tbs: string;
   floor_num?: string;
+  /** 楼中楼目标楼层 pid（仅 /f/commit/comment/add 楼中楼回复携带） */
+  z?: string;
+  /** 被回复评论作者的 uid（A2：回复某条楼中楼评论时携带） */
+  reply_uid?: string;
 }
+
+/** AddPost 响应解码结果（P3 楼中楼 protobuf）：errorCode=0 表示成功 */
+interface AddPostResponseDecoded {
+  errorCode: number;
+  errorMsg: string;
+  userMsg: string;
+  newPid: string;
+}
+
+/** 楼中楼发送请求超时（ms）：postProtoMultipart 在被拦截时会无限挂起，必须限时 */
+const ADD_POST_TIMEOUT_MS: number = 12000;
 
 interface ModernRequestForm {
   _client_type?: string;
@@ -4629,6 +4646,8 @@ export class TiebaService {
     if (tid.trim().length === 0) {
       throw new Error('缺少帖子 ID，无法回帖');
     }
+    hilog.info(0x0000, 'TiebaService', 'post/add start tid=%{public}s fid=%{public}s kw=%{public}s floor=%{public}s',
+      tid.trim(), forumId, forumName, floorNum.length > 0 ? floorNum : '-');
     const fid = await this.resolveForumId(forumName, forumId);
     const form: WebWriteForm = {
       ie: 'utf-8',
@@ -4644,6 +4663,191 @@ export class TiebaService {
       form.floor_num = floorNum.trim();
     }
     return this.submitWrite(`${TIEBA_BASE}/f/commit/post/add`, form, '回帖');
+  }
+
+  /**
+   * 楼中楼回复（P3.9 终版）：protobuf AddPost，字段填法**完全对齐 TiebaLite 官方实现**——
+   * 回复楼层 = quote_id(46)+repostid(49)=楼层pid、post_from='0'；
+   * 回复楼中楼评论 = 上述 + sub_post_id(50)=评论pid、reply_uid(20)=对方uid。
+   * 演进史：form c/c/comment/add 空响应（P3.1）；AddPost 只带 sub_post_id 被服务端忽略
+   * 落位成主楼新楼层（P3.8 实锤，用户反馈"倒序看到我的回复"）——楼中楼判定字段是
+   * quote_id/repostid，不是 sub_post_id。
+   */
+  async publishComment(forumName: string, tid: string, postPid: string, content: string, forumId: string = '',
+    replyUid: string = '', subPostPid: string = '', nameShow: string = ''): Promise<PublishResult> {
+    this.assertWriteReady(forumName, '', content);
+    if (tid.trim().length === 0 || postPid.trim().length === 0) {
+      throw new Error('缺少楼层信息，无法回复');
+    }
+    const bduss: string = AuthManager.getInstance().getBduss() ?? '';
+    if (bduss.length === 0) {
+      throw new Error('请先登录贴吧账号');
+    }
+    const user = AuthManager.getInstance().getUser();
+    const showName: string = nameShow.length > 0 ? nameShow : (user !== null && user.name !== undefined ? user.name : '');
+    hilog.info(0x0000, 'TiebaService', 'addPost start tid=%{public}s postPid=%{public}s subPid=%{public}s replyUid=%{public}s kw=%{public}s',
+      tid.trim(), postPid.trim(), subPostPid, replyUid.length > 0 ? replyUid : '-', forumName);
+    let fid: string = forumId;
+    try {
+      fid = await this.resolveForumId(forumName, forumId);
+    } catch (e) {
+      hilog.info(0x0000, 'TiebaService', 'addPost resolveFid fail %{public}s', (e as Error).message ?? '');
+    }
+    let tbs: string = '';
+    try {
+      tbs = await this.fetchTbs();
+    } catch (e) {
+      hilog.info(0x0000, 'TiebaService', 'addPost fetchTbs fail %{public}s', (e as Error).message ?? '');
+      throw new Error(`回复失败：获取 tbs 失败（${(e as Error).message ?? '未知'}）`);
+    }
+    let cuid: string = '';
+    try {
+      cuid = await this.resolveClientCuid();
+    } catch (e) {
+      hilog.info(0x0000, 'TiebaService', 'addPost cuid fail %{public}s', (e as Error).message ?? '');
+      cuid = '';
+    }
+    hilog.info(0x0000, 'TiebaService', 'addPost step3 tbs=%{public}d cuid=%{public}d', tbs.length, cuid.length);
+    // 公共参数（手写等价展开，逐字段防御——P3.3 空字符串字段排查遗留）
+    let common: ArrayBuffer = new ArrayBuffer(0);
+    try {
+      const cw = new ProtoWriter();
+      cw.writeString(2, PB_CLIENT_VERSION);       // _client_version
+      cw.writeString(5, '000000000000000');       // _phone_imei
+      if (cuid.length > 0) {
+        cw.writeString(7, cuid);                  // cuid
+      }
+      cw.writeString(9, 'HarmonyOS');             // model
+      cw.writeString(10, bduss);                  // BDUSS
+      cw.writeString(11, tbs);                    // tbs
+      cw.writeString(24, '1.0.3');                // pversion
+      cw.writeString(25, '26');                   // _os_version
+      cw.writeString(26, 'Huawei');               // brand
+      if (cuid.length > 0) {
+        cw.writeString(32, cuid);                 // cuid_galaxy2
+      }
+      cw.writeVarint(1, 2);                       // _client_type
+      cw.writeVarint(8, Number(TiebaService.clientTimestampSec())); // _timestamp
+      cw.writeVarint(12, 1);                      // net_type
+      common = cw.toArrayBuffer();
+      hilog.info(0x0000, 'TiebaService', 'addPost step3.5 common bytes=%{public}d', common.byteLength);
+    } catch (e) {
+      hilog.info(0x0000, 'TiebaService', 'addPost common CONSTRUCT FAIL %{public}s', (e as Error).message ?? '');
+      throw new Error(`回复失败：构造公共参数异常（${(e as Error).message ?? '未知'}）`);
+    }
+    let request: ArrayBuffer = new ArrayBuffer(0);
+    try {
+      request = ProtoSchema.addPostRequest(tid.trim(), postPid.trim(), subPostPid.trim(), replyUid.trim(),
+        fid, forumName, content.trim(), showName, common);
+      hilog.info(0x0000, 'TiebaService', 'addPost step4 request bytes=%{public}d', request.byteLength);
+    } catch (e) {
+      hilog.info(0x0000, 'TiebaService', 'addPost request CONSTRUCT FAIL %{public}s', (e as Error).message ?? '');
+      throw new Error(`回复失败：构造请求体异常（${(e as Error).message ?? '未知'}）`);
+    }
+    try {
+      // postProtoMultipart 在被拦截时会无限挂起（工程 FRS 探针实证），必须加超时保护
+      const binary = await this.withTimeout(
+        HttpClient.postProtoMultipart('https://tiebac.baidu.com/c/c/post/add?cmd=309731&format=protobuf', request, {
+          'User-Agent': PB_USER_AGENT,
+          'Accept': 'application/octet-stream',
+          'X-BD-DATA-TYPE': 'protobuf',
+          'Client-Type': '2',
+          'Charset': 'UTF-8',
+          'Referer': 'https://tieba.baidu.com/'
+        }),
+        ADD_POST_TIMEOUT_MS,
+        'addPost'
+      );
+      hilog.info(0x0000, 'TiebaService', 'addPost step5 resp bytes=%{public}d', binary?.byteLength ?? -1);
+      const decoded: AddPostResponseDecoded = this.decodeAddPostResponse(binary ?? new ArrayBuffer(0));
+      hilog.info(0x0000, 'TiebaService', 'addPost step6 decoded code=%{public}d errMsg=%{public}s userMsg=%{public}s newPid=%{public}s',
+        decoded.errorCode, decoded.errorMsg, decoded.userMsg, decoded.newPid);
+      if (decoded.errorCode !== 0) {
+        throw new Error(this.humanizeError(decoded.errorCode,
+          (decoded.userMsg ?? '').length > 0 ? decoded.userMsg : decoded.errorMsg));
+      }
+      // newPid 供宿主热刷新本地插入（避免整帖重拉）
+      return { success: true, message: '回复成功', newPid: decoded.newPid } as PublishResult;
+    } catch (e) {
+      const err: Error = e instanceof Error ? e : new Error(String(e));
+      hilog.info(0x0000, 'TiebaService', 'addPost fail %{public}s', err.message ?? '');
+      if (err.message.startsWith('回复失败') || err.message.startsWith('获取 tbs') || err.message.startsWith('缺少') || err.message.startsWith('请先登录') || err.message.startsWith('内容')) {
+        throw err;
+      }
+      throw new Error(`回复失败：${err.message ?? '接口无响应，可能被风控拦截'}`);
+    }
+  }
+
+  /**
+   * 解码 AddPost 响应（AddPostResIdl）：顶层子消息两种形态兼容——
+   * error 子消息（errorno=1 varint / errmsg=2 / userMsg=3，复用 decodeError）与
+   * data 子消息（field 3 string = 新楼层 pid）。无 error 或 errorno=0 均视为成功。
+   * 全程空值防御（P3.3：undefined.length 运行时错误的根源排查）。
+   */
+  private decodeAddPostResponse(binary: ArrayBuffer): AddPostResponseDecoded {
+    const result: AddPostResponseDecoded = { errorCode: 0, errorMsg: '', userMsg: '', newPid: '' };
+    if (!binary || binary.byteLength === 0) {
+      result.errorCode = -1;
+      result.errorMsg = '空响应';
+      return result;
+    }
+    const reader = new ProtoReader(binary);
+    while (reader.hasNext()) {
+      const tag = reader.readTag(); if (tag === null) break;
+      if (tag.wireType === 2) {
+        const sub: ArrayBuffer = reader.readBytes() ?? new ArrayBuffer(0);
+        if (sub.byteLength === 0) {
+          continue;
+        }
+        let err: ErrorMessage;
+        try {
+          err = TiebaProtoDecoder.decodeError(sub);
+        } catch (e2) {
+          hilog.info(0x0000, 'TiebaService', 'addPost decodeError threw %{public}s', (e2 as Error).message ?? '');
+          continue;
+        }
+        if (err.errorCode !== undefined) {
+          result.errorCode = err.errorCode;
+          result.errorMsg = err.errorMsg ?? '';
+          result.userMsg = err.userMsg ?? '';
+          continue;
+        }
+        const dataReader = new ProtoReader(sub);
+        while (dataReader.hasNext()) {
+          const t2 = dataReader.readTag(); if (t2 === null) break;
+          if (t2.wireType === 2 && t2.fieldNumber === 3) {
+            result.newPid = dataReader.readString() ?? '';
+          } else {
+            dataReader.skip(t2.wireType);
+          }
+        }
+      } else {
+        reader.skip(tag.wireType);
+      }
+    }
+    return result;
+  }
+
+  /**
+   * 发布类接口错误码 → 人话（P3.14 B4）：官方中文文案优先透传（贴吧错误文案多为可读中文）；
+   * 文案为空 / 纯数字（机器码）时才按已知映射兜底——只放有把握的码，不确定的统一兜底话术。
+   */
+  private humanizeError(code: number, raw: string): string {
+    const msg: string = (raw ?? '').trim();
+    // 官方文案是可读中文（含汉字）→ 直接透传
+    if (msg.length > 0 && /[\u4e00-\u9fa5]/.test(msg)) {
+      return msg;
+    }
+    switch (code) {
+      case 4:
+        return '账号或所在吧被禁言，暂时无法回复';
+      case 3280001:
+        return '操作太频繁，请稍后再试';
+      case 240004:
+        return '内容包含敏感信息，请修改后重试';
+      default:
+        return msg.length > 0 ? msg : `发布失败（错误码 ${code}），请稍后重试`;
+    }
   }
 
   private assertWriteReady(forumName: string, title: string, content: string): void {
@@ -4672,22 +4876,29 @@ export class TiebaService {
       'Referer': `${TIEBA_BASE}/`,
       'X-Requested-With': 'XMLHttpRequest',
     });
+    hilog.info(0x0000, 'TiebaService', 'submitWrite url=%{public}s resp len=%{public}d head=%{public}s',
+      url, response.length, response.substring(0, Math.min(200, response.length)));
     let payload: Record<string, Object>;
     try {
       payload = JSON.parse(response) as Record<string, Object>;
     } catch (e) {
+      hilog.info(0x0000, 'TiebaService', 'submitWrite parse fail (non-json)');
       throw new Error(`${actionName}响应格式异常，可能触发了验证码或贴吧风控`);
     }
     const code = this.readNumber(payload, ['no', 'err_code', 'errno', 'error_code']);
     const message = this.readString(payload, ['error', 'errmsg', 'error_msg', 'message']);
+    hilog.info(0x0000, 'TiebaService', 'submitWrite no=%{public}d msg=%{public}s', code, message);
     if (code !== 0) {
-      throw new Error(message.length > 0 ? message : `${actionName}失败，请稍后重试`);
+      throw new Error(this.humanizeError(code, message.length > 0 ? message : `${actionName}失败，请稍后重试`));
     }
     const tid = this.readString(payload, ['tid', 'thread_id']);
+    // pid：网页端 post/add 响应若携带则透传（主楼回复热刷新本地插入用，P3.4）
+    const newPid = this.readString(payload, ['pid', 'post_id']);
     return {
       success: true,
       message: message.length > 0 ? message : `${actionName}成功`,
       tid: tid.length > 0 ? tid : undefined,
+      newPid: newPid.length > 0 ? newPid : undefined,
     };
   }
 
@@ -4705,6 +4916,8 @@ export class TiebaService {
     this.appendWritePair(pairs, '__type__', form.__type__);
     this.appendWritePair(pairs, 'tbs', form.tbs);
     this.appendWritePair(pairs, 'floor_num', form.floor_num);
+    this.appendWritePair(pairs, 'z', form.z);
+    this.appendWritePair(pairs, 'reply_uid', form.reply_uid);
     return pairs.join('&');
   }
 

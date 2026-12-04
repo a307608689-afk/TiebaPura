@@ -875,6 +875,15 @@ struct ThreadDetail {
   /** 楼层回复预填文本与 floor_num（底栏入口两值皆空 = 主楼回复） */
   @State replyPrefill: string = '';
   @State replyFloorNum: string = '';
+  /** 楼中楼回复（P3 阶段一）：目标楼层 pid 与作者；pid 空 = 主楼回复 */
+  @State replyPid: string = '';
+  @State replyAuthor: string = '';
+  /** 被回复评论作者 uid（A2：点楼中楼评论回复时携带；空 = 回复楼层本身） */
+  @State replyUid: string = '';
+  /** 被回复楼中楼评论 pid（A2：映射 proto sub_post_id；空 = 回复楼层本身） */
+  @State replySubPid: string = '';
+  /** 回复模式：'post' = 主楼 / 'comment' = 楼中楼（由 pid 是否为空决定） */
+  @State replyMode: string = 'post';
   /** 回复须知「不再提示」标记（弹窗勾选与设置-使用习惯开关共用 CACHE_KEY.REPLY_NOTICE_OFF） */
   @State replyNoticeOff: boolean = false;
   /**
@@ -980,7 +989,6 @@ struct ThreadDetail {
   /** 面板落库账号（打开面板时取自 AuthManager，@Prop 传给组件供新建分类写入） */
   @State pickerAccountId: string = '';
   @State commentRn: number = 3;
-  @State commentLoading: boolean = false;
   @State openingSubPost: boolean = false;
   // ===== 一镜到底图片预览（2026-09-27 v2 自绘飞行层方案）=====
   // 预览为全屏模态（bindContentCover，瞬开瞬收）；morph 由本页自绘飞行层完成——
@@ -1843,22 +1851,6 @@ struct ThreadDetail {
     await HistoryStore.getInstance().record(item);
   }
 
-  async loadMoreComments(): Promise<void> {
-    if (this.commentLoading) {
-      return;
-    }
-    this.commentLoading = true;
-    try {
-      this.commentRn = Math.min(this.commentRn + 5, 30);
-      await this.loadDetail();
-      this.getUIContext().getPromptAction().showToast({ message: '已尝试加载更多楼中楼' });
-    } catch (e) {
-      this.getUIContext().getPromptAction().showToast({ message: '楼中楼加载失败，请稍后重试' });
-    } finally {
-      this.commentLoading = false;
-    }
-  }
-
   // 加载更多楼层（下一页）
   /**
    * @param silent 后台预取路径（滚动预取）传 true：尾部先静默、超时才浮出 loading，失败也不打扰用户
@@ -2091,6 +2083,11 @@ struct ThreadDetail {
         show: $replyShow,
         closeTick: this.replyCloseTick,
         mentionCandidates: this.replyMentionCandidates(),
+        replyMode: this.replyMode,
+        replyPid: this.replyPid,
+        replyAuthor: this.replyAuthor,
+        replyUid: this.replyUid,
+        replySubPid: this.replySubPid,
         isDark: this.isDark,
         forumName: this.detail?.forumName ?? this.forumName,
         tid: this.tid,
@@ -2101,7 +2098,7 @@ struct ThreadDetail {
         floorNum: this.replyFloorNum,
         winW: this.currentWidth,
         winH: this.pageHeight,
-        onSent: (): void => { this.onReplyPanelSent(); },
+        onSent: (kind: string, newPid: string, content: string): void => { this.onReplyPanelSent(kind, newPid, content); },
         onClose: (): void => { this.onReplyPanelClosed(); }
       })
       // 跳转官方贴吧确认弹窗已迁到系统 CustomDialog（见宿主 jumpDialogController / JumpTiebaDialogCard）：
@@ -4185,18 +4182,6 @@ struct ThreadDetail {
         }
         .layoutWeight(1)
         Blank()
-        // 楼层回复按钮（P1 回复功能）：预填「回复 @作者：」并携带楼层号（floor_num），打开 morph 回复面板
-        Button({ type: ButtonType.Circle }) {
-          Text('回复')
-            .fontSize(fs(12, this.fontScale))
-            .fontColor($r('sys.color.font_secondary'))
-            .hitTestBehavior(HitTestMode.None)
-        }
-        .width(44)
-        .height(36)
-        .backgroundColor(Color.Transparent)
-        .accessibilityText(`回复 ${floor.author || ''}`)
-        .onClick(() => { this.openReplyPanel(`回复 @${floor.author || ''}：`, `${floor.floor > 0 ? floor.floor : ''}`); })
 
         // 楼层点赞按钮 — 使用 Button 组件确保点击可靠
         Button({ type: ButtonType.Circle }) {
@@ -4222,8 +4207,11 @@ struct ThreadDetail {
       .width('100%')
       .hitTestBehavior(HitTestMode.Transparent)
 
-      // 正文
-      this.RichTextContent(floor.fragments ?? [], floor.contentText, fs(16), Theme.textPrimary(this.isDark), 26, `floor_${floor.floorId}`)
+      // 正文（onTap：楼层整卡点击方案的补全——copyOption Text 吞单击，点文字需显式回调）
+      this.RichTextContent(floor.fragments ?? [], floor.contentText, fs(16), Theme.textPrimary(this.isDark), 26, `floor_${floor.floorId}`,
+        (): void => {
+          this.openReplyPanel('', `${floor.floor > 0 ? floor.floor : ''}`, floor.floorId ?? '', floor.author ?? '');
+        })
 
       if (floor.images.length > 0) {
         // 列内楼层卡：capMaxWidth=true（2026-09-16 拍板「宫格图片不要拉伸」——平板 2 列后列宽 ≈494 > 336，
@@ -4241,6 +4229,12 @@ struct ThreadDetail {
     // 卡片圆角 26：与楼主卡、首页 ThreadCard 统一（不借用全局令牌 Radius.lg）
     .borderRadius(26)
     .alignItems(HorizontalAlign.Start)
+    // 楼层整卡点击 = 回复该楼层（P3.13：与楼中楼评论整卡同逻辑，「回复」按钮已删）——
+    // 子组件（头像/作者名/点赞/图片/楼中楼评论卡）各有 onClick 命中最深层不冒泡 → 各归各；
+    // 正文文字走 RichTextContent 的 onTap（copyOption Text 吞单击，见该 builder 注释）
+    .onClick(() => {
+      this.openReplyPanel('', `${floor.floor > 0 ? floor.floor : ''}`, floor.floorId ?? '', floor.author ?? '');
+    })
   }
 
   @Builder
@@ -4255,6 +4249,8 @@ struct ThreadDetail {
       ForEach(comments, (comment: CommentItem, commentIndex: number) => {
         Column() {
           Stack({ alignContent: Alignment.TopEnd }) {
+            // 整卡内容行点击 = 回复该条评论（A2 整卡方案）：子组件（头像/作者名/图片格）各有
+            // 自己的 onClick，命中最深层后不冒泡 → 各归各；时间行/正文的独立 onClick 已统一收拢到这里
             Row({ space: Spacing.sm }) {
               // 头像使用与主楼层一致的 36vp，保证左右绝对对齐
               this.Avatar(comment.authorAvatar ?? '', comment.author, 36, comment.authorId ?? '')
@@ -4290,7 +4286,7 @@ struct ThreadDetail {
                 }
                 .width('100%')
                 .justifyContent(FlexAlign.Start)
-                // 时间 · 楼中楼号
+                // 时间 · 楼中楼号（A2：回复触发统一挂在整卡内容行上，见下方 Row.onClick）
                 Row({ space: 0 }) {
                   Text(this.formatFloorTime(comment.createTime))
                     .fontSize(fs(11, this.fontScale))
@@ -4304,8 +4300,12 @@ struct ThreadDetail {
                 .width('100%')
                 .justifyContent(FlexAlign.Start)
                 // 正文（纯图回复去冒号头后无文本片段，整体跳过避免「（无文字内容）」兜底）
+                // A2 整卡方案补全：传 onTap → 单击文字也触发回复（copyOption Text 会吞单击，见 RichTextContent 注释）
                 if ((comment.fragments ?? []).length > 0 || (comment.content ?? '').length > 0) {
-                  this.RichTextContent(comment.fragments ?? [], comment.content || '（无文字内容）', fs(16), Theme.textPrimary(this.isDark), 26, `cmt_${parentPid}_${comment.commentId}`)
+                  this.RichTextContent(comment.fragments ?? [], comment.content || '（无文字内容）', fs(16), Theme.textPrimary(this.isDark), 26, `cmt_${parentPid}_${comment.commentId}`,
+                    (): void => {
+                      this.openReplyPanel('', `${parentFloor}`, parentPid, comment.author, comment.authorId ?? '', comment.commentId);
+                    })
                 }
                 if ((comment.images ?? []).length > 0) {
                   // 同楼层卡：宫格 336 封顶防平板 2 列列宽拉伸（容器已 alignItems Start）
@@ -4318,6 +4318,12 @@ struct ThreadDetail {
             }
             .width('100%')
             .alignItems(VerticalAlign.Top)
+            // 整卡点击 = 回复该条评论（取证日志：排查"点了没反应"复发时看这里）
+            .onClick(() => {
+              hilog.info(0x0000, 'ReplySheetDbg', 'cardReply tap pid=%{public}d author=%{public}s',
+                parentPid.length, comment.author ?? '');
+              this.openReplyPanel('', `${parentFloor}`, parentPid, comment.author, comment.authorId ?? '', comment.commentId);
+            })
             // 楼中楼点赞按钮：浮在右上角、不占行内宽度，使正文右边缘与主楼层正文右边缘对齐。
             Button({ type: ButtonType.Circle }) {
               Row({ space: 3 }) {
@@ -4949,7 +4955,7 @@ struct ThreadDetail {
   }
 
   @Builder
-  RichTextContent(fragments: ContentFragment[], fallbackText: string, fontSize: number, fontColor: ResourceColor, lineHeightVal: number, regionKey: string) {
+  RichTextContent(fragments: ContentFragment[], fallbackText: string, fontSize: number, fontColor: ResourceColor, lineHeightVal: number, regionKey: string, onTap?: () => void) {
     Column() {
       if (fragments && fragments.length > 0) {
         // 启动 EmojiLoader HTTP 预取（带 Referer/UA 防盗链头，下载字节→PixelMap），完成后 readyEmojiUrls 触发重绘
@@ -5030,6 +5036,14 @@ struct ThreadDetail {
           .copyOption(CopyOptions.LocalDevice)
           .draggable(false)
           .onCopy(() => { this.onTextCopied(regionKey); })
+          // 单击正文（A2 整卡方案补全）：copyOption 的 Text 会接管触摸导致单击不冒泡到整卡
+          // → 带可选 onTap 的调用处（楼中楼评论）显式挂回调实现"点文字=回复"；
+          // 与长按选择是两种手势（按住时长区分），互不干扰；不传 onTap 时为空操作（正文等场景无影响）
+          .onClick(() => {
+            if (onTap !== undefined) {
+              onTap();
+            }
+          })
         }, (copyEpoch: number) => `${regionKey}_${copyEpoch}`)
       } else {
         // 与 Span 分支同款纪元重建：复制完成后清选中态
@@ -5042,6 +5056,11 @@ struct ThreadDetail {
             .copyOption(CopyOptions.LocalDevice)
             .draggable(false)
             .onCopy(() => { this.onTextCopied(regionKey); })
+            .onClick(() => {
+              if (onTap !== undefined) {
+                onTap();
+              }
+            })
         }, (copyEpoch: number) => `${regionKey}_${copyEpoch}`)
       }
     }
@@ -5187,13 +5206,20 @@ struct ThreadDetail {
    * 打开回复面板：实测底栏回复胶囊矩形（含 islandNudge 位移后的真实窗口坐标）作为 morph 起点。
    * 长按胶囊 = 跳转官方（openJumpDialog），此处点击 = 回复。
    */
-  private openReplyPanel(prefill: string, floorNum: string): void {
+  private openReplyPanel(prefill: string, floorNum: string, pid: string = '', author: string = '', replyUid: string = '', subPostPid: string = ''): void {
     if (this.tid.length === 0) {
       this.getUIContext().getPromptAction().showToast({ message: '帖子信息暂不可用' });
       return;
     }
     this.replyPrefill = prefill;
     this.replyFloorNum = floorNum;
+    // 楼中楼模式（P3）：楼层「回复」按钮带 pid/作者 → AddPost quote_id/repostid=楼层pid；
+    // subPostPid 非空 = 回复某条楼中楼评论（+sub_post_id/reply_uid）；主楼入口 pid 为空 → 主楼通道
+    this.replyPid = pid;
+    this.replyAuthor = author;
+    this.replyUid = replyUid;
+    this.replySubPid = subPostPid;
+    this.replyMode = pid.length > 0 ? 'comment' : 'post';
     // 终态卡宽：宽屏吃 dockPillWidth 口径（不变宽纯纵向 morph），手机屏宽 −48
     this.replyPanelWidth = this.isWideFormDevice
       ? this.dockPillWidth()
@@ -5250,9 +5276,106 @@ struct ThreadDetail {
     return list;
   }
 
-  /** 回复面板发布成功：刷新帖子（新楼层落位），面板自身已 toast + 反向 morph */
-  private onReplyPanelSent(): void {
-    this.loadDetail(true);
+  /**
+   * 回复面板发布成功（P3.4 热刷新）：不重拉整帖（避免骨架屏闪烁与滚动位置丢失），
+   * 把刚发布的内容**本地插入**对应位置：
+   * - 楼中楼：append 到目标楼层 comments（commentsTotal+1）；
+   * - 主楼：append 新楼层到楼层列表末尾（楼号 = 当前最大 + 1，pid 用响应返回值）。
+   * 找不到目标楼层时兜底回退整帖刷新。界面更新走工程既有「局部替换 floors 数组」模式。
+   */
+  private onReplyPanelSent(kind: string, newPid: string, content: string): void {
+    const user = AuthManager.getInstance().getUser();
+    const author: string = user !== null && user.name !== undefined && user.name.length > 0 ? user.name : '我';
+    const avatar: string = user !== null && user.avatar !== undefined ? user.avatar : '';
+    if (kind === 'comment') {
+      const idx: number = this.floors.findIndex((f: FloorItem) => f.floorId === this.replyPid);
+      if (idx < 0) {
+        // 找不到目标楼层（楼层未加载/分页外）→ 兜底整帖刷新
+        this.loadDetail(true);
+        return;
+      }
+      const newComment: CommentItem = {
+        // 网页端 comment/add 响应可能不带 pid → 本地合成 key（保 ForEach 唯一；点赞不可用为已知取舍）
+        commentId: newPid.length > 0 ? newPid : `web_${Date.now()}`,
+        author: author,
+        authorAvatar: avatar,
+        authorId: user !== null ? user.userId : '',
+        parentPostId: this.replyPid,
+        content: content,
+        createTime: '刚刚',
+        isAuthor: false,
+      };
+      this.floors = this.floors.map((f: FloorItem, i: number): FloorItem => {
+        if (i !== idx) {
+          return f;
+        }
+        const nextComments: CommentItem[] = [...(f.comments ?? []), newComment];
+        return {
+          floorId: f.floorId, floor: f.floor, author: f.author,
+          authorAvatar: f.authorAvatar, authorId: f.authorId,
+          contentText: f.contentText, images: f.images, fragments: f.fragments,
+          createTime: f.createTime, isAuthor: f.isAuthor,
+          comments: nextComments,
+          commentsTotal: (f.commentsTotal ?? (f.comments ?? []).length) + 1,
+          commentsHasMore: f.commentsHasMore,
+          likeCount: f.likeCount, isLiked: f.isLiked,
+          level: f.level, ipLocation: f.ipLocation,
+        };
+      });
+      return;
+    }
+    // 主楼回复：新楼层追加到列表末尾。网页端响应若不带 pid → 用本地临时 key 占位，
+    // 并静默重拉楼层列表按楼号回填真实 pid（P3.5）
+    const maxFloor: number = this.floors.reduce((m: number, f: FloorItem) => Math.max(m, f.floor), 0);
+    const localKey: string = newPid.length > 0 ? newPid : `local_${Date.now()}`;
+    const item: FloorItem = {
+      floorId: localKey,
+      floor: maxFloor + 1,
+      author: author,
+      authorAvatar: avatar,
+      contentText: content,
+      images: [],
+      createTime: '刚刚',
+      isAuthor: false,
+      likeCount: 0,
+      isLiked: false,
+    };
+    this.floors = [...this.floors, item];
+    if (newPid.length === 0) {
+      this.refreshNewFloorPidSilently(maxFloor + 1, localKey);
+    }
+  }
+
+  /**
+   * 主楼热刷新的 pid 补齐（P3.5，静默）：网页端 post/add 响应可能不含新楼层 pid，
+   * 此时本地点位用临时 key 占位（点赞/回复按钮暂不可用）→ 延时重拉第一页楼层，
+   * 按楼号匹配回填真实 floorId。找不到（翻页深处/接口失败）保持现状，零打扰。
+   */
+  private refreshNewFloorPidSilently(floorNo: number, localKey: string): void {
+    setTimeout(() => {
+      this.startDetailRequest().then((result: ThreadDetailResult) => {
+        const matched: FloorItem | undefined =
+          result.floors.find((f: FloorItem) => f.floor === floorNo && (f.floorId ?? '').length > 0);
+        if (matched === undefined) {
+          return;
+        }
+        this.floors = this.floors.map((f: FloorItem): FloorItem => {
+          if (f.floorId !== localKey) {
+            return f;
+          }
+          return {
+            floorId: matched.floorId, floor: f.floor, author: f.author,
+            authorAvatar: f.authorAvatar, authorId: matched.authorId ?? f.authorId,
+            contentText: f.contentText, images: f.images, fragments: f.fragments,
+            createTime: f.createTime, isAuthor: f.isAuthor,
+            comments: f.comments, commentsTotal: f.commentsTotal,
+            commentsHasMore: f.commentsHasMore,
+            likeCount: f.likeCount, isLiked: f.isLiked,
+            level: f.level, ipLocation: f.ipLocation,
+          };
+        });
+      }).catch(() => { /* 静默：补齐失败保持现状 */ });
+    }, 1500);
   }
 
   private openJumpDialog(): void {

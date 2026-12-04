@@ -168,4 +168,67 @@ export class ProtoSchema {
     requestWriter.writeMessage(1, dataWriter.toArrayBuffer());
     return requestWriter.toArrayBuffer();
   }
+
+  /**
+   * 楼中楼回复请求（AddPost，POST tiebac.baidu.com/c/c/post/add?cmd=309731&format=protobuf）。
+   * 字段编号（n0099/tbclient.protobuf proto/AddPost/DataReq.proto，69 字段）；
+   * **字段填法完全对齐 TiebaLite 官方实现**（Aur5411/TiebaApp MixedTiebaApiImpl.addPostFlow）：
+   *   - 回复楼层（楼中楼）：quote_id(46)=楼层pid、repostid(49)=楼层pid、post_from(55)='0'，
+   *     sub_post_id 不写；
+   *   - 回复楼中楼评论：上述基础上 sub_post_id(50)=该评论pid、reply_uid(20)=对方uid，post_from 不写；
+   *   - 主楼回复（发新楼层）：post_from(55)='13'，quote_id/repostid/sub_post_id/reply_uid 全不写。
+   * （P3.2 教训：把楼层 pid 填进 sub_post_id 会被服务端忽略、落位成主楼新楼层。）
+   */
+  static addPostRequest(threadId: string, postPid: string, subPostPid: string, replyUid: string,
+    fid: string, kw: string, content: string, nameShow: string, common: ArrayBuffer): ArrayBuffer {
+    const isSubPostReply: boolean = subPostPid.length > 0;
+    const isFloorReply: boolean = !isSubPostReply;
+    const dataWriter = new ProtoWriter();
+    dataWriter.writeMessage(1, common);
+    dataWriter.writeString(6, '0');            // anonymous
+    if (isFloorReply) {
+      dataWriter.writeString(32, '0');         // barrage_time：仅楼层回复
+    }
+    dataWriter.writeString(7, '0');            // can_no_forum
+    dataWriter.writeString(19, content);       // content
+    dataWriter.writeString(10, '0');           // entrance_type
+    dataWriter.writeString(26, fid);           // fid
+    dataWriter.writeString(48, '0');           // floor_num
+    dataWriter.writeString(30, kw);            // kw
+    dataWriter.writeString(51, '0');           // is_ad
+    dataWriter.writeString(52, '0');           // is_addition
+    dataWriter.writeString(31, '0');           // is_barrage
+    dataWriter.writeString(8, '0');            // is_feedback
+    dataWriter.writeString(53, '0');           // is_giftpost
+    dataWriter.writeString(60, '0');           // is_pictxt
+    dataWriter.writeVarint(67, 0);             // is_show_bless (int32)
+    dataWriter.writeString(47, '0');           // is_twzhibo_thread
+    dataWriter.writeString(58, nameShow);      // name_show
+    dataWriter.writeString(18, '1');           // new_vcode
+    if (isFloorReply) {
+      dataWriter.writeString(55, '0');         // post_from：楼层回复 = '0'
+    }
+    // 被回复楼层 pid 同时写入 quote_id 与 repostid（TiebaLite 官方同款）
+    if (postPid.length > 0) {
+      dataWriter.writeString(46, postPid);     // quote_id
+      dataWriter.writeString(49, postPid);     // repostid
+    }
+    if (replyUid.length > 0) {
+      dataWriter.writeString(20, replyUid);    // reply_uid
+    }
+    if (isSubPostReply) {
+      dataWriter.writeString(50, subPostPid);  // sub_post_id：仅回复楼中楼评论携带
+    }
+    dataWriter.writeVarint(64, 0);             // show_custom_figure (int32)
+    dataWriter.writeString(9, '0');            // takephoto_num
+    dataWriter.writeString(45, threadId);      // tid（主题帖 id）
+    if (postPid.length === 0) {
+      dataWriter.writeString(28, '');          // v_fid：仅主楼回复
+      dataWriter.writeString(29, '');          // v_fname：仅主楼回复
+    }
+    dataWriter.writeString(16, '12');          // vcode_tag
+    const requestWriter = new ProtoWriter();
+    requestWriter.writeMessage(1, dataWriter.toArrayBuffer());
+    return requestWriter.toArrayBuffer();
+  }
 }

@@ -127,12 +127,23 @@ export struct ReplySheet {
   /** 预填文本（楼层回复：`回复 @xxx：`）与楼层号（floor_num 参数） */
   @Prop prefill: string = '';
   @Prop floorNum: string = '';
+  // ===== 楼中楼回复（P3 阶段一）=====
+  /** 回复模式：'post' = 主楼回复（/f/commit/post/add）；'comment' = 楼中楼（c/c/comment/add） */
+  @Prop replyMode: string = 'post';
+  /** 楼中楼目标楼层 pid（comment 模式必传，即 c/c/comment/add 的 pid/z） */
+  @Prop replyPid: string = '';
+  /** 楼中楼回复对象作者（用于占位文案「回复 @xxx…」） */
+  @Prop replyAuthor: string = '';
+  /** 被回复评论作者的 uid（A2：回复某条楼中楼评论时携带，映射 proto reply_uid(20)；回复楼层本身为空） */
+  @Prop replyUid: string = '';
+  /** 被回复楼中楼评论的 pid（A2：回复评论时映射 proto sub_post_id(50)；回复楼层本身为空） */
+  @Prop replySubPid: string = '';
   /** 宿主窗口尺寸（vp） */
   @Prop winW: number = 360;
   @Prop winH: number = 780;
 
-  /** 发布成功（组件已 toast；宿主刷新列表） */
-  onSent: () => void = () => {};
+  /** 发布成功（组件已 toast；宿主热刷新本地插入）：kind='post'|'comment'，newPid=新楼层 pid（楼中楼必返回），content=发送文本 */
+  onSent: (kind: string, newPid: string, content: string) => void = () => {};
   /** 关闭动画结束（宿主置 show=false） */
   onClose: () => void = () => {};
 
@@ -370,6 +381,14 @@ export struct ReplySheet {
   /** 输入组件高度：固定两行高度（十一轮起不再延伸——键盘避让改由焦点代理 + 自定位承担） */
   private inputH(): number {
     return INPUT_H;
+  }
+
+  /** 占位文案：楼中楼模式显示回复对象（P3 阶段一），主楼保持「写回复…」 */
+  private placeholderText(): string {
+    if (this.replyMode === 'comment' && this.replyAuthor.trim().length > 0) {
+      return `回复 @${this.replyAuthor.trim()}…`;
+    }
+    return '写回复…';
   }
 
   /** 卡片终态 y：键盘开 → 卡片底 = 键盘真实顶 − 8（容器系自定位，含容器偏移换算）；
@@ -1024,7 +1043,7 @@ export struct ReplySheet {
     }
   }
 
-  // ===== 发布（publishReply + pendingReply 二次确认，与既有 doComment 同语义） =====
+  // ===== 发布（主楼 publishReply / 楼中楼 publishComment，pendingReply 二次确认） =====
   private async publish(): Promise<void> {
     // 占位字符 → `#(名称)` 文本码，发送协议零变化
     const content: string = this.sendTextOf(this.text).trim();
@@ -1046,11 +1065,15 @@ export struct ReplySheet {
     }
     this.sending = true;
     try {
-      const result = await TiebaService.getInstance().publishReply(this.forumName, this.tid, content, this.forumId, this.floorNum);
+      // 楼中楼模式走客户端 AddPost（TiebaLite 官方字段填法），replySubPid 非空 = 回复某条评论；主楼走网页端通道
+      const result = this.replyMode === 'comment'
+        ? await TiebaService.getInstance().publishComment(this.forumName, this.tid, this.replyPid, content, this.forumId, this.replyUid, this.replySubPid)
+        : await TiebaService.getInstance().publishReply(this.forumName, this.tid, content, this.forumId, this.floorNum);
       this.getUIContext().getPromptAction().showToast({ message: result.message });
       this.pendingReply = false;
       this.text = '';
-      this.onSent();
+      // 热刷新（P3.4）：把发布内容/新 pid 带给宿主本地插入，宿主不再整帖重拉
+      this.onSent(this.replyMode === 'comment' ? 'comment' : 'post', result.newPid ?? '', content);
       this.closeSheet();
     } catch (e) {
       this.pendingReply = false;
@@ -1363,7 +1386,7 @@ export struct ReplySheet {
 
           // 占位层（独立 Text，仅空输入时显示；与正文层同位置同排版 → 第一行严格对齐）
           if (this.text.length === 0) {
-            Text('写回复…')
+            Text(this.placeholderText())
               .width(this.cardW - CARD_PAD * 2)
               .height(this.inputH())
               .fontSize(fs(15, this.fontScale))
