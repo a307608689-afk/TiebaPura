@@ -19,8 +19,9 @@
 import { common } from '@kit.AbilityKit';
 import { display } from '@kit.ArkUI';
 import { UsageHabitsManager } from '../service/UsageHabitsManager';
+import { CacheManager } from '../cache/CacheManager';
 import { Theme, Spacing, Radius, isDarkMode, ImmBlur, ImmMaterial, MaterialManager, fs, tabletTopFadeStop, isWideBarFlatDevice } from '../common/Theme';
-import { BRAND_BLUE } from '../common/Constants';
+import { BRAND_BLUE, CACHE_KEY } from '../common/Constants';
 
 /** 「吧主页默认进入界面」档位选项：0 = 热门（默认）/ 1 = 最新。 */
 const FORUM_SORT_OPTIONS: number[] = [0, 1];
@@ -128,6 +129,8 @@ struct UsageHabitsPage {
   @StorageLink('fontScale') fontScale: number = 1.0;
   /** 页面可见时自增，强制组件重建使字号实时生效 */
   @State fontSizeTick: number = 0;
+  /** 「回复风险提醒」开关（true = 每次点回复入口弹提醒弹窗，默认开；与弹窗「不再提示」勾选共用 CACHE_KEY.REPLY_NOTICE_OFF） */
+  @State replyNoticeOn: boolean = true;
   /** 「吧主页默认进入界面」二选一弹窗控制器（几何与工程既有 CustomDialog 同源：宽 dialogCardWidth、圆角 32、底部锚点 dy -110） */
   private forumSortController: CustomDialogController = new CustomDialogController({
     builder: ForumDefaultSortDialog({
@@ -158,6 +161,16 @@ struct UsageHabitsPage {
     MaterialManager.init();
     this.isDark = isDarkMode();
     UsageHabitsManager.getInstance().init(this.getUIContext().getHostContext() as common.UIAbilityContext);
+    // 回复风险提醒：恢复持久化标记（'1' = 不再提示 → 开关关；缺省 = 每次弹 → 开关开）
+    CacheManager.getInstance().get(CACHE_KEY.REPLY_NOTICE_OFF).then((v: string | undefined) => {
+      this.replyNoticeOn = v !== '1';
+    }).catch(() => { /* 缺省开 */ });
+  }
+
+  /** 「回复风险提醒」开关翻转：写 CACHE_KEY.REPLY_NOTICE_OFF（'1' = 关提醒），弹窗勾选实时联动 */
+  private setReplyNotice(on: boolean): void {
+    this.replyNoticeOn = on;
+    CacheManager.getInstance().put(CACHE_KEY.REPLY_NOTICE_OFF, on ? '0' : '1').catch(() => { /* 落盘失败仅影响下次 */ });
   }
 
   /** 「吧主页默认进入界面」选定档位：走 manager 写 AppStorage + 落盘，随后关闭弹窗（显示值经 @StorageLink 自动同步） */
@@ -262,6 +275,36 @@ struct UsageHabitsPage {
           .backgroundColor(Theme.bgCard(this.isDark))
           .borderRadius(Radius.lg)
           .onClick(() => { this.forumSortController.open(); })
+
+          // 回复风险提醒（P1 回复功能）：与回复须知弹窗「不再提示」勾选双向挂钩（同一把持久化键）
+          Row({ space: Spacing.md }) {
+            Text('⚠')
+              .fontSize(fs(20, this.fontScale))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Theme.brand())
+
+            Column({ space: 2 }) {
+              Text('回复风险提醒')
+                .fontSize(fs(16, this.fontScale))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Theme.textPrimary(this.isDark))
+              Text('每次点「回复」时先弹第三方协议封号风险提醒')
+                .fontSize(fs(13, this.fontScale))
+                .fontColor(Theme.textSecondary(this.isDark))
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            Toggle({ type: ToggleType.Switch, isOn: this.replyNoticeOn })
+              .selectedColor(BRAND_BLUE)
+              .onChange((isOn: boolean) => {
+                this.setReplyNotice(isOn);
+              })
+          }
+          .width('100%')
+          .padding({ left: Spacing.lg, right: Spacing.lg, top: Spacing.md, bottom: Spacing.md })
+          .backgroundColor(Theme.bgCard(this.isDark))
+          .borderRadius(Radius.lg)
 
           // 关闭自动旋转（仅阔直屏直板显示：只有该形态由本应用主动解锁了自动旋转）
           if (isWideBarFlatDevice()) {

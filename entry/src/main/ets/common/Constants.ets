@@ -177,6 +177,15 @@ export interface CacheKeys {
   FORUM_DEFAULT_SORT: string;
   /** 吧主页「最新」档子排序偏好：0 = 按回复时间 / 1 = 按发帖时间（缺省 1 = 现状零回归），全局档 */
   LATEST_SORT_MODE: string;
+  /**
+   * 回复功能风险提醒关闭标记（'1' = 用户勾选「不再提示」；缺省 = 每次点回复入口都弹提醒弹窗）。
+   * 弹窗勾选与设置-使用习惯「回复风险提醒」开关双向挂钩，共用本键。
+   */
+  REPLY_NOTICE_OFF: string;
+  /** 回复面板「我的收藏」表情：中文名用 | 分隔的 CSV（缺省空 = 无收藏），全局档（P1 不按账号分） */
+  REPLY_EMOJI_FAVS: string;
+  /** 回复面板「最近使用」表情：中文名 | 分隔、按时间倒序，上限 30（P2） */
+  REPLY_EMOJI_RECENT: string;
 }
 
 // 缓存键
@@ -227,6 +236,9 @@ export const CACHE_KEY: CacheKeys = {
   IMMERSIVE_READ_EXTRA: 'tieba_immersive_read_extra',
   FORUM_DEFAULT_SORT: 'tieba_forum_default_sort',
   LATEST_SORT_MODE: 'tieba_latest_sort_mode',
+  REPLY_NOTICE_OFF: 'tieba_reply_notice_off',
+  REPLY_EMOJI_FAVS: 'tieba_reply_emoji_favs',
+  REPLY_EMOJI_RECENT: 'tieba_reply_emoji_recent',
 };
 
 // 缓存过期时间接口

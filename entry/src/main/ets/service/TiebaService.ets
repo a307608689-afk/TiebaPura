@@ -304,6 +304,15 @@ interface SignForumResult {
   bonusNum: number;
 }
 
+/**
+ * 回复表情面板条目（P1 回复功能）：name = 表情中文名（发送编码 `#(name)`），url = 展示图源
+ * （黄豆高清源优先，见 EMOJI_CDN_HD / resolveCFieldEmojiUrl 分流规则）。
+ */
+export interface EmojiPanelEntry {
+  name: string;
+  url: string;
+}
+
 const TIEBA_BASE: string = 'https://tieba.baidu.com';
 
 /** PC 网页「全吧搜索」签名密钥（aiotieba _pc_sign：参数按 key 升序拼 key=value... 后追加密钥取小写 MD5） */
@@ -2417,6 +2426,27 @@ export class TiebaService {
     '老虎': '130', '嗷呜': '131', '烟花': '132', '香槟': '133',
     '文字啊': '134', '文字对': '135', '鼠1': '136', '鼠2': '137',
   };
+
+  /**
+   * 回复面板默认黄豆全集（P1 回复功能）：EMOJI_NAME_TO_ID 全表 → 展示 URL（resolveCFieldEmojiUrl
+   * 的分流规则：高清库覆盖的 ID 走 jsDelivr 90x90，其余走官方 tb2 CDN）。
+   * 发送编码 = `#(中文名)`，正文渲染链 resolveTextEmojiUrl 直接识别，零新协议。
+   */
+  emojiPanelEntries(): EmojiPanelEntry[] {
+    const list: EmojiPanelEntry[] = [];
+    const names: string[] = Object.keys(TiebaService.EMOJI_NAME_TO_ID);
+    for (const name of names) {
+      const id: string | undefined = TiebaService.EMOJI_NAME_TO_ID[name];
+      if (id === undefined || id.length === 0) {
+        continue;
+      }
+      const url: string = this.resolveCFieldEmojiUrl(`image_emoticon${id}`);
+      if (url.length > 0) {
+        list.push({ name, url });
+      }
+    }
+    return list;
+  }
 
   // 贴吧官方表情 CDN：tb2.bdstatic.com（需 Referer: https://tieba.baidu.com/ 防盗链）
   private static readonly EMOJI_CDN_PRIMARY: string = 'https://tb2.bdstatic.com/tb/editor/images';

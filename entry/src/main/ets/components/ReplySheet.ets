@@ -1,0 +1,1629 @@
+/*
+ * TiebaPura - HarmonyOS 原生 ArkTS 实现的第三方百度贴吧客户端
+ * Copyright (C) 2026 a307608689-afk
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/**
+ * P1 回复面板（2026-12-04 回复功能批次）：
+ * - 形态：酷安鸿蒙版同款「大圆角玻璃卡」——输入行 / 工具行（表情切换 + 发布）/ 收藏行内嵌一张卡，
+ *   表情网格面板挂在卡片下缘（替换键盘区；与卡片 PANEL_GAP 分离、四 R 角独立玻璃块）。
+ * - 材质：页面内自绘真磨砂（manualGlass + backgroundBlurStyle Regular + 白 rim + 阴影）。
+ *   ⚠️ 官方 systemMaterial 方案已实验并回退（2026-12-04 P1.1）：CustomDialog（含 customStyle:true）
+ *   子树容器挂材质被白名单拒绝（hilog 实证 out of scope）——已验生效的子树材质均在
+ *   「customStyle:false + options.systemMaterial 背板」弹窗内（背板 = 采样源）；全屏透明自绘宿主
+ *   无背板 → 拒。bindSheet（SheetOptions.systemMaterial 存在）是唯一候选，用户拍板求稳回退。
+ * - 动画：「接力盖住」morph——面板覆盖层从宿主底栏回复胶囊的实测矩形起步
+ *   （宿主经 componentUtils.getRectangleById 实测后传入 anchor），springMotion
+ *   膨胀到终态（宽度 = panelWidth，高度 = 三行合计，圆角 33→24），scrim 同步淡入；
+ *   关闭反向 morph 回胶囊矩形。键盘避让 = 五轮终版「系统钉输入行 + 实测反馈补抬」：
+ *   avoidArea 数值不可信（真机 bottomRect.top 比可见键盘顶高 ~500px，IME 矩形含不可见区），
+ *   只用其开/关状态——卡片贴底锚定，系统避让把聚焦输入行钉到真实键盘顶，400ms 后实测
+ *   卡片渲染矩形反推真实键盘顶（kbTop = 卡片底 − 输入行以下行高），弹簧补抬使底距 8vp。
+ *   返回手势：宿主 onBackPress → closeTick 自增 → 反向 morph 收面板。
+ *   工具行图标 = 扁平系统符号（face_smiling / keyboard，用户拍板弃用 emoji 字符字形）。
+ * - 发送：publishReply（web /f/commit/post/add），保留 pendingReply 二次点击确认；
+ *   成功后反向 morph 关闭并回调 onSent（宿主刷新列表）。
+ * - 表情：TiebaService.emojiPanelEntries() 黄豆全集，插入编码 `#(名称)`；
+ *   长按表情收藏 / 取消（CacheManager REPLY_EMOJI_FAVS，CSV 上限 50）；
+ *   展示 Image.interpolation(High) 高质量插值（源图 90×90 为公开库上限）。
+ */
+
+import { curves, componentUtils, window } from '@kit.ArkUI';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { pasteboard, BusinessError } from '@kit.BasicServicesKit';
+import { TiebaService, EmojiPanelEntry } from '../service/TiebaService';
+import { GlobalUserResult, GlobalUserSearchData } from '../model/DataModel';
+import { AuthManager } from '../service/AuthManager';
+import { EmojiLoader } from '../network/EmojiLoader';
+import { CacheManager } from '../cache/CacheManager';
+import { CACHE_KEY } from '../common/Constants';
+import { Theme, Radius, fs } from '../common/Theme';
+import image from '@ohos.multimedia.image';
+
+/** 底栏回复胶囊实测矩形（vp），morph 起点 */
+export interface ReplyAnchor {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** 输入框图文混排片段：isEmoji=true 时 content 为表情名（渲染图片），false 时为普通文字 */
+interface InputSegment {
+  isEmoji: boolean;
+  content: string;
+}
+
+/** @ 提及候选（P2.3）：本帖参与者——名字 + 真实头像（空串回退首字占位） */
+export interface MentionCandidate {
+  name: string;
+  avatar: string;
+}
+
+// ===== 卡内三行定高（vp）：morph 数值动画要求所有尺寸可数值化 =====
+const CARD_PAD: number = 12;
+const INPUT_H: number = 92;
+const TOOL_H: number = 44;
+const FAV_H: number = 76;
+const CARD_GAP: number = 8;
+/** 表情面板与回复卡之间的间距（用户拍板：两块玻璃要有分离感） */
+const PANEL_GAP: number = 12;
+/** 键盘打开态：聚焦输入框底边超出卡片可见底边的延伸量（vp）——系统钉「输入框底」=键盘顶时，
+ *  卡片可见底边被顶到键盘顶上方 8vp（对一次性/持续跟随两种避让行为都成立） */
+const KB_GAP: number = 8;
+const CARD_RADIUS_OPEN: number = 24;
+const CARD_RADIUS_CLOSED: number = 33;
+/** 表情面板高（窗口高比例）：替换键盘区，固定比例（悬浮键盘 / 宽屏口径一致） */
+const PANEL_RATIO: number = 0.42;
+/** 卡片贴底间距（覆盖层贴底锚定，键盘顶起由系统推页完成） */
+const BOTTOM_GAP: number = 24;
+/** 收藏上限 */
+const FAV_CAP: number = 50;
+/** 最近使用上限（P2） */
+const RECENT_CAP: number = 30;
+/** @ 选择器高度（P2：作为卡片内容态高度） */
+const MENTION_H: number = 280;
+/** 关闭动画：缩回胶囊的 morph 基准时长（ms）——满展开时使用，快进慢出 */
+const CLOSE_MORPH_MS: number = 200;
+/** 关闭动画：最短时长（ms）——打开进度很小时按比例缩短，但不低于此值 */
+const CLOSE_MORPH_MIN_MS: number = 130;
+/** 表情面板淡出时长（ms）：切回键盘前先淡掉面板，避免高度瞬变 */
+const EMOJI_FADE_OUT_MS: number = 100;
+/** 表情↔键盘切换的卡片 morph 时长（ms）：与系统键盘升降节奏对齐，快进慢出 */
+const KB_SWITCH_MS: number = 230;
+/** 切换兜底时限（ms）：键盘事件迟迟不来也要完成切换，避免卡在中间态 */
+const EMOJI_SWITCH_FALLBACK_MS: number = 420;
+/** @ 面板进/出时内容交叉淡化时长（ms）：回复框内容 ↔ 选择器内容 */
+const MENTION_SWITCH_FADE_MS: number = 150;
+
+@Component
+export struct ReplySheet {
+  /** 宿主开关：true 触发 morph 打开；关闭动画播完后组件回调 onClose，宿主置回 false */
+  @Link @Watch('onShowChanged') show: boolean;
+  /** 关闭请求令牌（宿主 onBackPress 通道）：自增 → 反向 morph 收面板（吃掉返回手势，不退页） */
+  @Prop @Watch('onCloseTick') closeTick: number = 0;
+  @Prop isDark: boolean = false;
+  @StorageLink('fontScale') fontScale: number = 1.0;
+  @Prop forumName: string = '';
+  @Prop tid: string = '';
+  @Prop forumId: string = '';
+  /** 终态卡宽（vp）：宿主按形态决定（手机 屏宽−48 / 宽屏 dockPillWidth 封顶不变宽） */
+  @Prop panelWidth: number = 296;
+  /** morph 起点（底栏回复胶囊实测矩形，vp） */
+  @Prop anchor: ReplyAnchor = { x: 0, y: 0, width: 296, height: 46 };
+  /** 预填文本（楼层回复：`回复 @xxx：`）与楼层号（floor_num 参数） */
+  @Prop prefill: string = '';
+  @Prop floorNum: string = '';
+  /** 宿主窗口尺寸（vp） */
+  @Prop winW: number = 360;
+  @Prop winH: number = 780;
+
+  /** 发布成功（组件已 toast；宿主刷新列表） */
+  onSent: () => void = () => {};
+  /** 关闭动画结束（宿主置 show=false） */
+  onClose: () => void = () => {};
+
+  @State visible: boolean = false;
+  @State text: string = '';
+  @State sending: boolean = false;
+  @State pendingReply: boolean = false;
+  // morph 状态（vp，数值动画）
+  @State cardX: number = 0;
+  @State cardY: number = 0;
+  @State cardW: number = 296;
+  @State cardH: number = 46;
+  @State cardR: number = CARD_RADIUS_CLOSED;
+  @State scrimOpacity: number = 0;
+  // ===== 关闭动画（P2.5）：内容先淡出再缩回胶囊，避免文字/按钮被挤压或溢出 =====
+  /** 卡片内容整体透明度（关闭时 1→0） */
+  @State closeFade: number = 1;
+  /** 表情面板透明度（关闭时 1→0，面板不再瞬间消失） */
+  @State panelFade: number = 1;
+  /** 关闭进行中（防重复触发：点遮罩 + 返回键同时来） */
+  private closing: boolean = false;
+  // ===== 表情面板 ↔ 键盘切换（P2.6）：单次重排，等键盘事件后一次性 morph =====
+  /** 切换动画进行中（防连点） */
+  private emojiSwitching: boolean = false;
+  /** 待完成的方向（由键盘 avoidAreaChange 事件或兜底定时器触发完成） */
+  private pendingEmojiToKeyboard: boolean = false;
+  private pendingKeyboardToEmoji: boolean = false;
+  /** @ 面板进/出也走同一套「等键盘事件后一次性 morph」（P2.8） */
+  private pendingMentionOpen: boolean = false;
+  private pendingMentionClose: boolean = false;
+  private emojiSwitchTimer: number = -1;
+  /** 内容交叉淡化（P2.8）：选择器内容透明度 / 回复框内容透明度 */
+  @State mentionFade: number = 0;
+  @State replyFade: number = 1;
+  // ===== 打开/关闭竞态（P2.7）=====
+  /** 打开操作令牌：关闭时自增 → 所有挂起的打开回调失效（防闪白/二次弹键盘） */
+  private openEpoch: number = 0;
+  /** 布局跟随令牌（P2.10）：关闭时自增 → 作废键盘推页跟随循环，杜绝它把卡片拉回展开态 */
+  private layoutEpoch: number = 0;
+  // 表情单字符占位映射（一表情一私有区字符，保证真实输入框与视觉层逐字宽一致）
+  private slotToName: Map<string, string> = new Map<string, string>();
+  private nameToSlot: Map<string, string> = new Map<string, string>();
+  /** 表情图渲染宽度（vp）：由隐藏探针字实测占位字符的真实字宽自动校准（默认 15） */
+  @State emojiCellW: number = 15;
+  /** 当前选区（onTextSelectionChange 同步）：复制为贴吧格式用 */
+  @State selStart: number = 0;
+  @State selEnd: number = 0;
+  /** 输入区字间距（vp）：两层必须同值 → 字符/表情间距离拉开且光标仍逐字对齐（0.5 起步） */
+  private readonly INPUT_LETTER_SPACING: number = 0.5;
+  // 表情面板
+  @State emojiMode: boolean = false;
+  /** 面板当前 tab：0 = 黄豆全集 / 1 = 最近使用（P2；17 系列待名字表就绪后再加） */
+  @State emojiTab: number = 0;
+  /** 最近使用列表（中文名，时间倒序，上限 RECENT_CAP） */
+  @State recentNames: string[] = [];
+  // ===== @ 提及选择器（P2）=====
+  /** 本帖参与者候选（宿主传入：楼层作者去重，名字 + 真实头像） */
+  @Prop mentionCandidates: MentionCandidate[] = [];
+  @State mentionShow: boolean = false;
+  @State mentionKeyword: string = '';
+  @State mentionResults: GlobalUserResult[] = [];
+  @State mentionLoading: boolean = false;
+  private mentionTimer: number = -1;
+  @State panelH: number = 0;
+  @State emojiEntries: EmojiPanelEntry[] = [];
+  @State favNames: string[] = [];
+  @State readyUrls: string[] = [];
+  @State failedUrls: string[] = [];
+  // ===== 键盘避让（确定性方案，2026-12-04 十一轮终版·焦点代理）：日志实测铁证——
+  // kbArea top(1672px=495vp) 与可见键盘顶完全一致（avoidArea 数值可信）；
+  // 系统避让只保证「光标所在行」露出，**并不把聚焦组件的底边钉到键盘顶**
+  // （空白输入时光标在首行，实测只推页 212vp，卡底仍被盖 113vp）——这就是延伸/补抬/重排
+  // 全部失败的真正原因（在猜一个不存在的规则）。
+  // 终版 = **焦点代理 + 自定位**：另放一个 1vp 隐形 TextArea 固定在屏幕顶部作为唯一焦点
+  // （永远在键盘上方 → 系统推页 = 0，页面彻底不动），可见输入框只做展示（focusable=false，
+  // 点击转焦到代理）；卡片位置由我们自己按「键盘真实顶 − 8」一步算准（监听 avoidAreaChange
+  // 取 top，与键盘同步一次升到位），不依赖系统避让 ⇒ 一次到位、永不遮挡。
+  // 代价：可见输入框无闪烁光标（文字/表情图正常显示），代理框承载真实输入与发送文本。
+  /** 键盘真实顶边 y（vp，窗口系）；0 = 键盘收起。来自 avoidAreaChange 的 bottomRect.top */
+  @State kbTopVp: number = 0;
+
+  private anim(): AnimateParam {
+    return { curve: curves.springMotion(0.34, 1) };
+  }
+
+  /** 收藏行当前高（空收藏隐藏，morph 高度随之变化） */
+  private favRowH(): number {
+    return this.favNames.length > 0 ? FAV_H : 0;
+  }
+
+  /** 卡片终态高：@ 选择器打开时卡片变身为选择器（同一块玻璃换内容，P2.3 用户拍板） */
+  private openCardH(): number {
+    if (this.mentionShow) {
+      return MENTION_H;
+    }
+    return CARD_PAD + INPUT_H + CARD_GAP + TOOL_H + CARD_GAP + this.favRowH() + CARD_PAD;
+  }
+
+  /** 表情面板终态高 */
+  private openPanelH(): number {
+    return Math.round(this.winH * PANEL_RATIO);
+  }
+
+  /** 面板根容器（.id('reply_sheet_root')）当前窗口顶偏移（vp）：系统避让推页时容器会上移，
+   *  键盘/胶囊坐标都是窗口系，卡片 .position 是容器系 —— 一切定位必须经此换算（四轮修复核心） */
+  private containerTopVp(): number {
+    try {
+      const rect = componentUtils.getRectangleById('reply_sheet_root');
+      return this.getUIContext().px2vp(rect.windowOffset.y);
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  /** 面板根容器高（vp）：贴底基准用容器实测高（比 winH 更贴近真实可视域） */
+  private containerHVp(): number {
+    try {
+      const rect = componentUtils.getRectangleById('reply_sheet_root');
+      const h: number = this.getUIContext().px2vp(rect.size.height);
+      return h > 0 ? h : this.winH;
+    } catch (e) {
+      return this.winH;
+    }
+  }
+
+  /** anchor（窗口系）→ 容器系换算 */
+  private anchorInContainer(): ReplyAnchor {
+    const top: number = this.containerTopVp();
+    return { x: this.anchor.x, y: this.anchor.y - top, width: this.anchor.width, height: this.anchor.height };
+  }
+
+  /** 键盘激活（真实键盘顶已知且表情面板未展开）：驱动卡片按键盘顶定位 */
+  private kbActive(): boolean {
+    return this.kbTopVp > 0 && !this.emojiMode;
+  }
+
+  /** 输入行 y（卡片内）：固定顶部（用户拍板保持原始行顺序） */
+  private inputY(): number {
+    return CARD_PAD;
+  }
+
+  /** 收藏行 y（卡片内）：固定（原始顺序） */
+  private favY(): number {
+    return CARD_PAD + INPUT_H + CARD_GAP;
+  }
+
+  // ===== 同心圆摆位（用户拍板）：按钮圆心/端帽圆心 = 卡片下圆角的弧心，
+  //  按钮弧线与卡片角弧线平行同心（径向均匀空隙），随 morph 的 cardR/cardH 动画实时跟随 =====
+
+  /** 😊 表情按钮 x：40 触达圆的圆心对准左下角弧心（cardR, cardH−cardR） */
+  private emojiBtnX(): number {
+    return this.cardR - 20;
+  }
+
+  /** 😊 表情按钮 y */
+  private emojiBtnY(): number {
+    return this.cardH - this.cardR - 20;
+  }
+
+  /** 发布按钮 x：96 宽胶囊的右端帽（半径 18）圆心对准右下角弧心 → 距卡右 6vp */
+  private publishBtnX(): number {
+    return this.cardW - this.cardR - 78;
+  }
+
+  /** 发布按钮 y：距卡底 6vp（cardR−18） */
+  private publishBtnY(): number {
+    return this.cardH - this.cardR - 18;
+  }
+
+  /** 把编辑缓冲区解析为图文混排片段：缓冲区里每个表情 = **一个私有区占位字符**
+   *  （单字符占位：与真实输入框逐字宽一致 → 光标/选区精确对齐；退格一次即整删） */
+  private parseDisplaySegments(): InputSegment[] {
+    const segs: InputSegment[] = [];
+    const t: string = this.text;
+    let buf: string = '';
+    let i: number = 0;
+    while (i < t.length) {
+      const ch: string = t.charAt(i);
+      const name: string | undefined = this.slotToName.get(ch);
+      if (name !== undefined) {
+        if (buf.length > 0) {
+          segs.push({ isEmoji: false, content: buf });
+          buf = '';
+        }
+        segs.push({ isEmoji: true, content: name });
+        i++;
+        continue;
+      }
+      buf += ch;
+      i++;
+    }
+    if (buf.length > 0) {
+      segs.push({ isEmoji: false, content: buf });
+    }
+    return segs;
+  }
+
+  /** 把用户输入（含粘贴）里能命中图库的 `#(名称)` 编译成占位字符（与表情插入同一形态） */
+  private compileSlotTokens(value: string): string {
+    if (this.nameToSlot.size === 0 || value.indexOf('#(') === -1) {
+      return value;
+    }
+    let out: string = '';
+    let i: number = 0;
+    while (i < value.length) {
+      if (value.charAt(i) === '#' && i + 1 < value.length && value.charAt(i + 1) === '(') {
+        const close: number = value.indexOf(')', i);
+        if (close > i + 2) {
+          const name: string = value.substring(i + 2, close);
+          const slot: string | undefined = this.nameToSlot.get(name);
+          if (slot !== undefined) {
+            out += slot;
+            i = close + 1;
+            continue;
+          }
+        }
+      }
+      out += value.charAt(i);
+      i++;
+    }
+    return out;
+  }
+
+  /** 编辑缓冲区 → 贴吧协议文本：占位字符还原为 `#(名称)` 文本码 */
+  private sendTextOf(buf: string): string {
+    let out: string = '';
+    for (let i = 0; i < buf.length; i++) {
+      const ch: string = buf.charAt(i);
+      const name: string | undefined = this.slotToName.get(ch);
+      out += name !== undefined ? `#(${name})` : ch;
+    }
+    return out;
+  }
+
+  /** 输入组件高度：固定两行高度（十一轮起不再延伸——键盘避让改由焦点代理 + 自定位承担） */
+  private inputH(): number {
+    return INPUT_H;
+  }
+
+  /** 卡片终态 y：键盘开 → 卡片底 = 键盘真实顶 − 8（容器系自定位，含容器偏移换算）；
+   *  键盘关 → 贴底（BOTTOM_GAP） */
+  private restingCardY(): number {
+    const contentH: number = this.openCardH() + (this.emojiMode ? PANEL_GAP + this.openPanelH() : 0);
+    if (this.kbActive()) {
+      return this.kbTopVp - this.containerTopVp() - KB_GAP - contentH;
+    }
+    return this.containerHVp() - BOTTOM_GAP - contentH;
+  }
+
+  /** 终态几何赋值（无动画）：供 applyOpenGeometry 与键盘开合的动画闭包共用 */
+  private applyOpenGeometryValues(): void {
+    this.cardW = this.panelWidth;
+    this.cardX = Math.round((this.winW - this.panelWidth) / 2);
+    this.cardH = this.openCardH();
+    this.cardR = CARD_RADIUS_OPEN;
+    this.cardY = this.restingCardY();
+    this.panelH = this.emojiMode ? this.openPanelH() : 0;
+  }
+
+  private applyOpenGeometry(withAnim: boolean): void {
+    if (withAnim) {
+      animateTo(this.anim(), () => { this.applyOpenGeometryValues(); });
+    } else {
+      this.applyOpenGeometryValues();
+    }
+  }
+
+  /** 关闭收胶囊动画（P2.5 优化）：内容已先淡出，这里用「快进慢出」的干脆曲线缩回胶囊，
+   *  不再用带回弹的弹簧（收尾更利落、不与底栏胶囊打架） */
+  private applyClosedGeometry(withAnim: boolean, onDone: () => void): void {
+    const a: ReplyAnchor = this.anchorInContainer();
+    const target = (): void => {
+      this.cardW = a.width;
+      this.cardH = a.height;
+      this.cardX = a.x;
+      this.cardY = a.y;
+      this.cardR = CARD_RADIUS_CLOSED;
+      this.scrimOpacity = 0;
+      this.panelH = 0;
+    };
+    if (withAnim) {
+      animateTo({ curve: Curve.EaseInOut, duration: CLOSE_MORPH_MS }, () => { target(); });
+      setTimeout(() => { onDone(); }, CLOSE_MORPH_MS);
+    } else {
+      target();
+      onDone();
+    }
+  }
+
+  onShowChanged(): void {
+    if (this.show) {
+      // 四轮修复（首次从顶上飞）：@Watch(show) 触发时 @Prop anchor 可能尚未同步到子组件
+      // （宿主同帧先写 anchor 再写 show，首代几何读到默认 {0,0} → 卡片从屏幕顶部开始长大）。
+      // 改为延迟一帧初始化：先不挂载（visible=false 防闪错位帧），等 anchor 同步完成后
+      // 再落几何 + 上屏 + 弹到终态 —— 首帧必在胶囊矩形上。
+      // P2.7：本次打开生成操作令牌 —— 关闭时会自增令牌让所有挂起的打开回调失效，
+      // 杜绝「快速收回时延迟回调又把面板点亮/弹键盘」的闪白竞态。
+      const epoch: number = ++this.openEpoch;
+      this.visible = false;
+      this.text = this.prefill;
+      this.pendingReply = false;
+      this.sending = false;
+      this.emojiMode = false;
+      this.scrimOpacity = 0;
+      this.panelH = 0;
+      this.kbTopVp = 0;
+      // 关闭动画状态复位（P2.5）：本次打开内容可见、面板不透明、未在关闭中
+      this.closeFade = 1;
+      this.panelFade = 1;
+      this.closing = false;
+      // 表情↔键盘切换状态复位（P2.6）
+      this.emojiSwitching = false;
+      this.pendingEmojiToKeyboard = false;
+      this.pendingKeyboardToEmoji = false;
+      // @ 面板进出状态复位（P2.8）：本次打开从回复框开始
+      this.pendingMentionOpen = false;
+      this.pendingMentionClose = false;
+      this.mentionFade = 0;
+      this.replyFade = 1;
+      this.clearEmojiSwitchFallback();
+      setTimeout(() => {
+        // P2.7：令牌失效（期间已被关闭）→ 放弃本次打开，绝不重新点亮面板
+        if (epoch !== this.openEpoch || !this.show) {
+          return;
+        }
+        const a: ReplyAnchor = this.anchorInContainer();
+        this.cardW = a.width;
+        this.cardH = a.height;
+        this.cardX = a.x;
+        this.cardY = a.y;
+        this.cardR = CARD_RADIUS_CLOSED;
+        this.visible = true;
+        hilog.info(0x0000, 'ReplySheetDbg', 'open: on screen from anchor=(%{public}d,%{public}d,%{public}d,%{public}d)',
+          Math.round(a.x), Math.round(a.y), Math.round(a.width), Math.round(a.height));
+        animateTo(this.anim(), () => {
+          this.scrimOpacity = 1;
+        });
+        this.applyOpenGeometry(true);
+        hilog.info(0x0000, 'ReplySheetDbg', 'open init anchor=(%{public}d,%{public}d,%{public}d,%{public}d) cardY=%{public}d cardH=%{public}d contTop=%{public}d contH=%{public}d',
+          a.x, a.y, a.width, a.height, this.cardY, this.cardH, this.containerTopVp(), this.containerHVp());
+        // 用户要求：点击回复胶囊 → 面板展开的同时自动呼出输入法（酷安/微信式直入打字态）；
+        // 焦点给真实输入框（B 方案）：点击定位 / 长按拖选 / 真光标全部原生；
+        // 系统避让推页由卡片自定位 + 推页跟随轮询抵消（见 applyKeyboard）
+        setTimeout(() => {
+          // P2.7：令牌校验——关闭后才到点的聚焦任务直接放弃（否则键盘会被二次拉起）
+          if (epoch !== this.openEpoch || !this.show || this.closing || !this.visible) {
+            return;
+          }
+          try {
+            this.getUIContext().getFocusController().requestFocus('reply_input_area');
+            hilog.info(0x0000, 'ReplySheetDbg', 'requestFocus ok');
+          } catch (e) {
+            hilog.info(0x0000, 'ReplySheetDbg', 'requestFocus fail %{public}s', (e as Error).message);
+          }
+        }, 150);
+      }, 16);
+    } else {
+      this.visible = false;
+    }
+  }
+
+  /**
+   * 关闭（P2.9 打断动画版）：**单动画反向**，从「当前展开进度」直接缩回胶囊。
+   *
+   * 设计要点（用户拍板：用打断动画解决闪白，而非判断取消）：
+   * ① 不先播「内容淡出」——把「卡片尺寸/位置/圆角 + 内容透明度 + 表情面板透明度 + 遮罩」
+   *   全部放进同一个 animateTo：ArkUI 对同一属性重开动画会从**当前值**平滑转向新目标，
+   *   所以无论打开到 30% 还是 100%，关闭都是「顺着原路当场反向」，无白板停顿、无二次长大；
+   * ② 内容在收缩过程中同步淡出（不再是「先变空玻璃再缩」）；
+   * ③ 表情面板不立刻从布局移除（否则瞬消），而是随卡片上移 + 同步淡出，最后随组件卸载；
+   * ④ 增强：关闭时展开进度越小，时长越短（最少 CLOSE_MORPH_MIN_MS），避免长距离拖沓；
+   * ⑤ 动画结束回调 onClose（宿主卸载面板）。
+   * @ 面板状态关闭语义 = A：直接收回胶囊（用户拍板），不先切回回复框。
+   */
+  private closeSheet(): void {
+    if (this.closing) {
+      return;
+    }
+    this.closing = true;
+    // 作废所有挂起的打开回调（16ms 落几何 / 150ms 聚焦），杜绝二次点亮与二次弹键盘
+    this.openEpoch = this.openEpoch + 1;
+    // P2.10 关键修复：作废「键盘推页跟随」循环——它每 90ms 无动画重算一次卡片位置，
+    // 关闭期间会把卡片拉回展开态（日志实证 343×176 反复出现），这是闪白面板的直接原因
+    this.layoutEpoch = this.layoutEpoch + 1;
+    this.kbTopVp = 0;
+    // 清理未完成的切换（P2.6 / P2.8）
+    this.emojiSwitching = false;
+    this.pendingEmojiToKeyboard = false;
+    this.pendingKeyboardToEmoji = false;
+    this.pendingMentionOpen = false;
+    this.pendingMentionClose = false;
+    this.clearEmojiSwitchFallback();
+    // 收面板时清焦点（输入法随焦点消失收起，防下次打开残留键盘）
+    try {
+      this.getUIContext().getFocusController().clearFocus();
+    } catch (e) { /* 无焦点忽略 */ }
+    // 面板尚未上屏（打开第一帧之前就关了）：没有可动画的对象，直接卸载
+    if (!this.visible) {
+      hilog.info(0x0000, 'ReplySheetDbg', 'close: not on screen -> unload directly');
+      this.scrimOpacity = 0;
+      this.onClose();
+      return;
+    }
+    const a: ReplyAnchor = this.anchorInContainer();
+    // 展开进度（0 = 还在胶囊、1 = 完全展开）：用于增强——进度越小收得越快
+    const targetH: number = this.openCardH();
+    const span: number = Math.max(1, targetH - a.height);
+    const progress: number = Math.max(0, Math.min(1, (this.cardH - a.height) / span));
+    const dur: number = Math.max(CLOSE_MORPH_MIN_MS, Math.round(CLOSE_MORPH_MS * (0.55 + progress * 0.45)));
+    hilog.info(0x0000, 'ReplySheetDbg',
+      'close enter cardW=%{public}d cardH=%{public}d cardX=%{public}d cardY=%{public}d anchor=(%{public}d,%{public}d,%{public}d,%{public}d) progress=%{public}d dur=%{public}d emoji=%{public}d panelH=%{public}d',
+      Math.round(this.cardW), Math.round(this.cardH), Math.round(this.cardX), Math.round(this.cardY),
+      Math.round(a.x), Math.round(a.y), Math.round(a.width), Math.round(a.height),
+      Math.round(progress * 100), dur, this.emojiMode ? 1 : 0, Math.round(this.panelH));
+    const ui = this.getUIContext();
+    ui.animateTo({ curve: Curve.EaseOut, duration: dur }, () => {
+      this.cardW = a.width;
+      this.cardH = a.height;
+      this.cardX = a.x;
+      this.cardY = a.y;
+      this.cardR = CARD_RADIUS_CLOSED;
+      this.scrimOpacity = 0;
+      // 内容与面板同一条动画淡出（不再先淡成白板）
+      this.closeFade = 0;
+      this.panelFade = 0;
+    });
+    // 诊断采样（P2.10）：每 40ms 记录卡片实际渲染尺寸/位置/内容透明度/遮罩，定位「闪白」发生在哪一帧
+    const t0: number = Date.now();
+    const sample = (n: number): void => {
+      if (!this.visible) {
+        return;
+      }
+      try {
+        const r = componentUtils.getRectangleById('reply_card');
+        hilog.info(0x0000, 'ReplySheetDbg',
+          'closeSample t=%{public}d w=%{public}d h=%{public}d x=%{public}d y=%{public}d fade=%{public}d scrim=%{public}d',
+          Date.now() - t0,
+          Math.round(ui.px2vp(r.size.width)), Math.round(ui.px2vp(r.size.height)),
+          Math.round(ui.px2vp(r.windowOffset.x)), Math.round(ui.px2vp(r.windowOffset.y)),
+          Math.round(this.closeFade * 100), Math.round(this.scrimOpacity * 100));
+      } catch (e) { /* 组件已卸载 */ }
+      if (n > 0) {
+        setTimeout(() => { sample(n - 1); }, 40);
+      }
+    };
+    setTimeout(() => { sample(10); }, 20);
+    setTimeout(() => {
+      hilog.info(0x0000, 'ReplySheetDbg', 'close done -> onClose (dur=%{public}d)', dur);
+      this.onClose();
+    }, dur);
+  }
+
+  /** 宿主 onBackPress 通道：反向 morph 收面板（返回手势被吃掉，不退页） */
+  onCloseTick(): void {
+    if (this.visible && this.show) {
+      this.closeSheet();
+    }
+  }
+
+  // ===== 表情 =====
+  private emojiUrlOf(name: string): string {
+    for (const e of this.emojiEntries) {
+      if (e.name === name) {
+        return e.url;
+      }
+    }
+    return '';
+  }
+
+  private isReady(url: string): boolean {
+    return EmojiLoader.has(url) || this.readyUrls.indexOf(url) !== -1;
+  }
+
+  private ensureEmoji(url: string): void {
+    if (url.length === 0 || this.isReady(url) || this.failedUrls.indexOf(url) !== -1) {
+      return;
+    }
+    EmojiLoader.ensure(url).then(() => {
+      if (this.readyUrls.indexOf(url) === -1) {
+        this.readyUrls = [...this.readyUrls, url];
+      }
+    }).catch(() => {
+      if (this.failedUrls.indexOf(url) === -1) {
+        this.failedUrls = [...this.failedUrls, url];
+      }
+    });
+  }
+
+  private loadEmojiData(): void {
+    if (this.emojiEntries.length === 0) {
+      this.emojiEntries = TiebaService.getInstance().emojiPanelEntries();
+    }
+    // 单字符占位映射：按图库顺序分配私有区字符（U+E000 起，一个表情一个字符）
+    if (this.slotToName.size === 0) {
+      for (let i = 0; i < this.emojiEntries.length && i < 6000; i++) {
+        const ch: string = String.fromCharCode(0xE000 + i);
+        this.slotToName.set(ch, this.emojiEntries[i].name);
+        this.nameToSlot.set(this.emojiEntries[i].name, ch);
+      }
+    }
+    for (const e of this.emojiEntries) {
+      this.ensureEmoji(e.url);
+    }
+    this.calibrateEmojiCell();
+  }
+
+  private async loadFavs(): Promise<void> {
+    try {
+      const v: string | undefined = await CacheManager.getInstance().get(CACHE_KEY.REPLY_EMOJI_FAVS);
+      this.favNames = (v !== undefined && v.length > 0) ? v.split('|') : [];
+    } catch (e) {
+      this.favNames = [];
+    }
+  }
+
+  /** 恢复「最近使用」（P2）：中文名 | 分隔，时间倒序 */
+  private async loadRecent(): Promise<void> {
+    try {
+      const v: string | undefined = await CacheManager.getInstance().get(CACHE_KEY.REPLY_EMOJI_RECENT);
+      this.recentNames = (v !== undefined && v.length > 0) ? v.split('|') : [];
+    } catch (e) {
+      this.recentNames = [];
+    }
+  }
+
+  /** 记录一次使用：去重置顶 + 上限 30 + 落盘（失败仅影响下次冷启动） */
+  private recordRecent(name: string): void {
+    const list: string[] = [name];
+    for (const n of this.recentNames) {
+      if (n !== name && list.length < RECENT_CAP) {
+        list.push(n);
+      }
+    }
+    this.recentNames = list;
+    CacheManager.getInstance().put(CACHE_KEY.REPLY_EMOJI_RECENT, list.join('|')).catch(() => { /* 忽略 */ });
+  }
+
+  /** 面板当前 tab 的数据源：黄豆全集 / 最近使用（名字 → 图库条目，未命中跳过） */
+  private activeEmojiList(): EmojiPanelEntry[] {
+    if (this.emojiTab === 0) {
+      return this.emojiEntries;
+    }
+    const list: EmojiPanelEntry[] = [];
+    for (const name of this.recentNames) {
+      const url: string = this.emojiUrlOf(name);
+      if (url.length > 0) {
+        list.push({ name, url });
+      }
+    }
+    return list;
+  }
+
+  /** ⌫：删除缓冲区最后一个字符——单字符占位 ⇒ 删一个字符即整删一个表情 */
+  private deleteLastChar(): void {
+    if (this.text.length === 0) {
+      return;
+    }
+    this.text = this.text.substring(0, this.text.length - 1);
+    this.pendingReply = false;
+  }
+
+  // ===== @ 提及选择器（P2）=====
+  /**
+   * 打开 @ 选择器（P2.8 一次到位版）：
+   * ① 当前内容淡出（回复框内容 / 若表情面板开着则面板也淡出）→
+   * ② 收键盘（若有）并等收起事件 → ③ 一次性 morph 到选择器高度 + 选择器内容淡入。
+   */
+  private openMention(): void {
+    if (this.mentionShow || this.pendingMentionOpen) {
+      return;
+    }
+    const wasEmoji: boolean = this.emojiMode;
+    this.mentionKeyword = '';
+    this.mentionResults = [];
+    this.mentionLoading = false;
+    const ui = this.getUIContext();
+    ui.animateTo({ curve: Curve.EaseInOut, duration: MENTION_SWITCH_FADE_MS }, () => {
+      this.replyFade = 0;
+      if (wasEmoji) {
+        this.panelFade = 0;
+      }
+    });
+    try {
+      this.getUIContext().getFocusController().clearFocus();
+    } catch (e) { /* 无焦点忽略 */ }
+    // 等内容淡出完成（表情面板还要等面板淡出）再进入切换判定
+    const delay: number = wasEmoji ? MENTION_SWITCH_FADE_MS + 10 : MENTION_SWITCH_FADE_MS;
+    setTimeout(() => {
+      if (!this.visible || !this.show || this.closing) {
+        return;
+      }
+      this.pendingMentionOpen = true;
+      if (this.kbTopVp === 0) {
+        this.finishMentionOpen();
+      } else {
+        this.armEmojiSwitchFallback();
+      }
+    }, delay);
+  }
+
+  /** 完成「→ @ 选择器」（幂等）：一次 230ms 缓动切换内容态与高度，随后选择器内容淡入 */
+  private finishMentionOpen(): void {
+    if (!this.pendingMentionOpen) {
+      return;
+    }
+    this.pendingMentionOpen = false;
+    this.clearEmojiSwitchFallback();
+    const ui = this.getUIContext();
+    this.mentionFade = 0;
+    ui.animateTo({ curve: Curve.EaseOut, duration: KB_SWITCH_MS }, () => {
+      this.emojiMode = false;
+      this.mentionShow = true;
+      this.applyOpenGeometryValues();
+      this.panelFade = 1; // 面板已移除，透明度复位供下次打开
+    });
+    setTimeout(() => {
+      if (!this.mentionShow || !this.visible || this.closing) {
+        return;
+      }
+      ui.animateTo({ curve: Curve.EaseOut, duration: MENTION_SWITCH_FADE_MS }, () => {
+        this.mentionFade = 1;
+      });
+    }, 30);
+  }
+
+  /** 收起选择器并切回回复框（取消/选中用户）：选择器淡出 → 聚焦（键盘升起）→ 等键盘顶 → 一次到位 */
+  private closeMention(): void {
+    if (this.mentionTimer !== -1) {
+      clearTimeout(this.mentionTimer);
+      this.mentionTimer = -1;
+    }
+    if (!this.mentionShow || this.pendingMentionClose) {
+      return;
+    }
+    this.mentionKeyword = '';
+    this.mentionResults = [];
+    this.mentionLoading = false;
+    const ui = this.getUIContext();
+    ui.animateTo({ curve: Curve.EaseInOut, duration: MENTION_SWITCH_FADE_MS }, () => {
+      this.mentionFade = 0;
+    });
+    this.pendingMentionClose = true;
+    try {
+      this.getUIContext().getFocusController().requestFocus('reply_input_area');
+    } catch (e) { /* 焦点失败由兜底完成 */ }
+    this.armEmojiSwitchFallback();
+  }
+
+  /** 完成「→ 回复框」（幂等）：一次 230ms 缓动切回内容态并按键盘顶定位，随后回复框内容淡入 */
+  private finishMentionClose(): void {
+    if (!this.pendingMentionClose) {
+      return;
+    }
+    this.pendingMentionClose = false;
+    this.clearEmojiSwitchFallback();
+    const ui = this.getUIContext();
+    this.replyFade = 0;
+    ui.animateTo({ curve: Curve.EaseOut, duration: KB_SWITCH_MS }, () => {
+      this.mentionShow = false;
+      this.applyOpenGeometryValues();
+    });
+    setTimeout(() => {
+      if (!this.visible || this.closing) {
+        return;
+      }
+      ui.animateTo({ curve: Curve.EaseOut, duration: MENTION_SWITCH_FADE_MS }, () => {
+        this.replyFade = 1;
+      });
+    }, 30);
+  }
+
+  /** 选中用户 → 在输入框末尾插入「@名字 」（贴吧协议要求 @ 后带空格），并切回回复框 */
+  private insertMention(name: string): void {
+    const n: string = name.trim();
+    if (n.length > 0) {
+      this.text = `${this.text}@${n} `;
+      this.pendingReply = false;
+    }
+    this.closeMention();
+  }
+
+  private onMentionKeywordChange(value: string): void {
+    this.mentionKeyword = value;
+    if (this.mentionTimer !== -1) {
+      clearTimeout(this.mentionTimer);
+      this.mentionTimer = -1;
+    }
+    const kw: string = value.trim();
+    if (kw.length === 0) {
+      this.mentionResults = [];
+      this.mentionLoading = false;
+      return;
+    }
+    this.mentionLoading = true;
+    this.mentionTimer = setTimeout(() => {
+      this.mentionTimer = -1;
+      this.doMentionSearch(kw);
+    }, 400);
+  }
+
+  private doMentionSearch(keyword: string): void {
+    TiebaService.getInstance().searchUserGlobal(keyword, 1, 20).then((data: GlobalUserSearchData) => {
+      if (this.mentionKeyword.trim() !== keyword) {
+        return;
+      }
+      const list: GlobalUserResult[] = [];
+      if (data.exact !== null && data.exact !== undefined) {
+        list.push(data.exact);
+      }
+      for (const u of data.list) {
+        if (list.length >= 20) {
+          break;
+        }
+        list.push(u);
+      }
+      this.mentionResults = list;
+      this.mentionLoading = false;
+    }).catch(() => {
+      this.mentionResults = [];
+      this.mentionLoading = false;
+      this.getUIContext().getPromptAction().showToast({ message: '搜索用户失败，请稍后重试' });
+    });
+  }
+
+  private async toggleFav(name: string): Promise<void> {
+    const idx: number = this.favNames.indexOf(name);
+    if (idx !== -1) {
+      const next: string[] = this.favNames.slice(0, idx).concat(this.favNames.slice(idx + 1));
+      this.favNames = next;
+    } else {
+      if (this.favNames.length >= FAV_CAP) {
+        this.getUIContext().getPromptAction().showToast({ message: '收藏已满（上限 50 个）' });
+        return;
+      }
+      this.favNames = [...this.favNames, name];
+    }
+    try {
+      await CacheManager.getInstance().put(CACHE_KEY.REPLY_EMOJI_FAVS, this.favNames.join('|'));
+    } catch (e) { /* 落盘失败仅影响下次冷启动 */ }
+    // 收藏行显隐变化 → 卡片高度重排（动画）
+    this.applyOpenGeometry(true);
+  }
+
+  /** 插入表情：写**一个**占位字符（单一字宽，退格一次即整删；间距观感已按用户反馈定型） */
+  private insertEmoji(name: string): void {
+    const slot: string | undefined = this.nameToSlot.get(name);
+    this.text = `${this.text}${slot !== undefined ? slot : `#(${name})`}`;
+    this.pendingReply = false;
+    this.recordRecent(name);
+    hilog.info(0x0000, 'ReplySheetDbg', 'insertEmoji name=%{public}s slotHit=%{public}d bufLen=%{public}d',
+      name, slot !== undefined ? 1 : 0, this.text.length);
+  }
+
+  /** 复制选区（贴吧格式）：选区里的成对占位还原为 `#(名称)` 后写入系统剪贴板 */
+  private copySelectionAsTieba(): void {
+    const start: number = Math.min(this.selStart, this.selEnd);
+    const end: number = Math.max(this.selStart, this.selEnd);
+    if (start < 0 || end > this.text.length || end <= start) {
+      this.getUIContext().getPromptAction().showToast({ message: '请先选中要复制的内容' });
+      return;
+    }
+    const out: string = this.sendTextOf(this.text.substring(start, end));
+    try {
+      const sysPasteboard = pasteboard.getSystemPasteboard();
+      const pasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, out);
+      sysPasteboard.setData(pasteData, (err: BusinessError | undefined) => {
+        this.getUIContext().getPromptAction().showToast({
+          message: err ? '复制失败，请手动复制' : '已按贴吧格式复制'
+        });
+      });
+    } catch (e) {
+      this.getUIContext().getPromptAction().showToast({ message: '复制失败，请手动复制' });
+    }
+  }
+
+
+
+  /** 占位字符真实字宽校准：渲染一个不可见探针字，实测宽度并回填 emojiCellW */
+  private calibrateEmojiCell(): void {
+    setTimeout(() => {
+      try {
+        const rect = componentUtils.getRectangleById('emoji_cell_probe');
+        const w: number = this.getUIContext().px2vp(rect.size.width);
+        if (w > 4 && w < 40) {
+          this.emojiCellW = w;
+          hilog.info(0x0000, 'ReplySheetDbg', 'emojiCellW=%{public}d', Math.round(w));
+        }
+      } catch (e) { /* 探针未就绪 → 保持默认 15 */ }
+    }, 120);
+  }
+
+  // ===== 表情面板 ↔ 键盘切换（P2.6：单次重排，消除跳动）=====
+  /** 切换入口：统一走「先淡出/等键盘顶 → 一次性 morph」，不再有中间态重排 */
+  private toggleEmojiPanel(): void {
+    if (this.emojiSwitching) {
+      return;
+    }
+    if (this.emojiMode) {
+      this.switchEmojiToKeyboard();
+    } else {
+      this.switchKeyboardToEmoji();
+    }
+  }
+
+  /** 表情面板 → 键盘：面板淡出 + 聚焦输入框，等键盘顶事件到达后一次性切到回复框态 */
+  private switchEmojiToKeyboard(): void {
+    this.emojiSwitching = true;
+    this.pendingEmojiToKeyboard = true;
+    const ui = this.getUIContext();
+    ui.animateTo({ curve: Curve.EaseInOut, duration: EMOJI_FADE_OUT_MS }, () => {
+      this.panelFade = 0;
+    });
+    try {
+      this.getUIContext().getFocusController().requestFocus('reply_input_area');
+    } catch (e) { /* 焦点失败由兜底定时器处理 */ }
+    this.armEmojiSwitchFallback();
+  }
+
+  /** 键盘 → 表情面板：收键盘，等收起事件到达后一次性展开面板态（面板淡入 + 高度到位） */
+  private switchKeyboardToEmoji(): void {
+    this.emojiSwitching = true;
+    this.pendingKeyboardToEmoji = true;
+    if (this.kbTopVp === 0) {
+      // 键盘本来就没开：不需要等事件，直接切
+      this.finishKeyboardToEmoji();
+      return;
+    }
+    try {
+      this.getUIContext().getFocusController().clearFocus();
+    } catch (e) { /* 无焦点忽略 */ }
+    this.armEmojiSwitchFallback();
+  }
+
+  /** 完成「面板 → 键盘」（幂等）：一次 230ms 缓动把 emojiMode/几何一起切过去 */
+  private finishEmojiToKeyboard(): void {
+    if (!this.pendingEmojiToKeyboard) {
+      return;
+    }
+    this.pendingEmojiToKeyboard = false;
+    this.clearEmojiSwitchFallback();
+    this.getUIContext().animateTo({ curve: Curve.EaseOut, duration: KB_SWITCH_MS }, () => {
+      this.emojiMode = false;
+      this.applyOpenGeometryValues();
+      this.panelFade = 1; // 面板已随高度归零移除，透明度复位供下次打开
+    });
+    this.emojiSwitching = false;
+  }
+
+  /** 完成「键盘 → 面板」（幂等）：一次 230ms 缓动展开面板并淡入 */
+  private finishKeyboardToEmoji(): void {
+    if (!this.pendingKeyboardToEmoji) {
+      return;
+    }
+    this.pendingKeyboardToEmoji = false;
+    this.clearEmojiSwitchFallback();
+    this.getUIContext().animateTo({ curve: Curve.EaseOut, duration: KB_SWITCH_MS }, () => {
+      this.emojiMode = true;
+      this.panelFade = 1;
+      this.applyOpenGeometryValues();
+    });
+    this.emojiSwitching = false;
+  }
+
+  /** 兜底：键盘事件迟迟不来（聚焦失败/IME 异常）时也要完成切换，避免卡死在中间态。
+   *  P2.8 起同时覆盖 @ 面板进出两个方向。 */
+  private armEmojiSwitchFallback(): void {
+    this.clearEmojiSwitchFallback();
+    this.emojiSwitchTimer = setTimeout(() => {
+      this.emojiSwitchTimer = -1;
+      if (this.pendingEmojiToKeyboard) {
+        this.finishEmojiToKeyboard();
+      } else if (this.pendingKeyboardToEmoji) {
+        this.finishKeyboardToEmoji();
+      } else if (this.pendingMentionOpen) {
+        this.finishMentionOpen();
+      } else if (this.pendingMentionClose) {
+        this.finishMentionClose();
+      }
+      if (this.visible && this.show) {
+        this.applyOpenGeometry(false);
+      }
+    }, EMOJI_SWITCH_FALLBACK_MS);
+  }
+
+  private clearEmojiSwitchFallback(): void {
+    if (this.emojiSwitchTimer !== -1) {
+      clearTimeout(this.emojiSwitchTimer);
+      this.emojiSwitchTimer = -1;
+    }
+  }
+
+  // ===== 发布（publishReply + pendingReply 二次确认，与既有 doComment 同语义） =====
+  private async publish(): Promise<void> {
+    // 占位字符 → `#(名称)` 文本码，发送协议零变化
+    const content: string = this.sendTextOf(this.text).trim();
+    if (content.length === 0) {
+      this.getUIContext().getPromptAction().showToast({ message: '请输入回复内容' });
+      return;
+    }
+    if (!AuthManager.getInstance().isLogin()) {
+      this.getUIContext().getPromptAction().showToast({ message: '请先登录贴吧账号' });
+      return;
+    }
+    if (this.sending) {
+      return;
+    }
+    if (!this.pendingReply) {
+      this.pendingReply = true;
+      this.getUIContext().getPromptAction().showToast({ message: '再次点击发布，确认发布这条回复' });
+      return;
+    }
+    this.sending = true;
+    try {
+      const result = await TiebaService.getInstance().publishReply(this.forumName, this.tid, content, this.forumId, this.floorNum);
+      this.getUIContext().getPromptAction().showToast({ message: result.message });
+      this.pendingReply = false;
+      this.text = '';
+      this.onSent();
+      this.closeSheet();
+    } catch (e) {
+      this.pendingReply = false;
+      this.getUIContext().getPromptAction().showToast({ message: (e as Error).message ?? '回帖失败' });
+    } finally {
+      this.sending = false;
+    }
+  }
+
+  aboutToAppear(): void {
+    this.loadEmojiData();
+    this.loadFavs();
+    this.loadRecent();
+    this.attachKeyboardListener();
+  }
+
+  /** 面板 tab（黄豆 / 最近）：选中态品牌色 + 下划线指示 */
+  @Builder
+  PanelTab(idx: number, label: string) {
+    Column({ space: 3 }) {
+      Text(label)
+        .fontSize(fs(13, this.fontScale))
+        .fontWeight(this.emojiTab === idx ? FontWeight.Medium : FontWeight.Normal)
+        .fontColor(this.emojiTab === idx ? Theme.brand() : Theme.textSecondary(this.isDark))
+      Column()
+        .width(14)
+        .height(2)
+        .borderRadius(1)
+        .backgroundColor(this.emojiTab === idx ? Theme.brand() : Color.Transparent)
+    }
+    .padding({ left: 6, right: 6 })
+    .accessibilityText(`表情分类 ${label}`)
+    .onClick(() => { this.emojiTab = idx; })
+  }
+
+  /** 键盘区域监听（功能性）：取真实键盘顶 → 卡片按容器坐标自定位。
+   *  B 方案下焦点在可见输入框 → 系统也会推页，推页过程容器坐标连续变化，
+   *  这里在 700ms 内以 60ms 步进「无动画复算」把卡片钉在屏幕同一位置（视觉上卡片稳定、
+   *  背景帖子滑动），最后收一次弹簧对齐。仍保留 %{public} 日志供回归排查。 */
+  private attachKeyboardListener(): void {
+    try {
+      const ctx = this.getUIContext().getHostContext();
+      if (!ctx) {
+        return;
+      }
+      window.getLastWindow(ctx).then((w: window.Window) => {
+        w.on('avoidAreaChange', (data) => {
+          if (data.type !== window.AvoidAreaType.TYPE_KEYBOARD) {
+            return;
+          }
+          const h: number = data.area.bottomRect.height;
+          const topVp: number = this.getUIContext().px2vp(data.area.bottomRect.top);
+          hilog.info(0x0000, 'ReplySheetDbg', 'kbArea top=%{public}d h=%{public}d -> topVp=%{public}d contTop=%{public}d',
+            data.area.bottomRect.top, h, Math.round(topVp), Math.round(this.containerTopVp()));
+          // 复位/合法性校验：高度 0 或顶边越界 → 视作收起
+          const nextTop: number = (h > 0 && topVp > 0 && topVp < this.winH) ? topVp : 0;
+          if (nextTop === this.kbTopVp) {
+            return;
+          }
+          this.kbTopVp = nextTop;
+          // 正在关闭（打断动画进行中）：只记录键盘状态，绝不再触发重排，避免与反向动画抢属性
+          if (this.closing) {
+            return;
+          }
+          if (!this.visible || !this.show) {
+            return;
+          }
+          // 表情↔键盘 / @ 面板进出切换中：由 finish 系列函数一次性完成几何（避免两次重排造成跳动）
+          if (this.pendingEmojiToKeyboard || this.pendingKeyboardToEmoji
+            || this.pendingMentionOpen || this.pendingMentionClose) {
+            if (this.pendingEmojiToKeyboard) {
+              this.finishEmojiToKeyboard();
+            } else if (this.pendingKeyboardToEmoji) {
+              this.finishKeyboardToEmoji();
+            } else if (this.pendingMentionOpen) {
+              this.finishMentionOpen();
+            } else {
+              this.finishMentionClose();
+            }
+            // 切换后的推页/安全区校正只做一次（推页动画约 300ms 结束），不再连续无动画复算
+            setTimeout(() => {
+              if (this.visible && this.show && !this.closing) {
+                this.applyOpenGeometry(false);
+              }
+            }, 340);
+            return;
+          }
+          this.applyOpenGeometry(true);
+          // 推页跟随：6 × 90ms 无动画复算（containerTopVp 实时读取 → 卡片屏幕位置恒定）。
+          // P2.10：捕获布局令牌 + closing 守卫——关闭一旦开始，本循环立即失效，
+          // 绝不允许它把卡片拉回展开态（曾导致关闭时白色卡片闪现）
+          const epoch: number = this.layoutEpoch;
+          const tick = (n: number): void => {
+            if (n <= 0 || !this.visible || !this.show || this.closing || epoch !== this.layoutEpoch) {
+              return;
+            }
+            this.applyOpenGeometry(false);
+            setTimeout(() => { tick(n - 1); }, 90);
+          };
+          setTimeout(() => { tick(6); }, 90);
+          setTimeout(() => { this.logRendered(1); }, 800);
+        });
+      }).catch(() => { /* 窗口未就绪 */ });
+    } catch (e) { /* 静默 */ }
+  }
+
+  /** 打印卡片/输入框渲染位置与关键状态（phase 仅用于区分时序） */
+  private logRendered(phase: number): void {
+    try {
+      const ui = this.getUIContext();
+      const card = componentUtils.getRectangleById('reply_card');
+      const cardTop: number = ui.px2vp(card.windowOffset.y);
+      const cardBottom: number = ui.px2vp(card.windowOffset.y + card.size.height);
+      let taBottom: number = -1;
+      try {
+        const ta = componentUtils.getRectangleById('reply_input_area');
+        taBottom = ui.px2vp(ta.windowOffset.y + ta.size.height);
+      } catch (e2) { /* 输入框未挂载 */ }
+      hilog.info(0x0000, 'ReplySheetDbg',
+        'phase=%{public}d cardTop=%{public}d cardBottom=%{public}d taBottom=%{public}d cardY=%{public}d cardH=%{public}d kbTop=%{public}d inputH=%{public}d contTop=%{public}d contH=%{public}d',
+        phase, Math.round(cardTop), Math.round(cardBottom), Math.round(taBottom),
+        Math.round(this.cardY), Math.round(this.cardH), Math.round(this.kbTopVp), Math.round(this.inputH()),
+        Math.round(this.containerTopVp()), Math.round(this.containerHVp()));
+    } catch (e) {
+      hilog.info(0x0000, 'ReplySheetDbg', 'logRendered phase=%{public}d fail', phase);
+    }
+  }
+
+  build() {
+    if (this.visible) {
+      Stack({ alignContent: Alignment.TopStart }) {
+        // scrim（高度上浮 40%：KeyboardAvoidMode OFFSET 推页时底部不露缝）
+        Column()
+          .width('100%')
+          .height(`${Math.round(this.winH * 1.4)}`)
+          .backgroundColor('#000000')
+          .opacity(this.scrimOpacity * 0.45)
+          .onClick(() => { this.closeSheet(); })
+
+        // 占位字符宽度校准探针（近乎不可见）：实测私有区字符真实字宽，回填 emojiCellW，
+        // 让视觉层表情图宽度 = 真实输入框里该字符的宽度 → 两层逐字对齐（B 方案校准点）
+        Text(String.fromCharCode(0xE000))
+          .fontSize(fs(15, this.fontScale))
+          .lineHeight(22)
+          .opacity(0.01)
+          .id('emoji_cell_probe')
+          .position({ x: 0, y: 0 })
+          .hitTestBehavior(HitTestMode.None)
+
+        // ===== 回复卡（morph 主体）=====
+        // P2.3：@ 选择器打开时「同一块玻璃换内容」——回复框内部整体隐藏、卡片高度 morph 到
+        // 选择器高度并显示搜索+候选列表，选完（或取消）切回回复框并恢复键盘。
+        Stack({ alignContent: Alignment.TopStart }) {
+          // 内容包裹层（P2.5）：关闭时整体淡出，卡片先变「空玻璃」再缩回胶囊
+          Stack({ alignContent: Alignment.TopStart }) {
+          if (this.mentionShow) {
+            // ===== @ 选择器内容（占据卡片）=====
+            Column({ space: 8 }) {
+              Row({ space: 8 }) {
+                Text('@')
+                  .fontSize(fs(15, this.fontScale))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Theme.brand())
+                  .width(16)
+                  .textAlign(TextAlign.Center)
+                TextInput({ text: this.mentionKeyword, placeholder: '搜索要 @ 的用户' })
+                  .layoutWeight(1)
+                  .height(34)
+                  .fontSize(fs(13, this.fontScale))
+                  .placeholderFont({ size: fs(13, this.fontScale) })
+                  .placeholderColor(Theme.textTertiary(this.isDark))
+                  .fontColor(Theme.textPrimary(this.isDark))
+                  // 浅色：6% 黑淡灰底（原深色底在浅色主题下突兀）；深色：10% 白
+                  .backgroundColor(this.isDark ? '#1FFFFFFF' : '#14000000')
+                  .borderRadius(17)
+                  .padding({ left: 12, right: 12 })
+                  .onChange((v: string) => { this.onMentionKeywordChange(v); })
+                Text('取消')
+                  .fontSize(fs(13, this.fontScale))
+                  .fontColor(Theme.textSecondary(this.isDark))
+                  .onClick(() => { this.closeMention(); })
+              }
+              .width('100%')
+              .alignItems(VerticalAlign.Center)
+
+              Scroll() {
+                Column({ space: 2 }) {
+                  if (this.mentionKeyword.trim().length === 0) {
+                    if (this.mentionCandidates.length === 0) {
+                      Text('暂无本帖参与者')
+                        .fontSize(fs(13, this.fontScale))
+                        .fontColor(Theme.textTertiary(this.isDark))
+                        .width('100%')
+                        .height(80)
+                        .textAlign(TextAlign.Center)
+                    }
+                    ForEach(this.mentionCandidates, (c: MentionCandidate) => {
+                      this.MentionRow(c.name, '', c.avatar)
+                    }, (c: MentionCandidate) => `mc_${c.name}`)
+                  } else if (this.mentionLoading) {
+                    Text('搜索中…')
+                      .fontSize(fs(13, this.fontScale))
+                      .fontColor(Theme.textTertiary(this.isDark))
+                      .width('100%')
+                      .height(80)
+                      .textAlign(TextAlign.Center)
+                  } else if (this.mentionResults.length === 0) {
+                    Text('没有找到相关用户')
+                      .fontSize(fs(13, this.fontScale))
+                      .fontColor(Theme.textTertiary(this.isDark))
+                      .width('100%')
+                      .height(80)
+                      .textAlign(TextAlign.Center)
+                  } else {
+                    ForEach(this.mentionResults, (u: GlobalUserResult) => {
+                      this.MentionRow(u.showName, u.intro, u.avatar)
+                    }, (u: GlobalUserResult) => `mu_${u.userId}_${u.showName}`)
+                  }
+                }
+                .width('100%')
+              }
+              .layoutWeight(1)
+              .scrollBar(BarState.Off)
+            }
+            .width(this.cardW - CARD_PAD * 2)
+            .height(MENTION_H - CARD_PAD * 2)
+            .position({ x: CARD_PAD, y: CARD_PAD })
+            // 选择器内容交叉淡化（P2.8）：进入 @ 时淡入，退出时淡出
+            .opacity(this.mentionFade)
+          } else {
+          // 回复框内容（P2.8：外层 Stack 承载交叉淡化的透明度）
+          Stack({ alignContent: Alignment.TopStart }) {
+          // 底层：**真实输入框（B 方案核心）**——可聚焦、可点击定位光标、长按拖选、系统选择手柄
+          // 全部原生；文字透明（视觉由上层图文层承担）、光标用品牌色可见。
+          // 缓冲区里表情 = 单个占位字符，与上层表情图同宽 → 两层逐字对齐，光标/选区精确落在图上。
+          TextArea({ text: this.text })
+            .width(this.cardW - CARD_PAD * 2)
+            .height(this.inputH())
+            .fontSize(fs(15, this.fontScale))
+            .letterSpacing(this.INPUT_LETTER_SPACING)
+            .fontColor(Color.Transparent)
+            .backgroundColor(Color.Transparent)
+            .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+            .borderRadius(Radius.md)
+            .id('reply_input_area')
+            .caretColor(Theme.brand())
+            .position({ x: CARD_PAD, y: this.inputY() })
+            .onFocus(() => {
+              // 表情面板开着时点击输入区 → 收起面板切回键盘（用户拍板）
+              if (this.emojiMode) {
+                this.emojiMode = false;
+                this.applyOpenGeometry(true);
+              }
+            })
+            .onChange((value: string) => {
+              // 粘贴/手打的 `#(名称)`（命中图库）编译成占位字符
+              this.text = this.compileSlotTokens(value);
+              this.pendingReply = false;
+            })
+            .onTextSelectionChange((start: number, end: number) => {
+              this.selStart = start;
+              this.selEnd = end;
+            })
+            .onCopy(() => {
+              // 系统复制的是含占位字符的原文 → 立即覆盖为贴吧格式（#(名称)）
+              this.copySelectionAsTieba();
+            })
+
+          // 上层：图文混排渲染层（唯一视觉来源·十六轮）：单一文本流——文字 Span / 表情 ImageSpan
+          // （宽度 = 实测占位字宽 emojiCellW，与底层真实字符同宽 → 光标/选区/换行完全对齐）
+          Text() {
+            ForEach(this.parseDisplaySegments(), (s: InputSegment, idx: number) => {
+              if (s.isEmoji) {
+                // 宽度 = 1 个占位字（与底层占位字符同宽）→ 光标/选区精确对齐；间距保持原观感
+                if (this.isReady(this.emojiUrlOf(s.content))) {
+                  ImageSpan(EmojiLoader.get(this.emojiUrlOf(s.content)) as image.PixelMap)
+                    .width(this.emojiCellW)
+                    .height(this.emojiCellW * 1.25)
+                    .verticalAlign(ImageSpanAlignment.CENTER)
+                    .objectFit(ImageFit.Contain)
+                } else if (this.emojiUrlOf(s.content).length > 0) {
+                  // 兜底：未就绪 → 直连 CDN（贴吧 emoji CDN 无防盗链）
+                  ImageSpan(this.emojiUrlOf(s.content))
+                    .width(this.emojiCellW)
+                    .height(this.emojiCellW * 1.25)
+                    .verticalAlign(ImageSpanAlignment.CENTER)
+                    .objectFit(ImageFit.Contain)
+                } else {
+                  Span(' ')
+                    .fontSize(fs(15, this.fontScale))
+                }
+              } else {
+                Span(s.content)
+                  .fontSize(fs(15, this.fontScale))
+                  .fontColor(Theme.textPrimary(this.isDark))
+              }
+            }, (s: InputSegment, idx: number) => `seg_${idx}_${s.content}`)
+          }
+          .width(this.cardW - CARD_PAD * 2)
+          .height(this.inputH())
+          .fontSize(fs(15, this.fontScale))
+          .letterSpacing(this.INPUT_LETTER_SPACING)
+          // 行高不设（与底层真实输入框同为系统默认行高）——十六轮修复：显式 22 会让两层
+          // 每行差 ~2vp，光标随行数增加越来越偏上
+          .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+          .textAlign(TextAlign.Start)
+          .align(Alignment.TopStart)
+          .hitTestBehavior(HitTestMode.None)
+          .position({ x: CARD_PAD, y: this.inputY() })
+
+          // 占位层（独立 Text，仅空输入时显示；与正文层同位置同排版 → 第一行严格对齐）
+          if (this.text.length === 0) {
+            Text('写回复…')
+              .width(this.cardW - CARD_PAD * 2)
+              .height(this.inputH())
+              .fontSize(fs(15, this.fontScale))
+              .letterSpacing(this.INPUT_LETTER_SPACING)
+              .fontColor(Theme.textSecondary(this.isDark))
+              .padding({ left: 14, right: 14, top: 10, bottom: 10 })
+              .textAlign(TextAlign.Start)
+              .align(Alignment.TopStart)
+              .hitTestBehavior(HitTestMode.None)
+              .position({ x: CARD_PAD, y: this.inputY() })
+          }
+
+          // 收藏行（空收藏隐藏；长按取消收藏；悬浮于延伸后的输入区上层）
+          if (this.favNames.length > 0) {
+            Scroll() {
+              Row({ space: 14 }) {
+                ForEach(this.favNames, (name: string) => {
+                  this.EmojiCell(name, this.emojiUrlOf(name), 34)
+                }, (name: string) => `fav_${name}`)
+              }
+              .padding({ left: 4, right: 4 })
+            }
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Off)
+            .width(this.cardW - CARD_PAD * 2)
+            .height(FAV_H - CARD_PAD)
+            .align(Alignment.Center)
+            .position({ x: CARD_PAD, y: this.favY() })
+          }
+
+          // 😊 表情切换（同心圆摆位：40 触达圆圆心 = 卡片左下角弧心；扁平系统符号）
+          Column() {
+            SymbolGlyph(this.emojiMode ? $r('sys.symbol.keyboard') : $r('sys.symbol.face_smiling'))
+              .fontSize(fs(20, this.fontScale))
+              .fontColor([Theme.textSecondary(this.isDark)])
+              .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+          }
+          .width(40)
+          .height(40)
+          .justifyContent(FlexAlign.Center)
+          .alignItems(HorizontalAlign.Center)
+          .borderRadius(20)
+          .position({ x: this.emojiBtnX(), y: this.emojiBtnY() })
+          .accessibilityText(this.emojiMode ? '收起表情面板' : '打开表情面板')
+          .onClick(() => { this.toggleEmojiPanel(); })
+
+          // @ 提及按钮（P2）：紧邻 😊 右侧，同基线（同心圆节奏不受影响）
+          Text('@')
+            .fontSize(fs(19, this.fontScale))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Theme.textSecondary(this.isDark))
+            .width(40)
+            .height(40)
+            .textAlign(TextAlign.Center)
+            .borderRadius(20)
+            .position({ x: this.emojiBtnX() + 42, y: this.emojiBtnY() })
+            .accessibilityText('提及用户')
+            .onClick(() => { this.openMention(); })
+
+          // 发布按钮（同心圆摆位：胶囊右端帽圆心 = 卡片右下角弧心，距卡右/卡底各 6vp）
+          Button() {
+            Text(this.sending ? '发布中' : (this.pendingReply ? '确认发布' : '发布'))
+              .fontSize(fs(14, this.fontScale))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Color.White)
+              .maxLines(1)
+          }
+          .width(96)
+          .height(36)
+          .backgroundColor(Theme.glassAccent())
+          .borderRadius(Radius.full)
+          .shadow({ radius: 10, color: this.isDark ? '#733173FF' : '#403173FF', offsetY: 2 })
+          .enabled(!this.sending)
+          .accessibilityText('发布回复')
+          .position({ x: this.publishBtnX(), y: this.publishBtnY() })
+          .onClick(() => { this.publish(); })
+          }
+          .width('100%')
+          .height('100%')
+          // 回复框内容交叉淡化（P2.8）：@ 面板切回时淡入，避免内容瞬现
+          .opacity(this.replyFade)
+          }
+          }
+          .width('100%')
+          .height('100%')
+          .opacity(this.closeFade)
+        }
+        .position({ x: this.cardX, y: this.cardY })
+        .size({ width: this.cardW, height: this.cardH })
+        // 诊断埋点用：实测卡片渲染矩形（不参与定位）
+        .id('reply_card')
+        // 关闭缩小期间裁切内容（P2.5：配合内容淡出，杜绝溢出/半截）
+        .clip(true)
+        .borderRadius(this.cardR)
+        .backgroundColor(Theme.manualGlass(this.isDark))
+        .border({ width: 0.5, color: Theme.manualGlassBorder() })
+        .backgroundBlurStyle(BlurStyle.Regular, { scale: 0.9 })
+        .shadow(Theme.glassShadowStyle())
+        .onClick(() => { /* 空白点击不透 scrim */ })
+
+        // ===== 表情网格面板（卡片下缘展开，替换键盘区）=====
+        // P2：顶部 tab（黄豆 / 最近使用）+ 网格 + 右下角 ⌫ 删除键
+        if (this.panelH > 0) {
+          Stack({ alignContent: Alignment.TopStart }) {
+            Column() {
+              // tab 行
+              Row({ space: 18 }) {
+                this.PanelTab(0, '黄豆')
+                this.PanelTab(1, '最近')
+              }
+              .width('100%')
+              .height(26)
+              .padding({ left: 4 })
+              .alignItems(VerticalAlign.Center)
+
+              if (this.emojiTab === 1 && this.recentNames.length === 0) {
+                Column() {
+                  Text('暂无最近使用的表情')
+                    .fontSize(fs(13, this.fontScale))
+                    .fontColor(Theme.textTertiary(this.isDark))
+                }
+                .width('100%')
+                .layoutWeight(1)
+                .justifyContent(FlexAlign.Center)
+              } else {
+                Grid() {
+                  ForEach(this.activeEmojiList(), (e: EmojiPanelEntry) => {
+                    GridItem() {
+                      this.EmojiCell(e.name, e.url, 40)
+                    }
+                  }, (e: EmojiPanelEntry) => `grid_${this.emojiTab}_${e.name}`)
+                }
+                .columnsTemplate('1fr 1fr 1fr 1fr 1fr 1fr 1fr')
+                .rowsGap(6)
+                .columnsGap(6)
+                .width('100%')
+                .layoutWeight(1)
+                .scrollBar(BarState.Off)
+                .padding({ top: 2, bottom: 8 })
+              }
+            }
+            .width('100%')
+            .height('100%')
+
+            // ⌫ 删除键（浮于网格右下角）：删缓冲区末字符——单字符占位 ⇒ 删一个即整删一个表情
+            Button({ type: ButtonType.Circle }) {
+              SymbolGlyph($r('sys.symbol.delete_left'))
+                .fontSize(fs(18, this.fontScale))
+                .fontColor([Theme.textSecondary(this.isDark)])
+                .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+            }
+            .width(40)
+            .height(40)
+            .backgroundColor(this.isDark ? '#B31B1E24' : '#B3FFFFFF')
+            .borderRadius(Radius.full)
+            .shadow({ radius: 8, color: this.isDark ? '#66000000' : '#1F101824', offsetY: 2 })
+            .position({ x: this.cardW - 70, y: this.panelH - 62 })
+            .accessibilityText('删除一个字符')
+            .onClick(() => { this.deleteLastChar(); })
+          }
+          .position({ x: this.cardX, y: this.cardY + this.cardH + PANEL_GAP })
+          .size({ width: this.cardW, height: this.panelH })
+          // 关闭时随卡片内容一起淡出（P2.5：面板不再瞬间消失）
+          .opacity(this.panelFade)
+          .backgroundColor(Theme.manualGlass(this.isDark))
+          .border({ width: 0.5, color: Theme.manualGlassBorder() })
+          .backgroundBlurStyle(BlurStyle.Regular, { scale: 0.9 })
+          // 四个 R 角（用户拍板）：独立玻璃块，与卡片 PANEL_GAP 分离
+          .borderRadius(CARD_RADIUS_OPEN)
+          .shadow(Theme.glassShadowStyle())
+          .padding({ left: 10, right: 10, top: 10, bottom: 8 })
+        }
+
+      }
+      .width('100%')
+      .height('100%')
+      // id 供 containerTopVp/containerHVp 实测容器窗口偏移与高度（坐标系统一换算的基准）
+      .id('reply_sheet_root')
+      .hitTestBehavior(this.show ? HitTestMode.Default : HitTestMode.None)
+      .align(Alignment.TopStart)
+    }
+  }
+
+  /** @ 选择器行：真实头像（失败/缺失回退首字）+ 显示名（+ 简介）；点击插入 `@名字 ` */
+  @Builder
+  MentionRow(name: string, desc: string, avatar: string) {
+    Row({ space: 10 }) {
+      // 首字占位在下、真实头像在上：头像加载失败时图片透明，自然露出首字（零额外状态）
+      Stack() {
+        Text(name.length > 0 ? name.substring(0, 1) : '?')
+          .width(32)
+          .height(32)
+          .borderRadius(16)
+          .textAlign(TextAlign.Center)
+          .backgroundColor(this.isDark ? '#1FFFFFFF' : '#14000000')
+          .fontSize(fs(14, this.fontScale))
+          .fontColor(Theme.textSecondary(this.isDark))
+        if (avatar.length > 0) {
+          Image(avatar)
+            .width(32)
+            .height(32)
+            .borderRadius(16)
+            .objectFit(ImageFit.Cover)
+            .interpolation(ImageInterpolation.High)
+        }
+      }
+      .width(32)
+      .height(32)
+      Column({ space: 2 }) {
+        Text(name.length > 0 ? name : '（未命名）')
+          .fontSize(fs(14, this.fontScale))
+          .fontColor(Theme.textPrimary(this.isDark))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (desc.length > 0) {
+          Text(desc)
+            .fontSize(fs(11, this.fontScale))
+            .fontColor(Theme.textTertiary(this.isDark))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+      }
+      .layoutWeight(1)
+      .alignItems(HorizontalAlign.Start)
+    }
+    .width('100%')
+    .height(46)
+    .padding({ left: 4, right: 4 })
+    .alignItems(VerticalAlign.Center)
+    .borderRadius(Radius.md)
+    .accessibilityText(`提及 ${name}`)
+    .onClick(() => { this.insertMention(name); })
+  }
+
+  /** 表情格：PixelMap 就绪显示图，否则占位中文短名；点击插入 / 长按收藏 */
+  @Builder
+  EmojiCell(name: string, url: string, size: number) {
+    Column() {
+      if (url.length > 0 && this.isReady(url)) {
+        Image(EmojiLoader.get(url) as image.PixelMap)
+          .width(size)
+          .height(size)
+          .objectFit(ImageFit.Contain)
+          .interpolation(ImageInterpolation.High)
+          .draggable(false)
+      } else {
+        Text(this.isReady(url) ? '' : name.length > 2 ? name.substring(0, 2) : name)
+          .fontSize(fs(10, this.fontScale))
+          .fontColor(Theme.textTertiary(this.isDark))
+          .width(size)
+          .height(size)
+          .textAlign(TextAlign.Center)
+      }
+    }
+    .width('100%')
+    .height(size + 12)
+    .justifyContent(FlexAlign.Center)
+    .accessibilityText(`表情 ${name}`)
+    .onClick(() => { this.insertEmoji(name); })
+    .gesture(LongPressGesture({ fingers: 1, repeat: false, duration: 350 })
+      .onAction(() => { this.toggleFav(name); }))
+  }
+}

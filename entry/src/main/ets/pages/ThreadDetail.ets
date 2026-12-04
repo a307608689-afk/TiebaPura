@@ -16,7 +16,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { curves, display } from '@kit.ArkUI';
+import { curves, display, componentUtils } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { systemShare } from '@kit.ShareKit';
 import { uniformTypeDescriptor as utd } from '@kit.ArkData';
@@ -34,6 +34,7 @@ import { Theme, Spacing, Radius, isDarkMode, ImmBlur, ImmMaterial, MaterialManag
 import { ErrorView, ThreadSharePayload, acquireImagePreloadSlot, releaseImagePreloadSlot } from '../components/CommonComponents';
 import { ThreadDetailSkeleton } from '../components/Skeleton';
 import { FavCategoryPicker } from '../components/FavCategoryPicker';
+import { ReplySheet, ReplyAnchor, MentionCandidate } from '../components/ReplySheet';
 import { EmojiLoader } from '../network/EmojiLoader';
 import { ImageCache } from '../cache/ImageCache';
 // 一镜到底（2026-09-27 v2 自绘飞行层方案）：预览模态组件 + 开/关方向弹簧参数
@@ -744,6 +745,108 @@ struct JumpTiebaDialogCard {
   }
 }
 
+/**
+ * 回复须知弹窗（P1 回复功能，2026-12-04）：封号警告 + 跳转官方合并确认卡。
+ * 用户拍板：每次点回复入口都弹（除非勾选「不再提示」，勾选写入 CACHE_KEY.REPLY_NOTICE_OFF，
+ * 与设置-使用习惯「回复风险提醒」开关双向挂钩）；「跳转到官方贴吧」入口从底栏搬进本弹窗。
+ * 结构复刻 JumpTiebaDialogCard（系统 CustomDialog + ImmMaterial 沉浸材质槽位）。
+ */
+@CustomDialog
+struct ReplyNoticeDialogCard {
+  controller?: CustomDialogController;
+  @Link isDark: boolean;
+  @Link fontScale: number;
+  /** 勾选「不再提示」（弹窗内部状态；确认时经回调上抛） */
+  @State dontShowAgain: boolean = false;
+  /** 仍要回复：dontShowAgain=true 时宿主落盘后打开回复面板 */
+  onConfirmReply: (dontShowAgain: boolean) => void = () => {};
+  /** 跳转到官方贴吧（沿用宿主 confirmJump，含原弹窗全部语义） */
+  onJump: () => void = () => {};
+  /** 取消 / 遮罩 / 返回键 */
+  onDismiss: () => void = () => {};
+
+  build() {
+    Column() {
+      Column({ space: 6 }) {
+        Text('回复须知')
+          .fontSize(fs(17, this.fontScale))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Theme.textPrimary(this.isDark))
+          .textAlign(TextAlign.Center)
+        Text('本客户端通过第三方协议发送回复，存在封号风险；也可前往官方贴吧回复。')
+          .fontSize(fs(13, this.fontScale))
+          .fontColor(Theme.textSecondary(this.isDark))
+          .lineHeight(fs(18, this.fontScale))
+          .textAlign(TextAlign.Center)
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Center)
+      .padding({ left: Spacing.lg, right: Spacing.lg, top: Spacing.lg, bottom: Spacing.md })
+
+      // 不再提示勾选（与设置-使用习惯「回复风险提醒」同一把持久化键）
+      Row({ space: 8 }) {
+        Checkbox({ name: 'reply_notice_off' })
+          .select(this.dontShowAgain)
+          .selectedColor(Theme.brand())
+          .width(18)
+          .height(18)
+          .onChange((selected: boolean) => { this.dontShowAgain = selected; })
+          .hitTestBehavior(HitTestMode.Transparent)
+        Text('不再提示（可在 设置-使用习惯 中重新打开）')
+          .fontSize(fs(12, this.fontScale))
+          .fontColor(Theme.textSecondary(this.isDark))
+          .layoutWeight(1)
+          .onClick(() => { this.dontShowAgain = !this.dontShowAgain; })
+      }
+      .width('100%')
+      .padding({ left: Spacing.lg, right: Spacing.lg, bottom: Spacing.md })
+      .alignItems(VerticalAlign.Center)
+
+      Column({ space: Spacing.sm }) {
+        Button() {
+          Text('仍要回复')
+            .fontSize(fs(15, this.fontScale))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Color.White)
+        }
+        .width('100%')
+        .height(44)
+        .systemMaterial(ImmMaterial.accent(this.isDark))
+        .backgroundColor('#CC3173FF')
+        .borderRadius(Radius.full)
+        .shadow({ radius: 14, color: this.isDark ? '#663173FF' : '#4D3173FF', offsetY: 4 })
+        .accessibilityText('仍要回复')
+        .onClick(() => { this.onConfirmReply(this.dontShowAgain); })
+
+        Button() {
+          Row({ space: 6 }) {
+            SymbolGlyph($r('sys.symbol.paperplane'))
+              .fontSize(fs(15, this.fontScale))
+              .fontColor([Theme.textPrimary(this.isDark)])
+              .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+            Text('跳转到官方贴吧')
+              .fontSize(fs(15, this.fontScale))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Theme.textPrimary(this.isDark))
+          }
+        }
+        .width('100%')
+        .height(44)
+        .systemMaterial(ImmMaterial.cardAction())
+        .backgroundColor(this.isDark ? '#B31B1E24' : '#B3FFFFFF')
+        .borderRadius(Radius.full)
+        .shadow({ radius: 10, color: this.isDark ? '#4D000000' : '#1F101824', offsetY: 3 })
+        .accessibilityText('跳转到官方贴吧')
+        .onClick(() => { this.onJump(); })
+      }
+      .width('100%')
+      .padding({ left: Spacing.lg, right: Spacing.lg, bottom: Spacing.lg })
+    }
+    .width('100%')
+    .padding({ top: Spacing.md })
+  }
+}
+
 @Entry
 @Component
 struct ThreadDetail {
@@ -761,6 +864,19 @@ struct ThreadDetail {
   @State pendingReply: boolean = false;
   @State readyEmojiUrls: string[] = []; // EmojiLoader 下载转 PixelMap 成功的 URL（有这个就有 PixelMap 可 ImageSpan 渲染）
   @State failedEmojiUrls: string[] = []; // EmojiLoader 下载失败的 URL → 兜底显示中文文本
+  // ===== 回复功能（P1，2026-12-04）：底栏回复入口 → 回复须知弹窗 → ReplySheet morph 面板 =====
+  @State replyShow: boolean = false;
+  /** 关闭请求令牌（onBackPress 通道）：自增 → 面板反向 morph 收起，返回手势不退页 */
+  @State replyCloseTick: number = 0;
+  /** 底栏回复胶囊实测矩形（vp）：ReplySheet morph 起点（接力盖住） */
+  @State replyAnchor: ReplyAnchor = { x: 0, y: 0, width: 296, height: 46 };
+  /** 回复卡终态宽（vp）：手机 屏宽−48 / 宽屏 dockPillWidth 封顶不变宽 */
+  @State replyPanelWidth: number = 296;
+  /** 楼层回复预填文本与 floor_num（底栏入口两值皆空 = 主楼回复） */
+  @State replyPrefill: string = '';
+  @State replyFloorNum: string = '';
+  /** 回复须知「不再提示」标记（弹窗勾选与设置-使用习惯开关共用 CACHE_KEY.REPLY_NOTICE_OFF） */
+  @State replyNoticeOff: boolean = false;
   /**
    * 长按复制（docs/帖子详细页长按复制文字功能补全.md）：各正文 Text 的「复制重建纪元」。
    * 复制完成后自增对应 key → RichTextContent 内单元素 ForEach 的 key 变化 → Text 节点整体重建
@@ -1104,6 +1220,10 @@ struct ThreadDetail {
       this.notifyContent = `${params.notifyContent}`;
     }
     this.isDark = isDarkMode();
+    // 回复须知「不再提示」标记（弹窗勾选与设置-使用习惯开关共用同一把键）
+    CacheManager.getInstance().get(CACHE_KEY.REPLY_NOTICE_OFF).then((v: string | undefined) => {
+      this.replyNoticeOff = v === '1';
+    }).catch(() => { /* 缺省每次弹 */ });
     if (this.tid.length === 0) {
       this.loadState = LoadState.Error;
       this.errorMsg = '缺少帖子 ID，无法打开帖子';
@@ -1964,6 +2084,26 @@ struct ThreadDetail {
       if (this.showLinkDialog) {
         this.LinkConfirmDialog()
       }
+      // 回复面板（P1 回复功能）：morph 覆盖层挂 Stack 最顶层（盖住底栏与排序行）；
+      // 材质 = 页面内自绘真磨砂（官方 systemMaterial 实验已回退，见 ReplySheet 头注释）；
+      // 键盘顶起由系统 KeyboardAvoidMode 推页天然完成，scrim 高度上浮 40% 防推页露缝
+      ReplySheet({
+        show: $replyShow,
+        closeTick: this.replyCloseTick,
+        mentionCandidates: this.replyMentionCandidates(),
+        isDark: this.isDark,
+        forumName: this.detail?.forumName ?? this.forumName,
+        tid: this.tid,
+        forumId: this.forumId,
+        panelWidth: this.replyPanelWidth,
+        anchor: this.replyAnchor,
+        prefill: this.replyPrefill,
+        floorNum: this.replyFloorNum,
+        winW: this.currentWidth,
+        winH: this.pageHeight,
+        onSent: (): void => { this.onReplyPanelSent(); },
+        onClose: (): void => { this.onReplyPanelClosed(); }
+      })
       // 跳转官方贴吧确认弹窗已迁到系统 CustomDialog（见宿主 jumpDialogController / JumpTiebaDialogCard）：
       // 原自绘浮层挂在页面 body 内，systemMaterial 必然判 out of scope，只有系统弹窗宿主才吃官方沉浸材质
       // ===== 一镜到底预览层（2026-09-27 v2.2，页内同树挂载，替代 bindContentCover 模态）=====
@@ -4045,6 +4185,19 @@ struct ThreadDetail {
         }
         .layoutWeight(1)
         Blank()
+        // 楼层回复按钮（P1 回复功能）：预填「回复 @作者：」并携带楼层号（floor_num），打开 morph 回复面板
+        Button({ type: ButtonType.Circle }) {
+          Text('回复')
+            .fontSize(fs(12, this.fontScale))
+            .fontColor($r('sys.color.font_secondary'))
+            .hitTestBehavior(HitTestMode.None)
+        }
+        .width(44)
+        .height(36)
+        .backgroundColor(Color.Transparent)
+        .accessibilityText(`回复 ${floor.author || ''}`)
+        .onClick(() => { this.openReplyPanel(`回复 @${floor.author || ''}：`, `${floor.floor > 0 ? floor.floor : ''}`); })
+
         // 楼层点赞按钮 — 使用 Button 组件确保点击可靠
         Button({ type: ButtonType.Circle }) {
           Row({ space: 3 }) {
@@ -4267,6 +4420,11 @@ struct ThreadDetail {
    * 其它飞行层残留 → 作废在途回调并撤层。
    */
   onBackPress(): boolean {
+    // 回复面板展开 → 反向 morph 收面板（返回手势被吃掉，不退页；用户拍板 2026-12-04）
+    if (this.replyShow) {
+      this.replyCloseTick = this.replyCloseTick + 1;
+      return true;
+    }
     if (this.previewShow) {
       this.closeImagePreview();
       return true;
@@ -4977,6 +5135,126 @@ struct ThreadDetail {
     }
   }
 
+  /**
+   * 回复须知弹窗（P1 回复功能）：几何逐项复刻 jumpDialogController。
+   * 「仍要回复」回调里 dontShowAgain=true 时落盘 CACHE_KEY.REPLY_NOTICE_OFF（与设置开关双向挂钩）。
+   */
+  private replyNoticeController: CustomDialogController = new CustomDialogController({
+    builder: ReplyNoticeDialogCard({
+      isDark: $isDark,
+      fontScale: $fontScale,
+      onConfirmReply: (dontShowAgain: boolean) => { this.confirmReplyNotice(dontShowAgain); },
+      onJump: () => { this.replyNoticeController.close(); this.confirmJump(); },
+      onDismiss: () => { this.replyNoticeController.close(); }
+    }),
+    autoCancel: true,
+    alignment: DialogAlignment.Bottom,
+    offset: { dx: 0, dy: -140 },
+    maskColor: '#06000000',
+    cornerRadius: 32,
+    width: this.dialogCardWidth(),
+    customStyle: false,
+    systemMaterial: ImmMaterial.dialog(),
+    openAnimation: { duration: 220, curve: Curve.EaseOut },
+    closeAnimation: { duration: 200, curve: Curve.EaseInOut },
+    onWillDismiss: () => { this.replyNoticeController.close(); }
+  });
+
+  /** 底栏回复入口（跳转框 / 发送钮共用）：登录校验 → 未关提醒先弹回复须知，否则直开回复面板 */
+  private onReplyEntryTap(): void {
+    if (!AuthManager.getInstance().isLogin()) {
+      this.getUIContext().getPromptAction().showToast({ message: '请先登录贴吧账号' });
+      return;
+    }
+    if (this.replyNoticeOff) {
+      this.openReplyPanel('', '');
+      return;
+    }
+    this.replyNoticeController.open();
+  }
+
+  /** 回复须知「仍要回复」：勾选不再提示则落盘（设置-使用习惯开关随之关闭），然后打开回复面板 */
+  private confirmReplyNotice(dontShowAgain: boolean): void {
+    this.replyNoticeController.close();
+    if (dontShowAgain) {
+      this.replyNoticeOff = true;
+      CacheManager.getInstance().put(CACHE_KEY.REPLY_NOTICE_OFF, '1').catch(() => { /* 落盘失败仅影响下次 */ });
+    }
+    this.openReplyPanel('', '');
+  }
+
+  /**
+   * 打开回复面板：实测底栏回复胶囊矩形（含 islandNudge 位移后的真实窗口坐标）作为 morph 起点。
+   * 长按胶囊 = 跳转官方（openJumpDialog），此处点击 = 回复。
+   */
+  private openReplyPanel(prefill: string, floorNum: string): void {
+    if (this.tid.length === 0) {
+      this.getUIContext().getPromptAction().showToast({ message: '帖子信息暂不可用' });
+      return;
+    }
+    this.replyPrefill = prefill;
+    this.replyFloorNum = floorNum;
+    // 终态卡宽：宽屏吃 dockPillWidth 口径（不变宽纯纵向 morph），手机屏宽 −48
+    this.replyPanelWidth = this.isWideFormDevice
+      ? this.dockPillWidth()
+      : (this.currentWidth - 48 > 240 ? this.currentWidth - 48 : 240);
+    let anchored: boolean = false;
+    try {
+      const rect = componentUtils.getRectangleById('reply_pill');
+      const ui = this.getUIContext();
+      const ax: number = ui.px2vp(rect.windowOffset.x);
+      const ay: number = ui.px2vp(rect.windowOffset.y);
+      const aw: number = ui.px2vp(rect.size.width);
+      const ah: number = ui.px2vp(rect.size.height);
+      // 合理性校验（三轮修复：首次点开时官方岛可能尚未完成布局，量到屏幕顶部的错值，
+      // 卡片像从顶上飞下来）——矩形必须在屏幕下半部、宽高非零，否则走几何兜底
+      if (aw > 10 && ah > 10 && ay > this.pageHeight * 0.45 && ax >= 0 && ax + aw <= this.currentWidth + 1) {
+        this.replyAnchor = { x: ax, y: ay, width: aw, height: ah };
+        anchored = true;
+      }
+    } catch (e) {
+      // 组件未挂载/未布局：走几何兜底
+    }
+    if (!anchored) {
+      // 实测失败/非法兜底：按 dock 几何推算（岛宽居中 + 底距 30 + 岛内竖直居中）——位置恒正确
+      const pillW: number = this.dockPillWidth() - 96;
+      this.replyAnchor = {
+        x: (this.currentWidth - pillW) / 2,
+        y: this.pageHeight - this.dockBottomMargin() - this.dockPillHeight() / 2 - 23,
+        width: pillW,
+        height: 46
+      };
+    }
+    this.replyShow = true;
+  }
+
+  /** 回复面板关闭动画结束（ReplySheet onClose 回调） */
+  private onReplyPanelClosed(): void {
+    this.replyShow = false;
+  }
+
+  /** @ 提及候选（P2.3）：本帖参与者——已加载楼层作者去重，带真实头像（按楼层顺序，上限 50） */
+  private replyMentionCandidates(): MentionCandidate[] {
+    const list: MentionCandidate[] = [];
+    const seen: string[] = [];
+    for (const f of this.floors) {
+      const n: string = (f.author ?? '').trim();
+      if (n.length > 0 && seen.indexOf(n) === -1) {
+        seen.push(n);
+        list.push({ name: n, avatar: f.authorAvatar ?? '' });
+      }
+      if (list.length >= 50) {
+        break;
+      }
+    }
+    return list;
+  }
+
+  /** 回复面板发布成功：刷新帖子（新楼层落位），面板自身已 toast + 反向 morph */
+  private onReplyPanelSent(): void {
+    this.loadDetail(true);
+  }
+
   private openJumpDialog(): void {
     if (this.tid.length === 0) {
       this.getUIContext().getPromptAction().showToast({ message: '帖子信息暂不可用' });
@@ -5378,21 +5656,17 @@ struct ThreadDetail {
     .gesture(LongPressGesture({ fingers: 1, repeat: false, duration: 350 })
       .onAction(() => { this.openCategoryPicker(); }))
 
-    // 回复框改为跳转入口：本客户端不提供发回帖能力（第三方协议有封号风险），
-    // 点击后弹确认框并跳转官方贴吧对应帖子。外观沿用原输入胶囊（玻璃底 + 真磨砂 + 全圆胶囊）。
+    // 回复入口（P1 回复功能，2026-12-04）：玻璃胶囊（文字四轮加回：用户要求恢复「写回复…」），
+    // 点击 → 回复须知弹窗（可关）→ ReplySheet morph 面板；长按胶囊 = 保留的跳转官方入口。
+    // id('reply_pill') 供 openReplyPanel 实测胶囊矩形作 morph 起点（接力盖住）。
     Row({ space: 10 }) {
       Row() {
-        Text('跳转到官方贴吧')
+        Text('写回复…')
           .fontSize(fs(14, this.fontScale))
           .fontColor($r('sys.color.font_secondary'))
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
-        SymbolGlyph($r('sys.symbol.chevron_right'))
-          .fontSize(fs(16, this.fontScale))
-          .fontColor([$r('sys.color.icon_secondary')])
-          .renderingStrategy(SymbolRenderingStrategy.SINGLE)
-          .hitTestBehavior(HitTestMode.Transparent)
       }
       .layoutWeight(1)
       .height(46)
@@ -5403,10 +5677,13 @@ struct ThreadDetail {
       .borderRadius(33)
       .alignItems(VerticalAlign.Center)
       .offset({ y: this.islandNudge() })
-      .accessibilityText('跳转到官方贴吧')
-      .onClick(() => { this.openJumpDialog(); })
+      .id('reply_pill')
+      .accessibilityText('回复，长按跳转到官方贴吧')
+      .onClick(() => { this.onReplyEntryTap(); })
+      .gesture(LongPressGesture({ fingers: 1, repeat: false, duration: 350 })
+        .onAction(() => { this.openJumpDialog(); }))
 
-      // 发送按钮保留（维持底栏视觉平衡）：同样触发跳转官方贴吧
+      // 发送按钮（维持底栏视觉平衡）：同样打开回复面板（真正发送在面板内，含二次确认）
       Button() {
         SymbolGlyph($r('sys.symbol.paperplane'))
           .fontSize(fs(20, this.fontScale))
@@ -5420,8 +5697,8 @@ struct ThreadDetail {
       .backgroundColor(Theme.glassAccent())
       .shadow({ radius: 10, color: this.isDark ? '#733173FF' : '#403173FF', offsetY: 2 })
       .borderRadius(Radius.full)
-      .accessibilityText('跳转到官方贴吧')
-      .onClick(() => { this.openJumpDialog(); })
+      .accessibilityText('回复')
+      .onClick(() => { this.onReplyEntryTap(); })
     }
     .layoutWeight(1)
     .alignItems(VerticalAlign.Center)

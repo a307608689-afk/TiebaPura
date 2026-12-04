@@ -20,7 +20,8 @@ import { UIContext } from '@kit.ArkUI';
 
 /**
  * 统一 Toast 工具（第四批 · Toast 统一样式）
- * 统一：图标前缀（信息/成功/失败）、时长（错误 3s，其余 2.2s）、底部偏移、深色适配（系统 Toast 自动适配）
+ * 统一：时长（错误 3s，其余 2.2s）、底部偏移、深色适配（系统 Toast 自动适配）。
+ * 符号前缀（✓/✕）已移除：文本符号在系统 Toast 中走兜底字体，与中文正文渲染不一致，观感差
  * 用法：ToastUtil.show(this.getUIContext(), '已保存', ToastType.Success)
  */
 export enum ToastType {
@@ -34,15 +35,9 @@ export class ToastUtil {
     if (!ctx || message.length === 0) {
       return;
     }
-    let prefix: string = '';
-    if (type === ToastType.Success) {
-      prefix = '✓ ';
-    } else if (type === ToastType.Error) {
-      prefix = '✕ ';
-    }
     try {
       ctx.getPromptAction().showToast({
-        message: `${prefix}${message}`,
+        message: message,
         duration: type === ToastType.Error ? 3000 : 2200,
         bottom: 120,
       });
