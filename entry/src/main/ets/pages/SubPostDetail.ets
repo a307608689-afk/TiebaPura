@@ -617,7 +617,7 @@ struct SubPostDetail {
   }
 
   /** 发布成功热刷新（详情页）：新评论 append 到列表 + 总数 +1，界面无感更新 */
-  private onReplyPanelSent(kind: string, newPid: string, content: string): void {
+  private onReplyPanelSent(kind: string, newPid: string, content: string, images?: string[]): void {
     if (kind !== 'comment') {
       return;
     }
@@ -630,6 +630,7 @@ struct SubPostDetail {
       authorId: user !== null ? user.userId : '',
       parentPostId: this.replyPid,
       content: content,
+      images: images,
       createTime: '刚刚',
       isAuthor: false,
     };
@@ -853,7 +854,7 @@ struct SubPostDetail {
           winW: this.currentWidth,
           winH: this.pageHeight,
           mentionCandidates: this.replyMentionCandidates(),
-          onSent: (kind: string, newPid: string, content: string): void => { this.onReplyPanelSent(kind, newPid, content); },
+          onSent: (kind: string, newPid: string, content: string, images?: string[]): void => { this.onReplyPanelSent(kind, newPid, content, images); },
           onClose: (): void => { this.replyShow = false; }
         })
       }

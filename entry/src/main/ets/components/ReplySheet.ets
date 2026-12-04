@@ -44,7 +44,10 @@
 import { curves, componentUtils, window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { pasteboard, BusinessError } from '@kit.BasicServicesKit';
-import { TiebaService, EmojiPanelEntry } from '../service/TiebaService';
+import { photoAccessHelper } from '@kit.MediaLibraryKit';
+import { fileIo } from '@kit.CoreFileKit';
+import { util } from '@kit.ArkTS';
+import { TiebaService, EmojiPanelEntry, PicUploadResult } from '../service/TiebaService';
 import { GlobalUserResult, GlobalUserSearchData } from '../model/DataModel';
 import { AuthManager } from '../service/AuthManager';
 import { EmojiLoader } from '../network/EmojiLoader';
@@ -79,6 +82,8 @@ const INPUT_H: number = 92;
 const TOOL_H: number = 44;
 const FAV_H: number = 76;
 const CARD_GAP: number = 8;
+/** 选图缩略图行高（P4.2：单行横向滚动，56 缩略图 + 内边距） */
+const THUMB_H: number = 56;
 /** 表情面板与回复卡之间的间距（用户拍板：两块玻璃要有分离感） */
 const PANEL_GAP: number = 12;
 /** 键盘打开态：聚焦输入框底边超出卡片可见底边的延伸量（vp）——系统钉「输入框底」=键盘顶时，
@@ -142,8 +147,8 @@ export struct ReplySheet {
   @Prop winW: number = 360;
   @Prop winH: number = 780;
 
-  /** 发布成功（组件已 toast；宿主热刷新本地插入）：kind='post'|'comment'，newPid=新楼层 pid（楼中楼必返回），content=发送文本 */
-  onSent: (kind: string, newPid: string, content: string) => void = () => {};
+  /** 发布成功（组件已 toast；宿主热刷新本地插入）：kind='post'|'comment'，newPid=新楼层 pid（楼中楼必返回），content=发送文本，images=图片直链（带图回复） */
+  onSent: (kind: string, newPid: string, content: string, images?: string[]) => void = () => {};
   /** 关闭动画结束（宿主置 show=false） */
   onClose: () => void = () => {};
 
@@ -186,6 +191,10 @@ export struct ReplySheet {
   // 表情单字符占位映射（一表情一私有区字符，保证真实输入框与视觉层逐字宽一致）
   private slotToName: Map<string, string> = new Map<string, string>();
   private nameToSlot: Map<string, string> = new Map<string, string>();
+  /** 待发布图片（P4）：每项 = cooluploadpic 上传结果（imageInfo 供发布、imageBaseSrc 供热刷新） */
+  @State selectedImages: PicUploadResult[] = [];
+  /** 缩略图 PixelMap（选图时由原始字节生成，与 selectedImages 下标一一对应） */
+  @State thumbPixels: Array<image.PixelMap | undefined> = [];
   /** 表情图渲染宽度（vp）：由隐藏探针字实测占位字符的真实字宽自动校准（默认 15） */
   @State emojiCellW: number = 15;
   /** 当前选区（onTextSelectionChange 同步）：复制为贴吧格式用 */
@@ -234,12 +243,18 @@ export struct ReplySheet {
     return this.favNames.length > 0 ? FAV_H : 0;
   }
 
+  /** 缩略图行高（P4.2：有选图才占位；卡片高/收藏行 y 随之联动）
+   *  P4.3：容器 64（THUMB_H+8，右上角 × 不再溢出被裁），行高再留 8 下边距 */
+  private imgRowH(): number {
+    return this.selectedImages.length > 0 ? THUMB_H + 8 + CARD_GAP : 0;
+  }
+
   /** 卡片终态高：@ 选择器打开时卡片变身为选择器（同一块玻璃换内容，P2.3 用户拍板） */
   private openCardH(): number {
     if (this.mentionShow) {
       return MENTION_H;
     }
-    return CARD_PAD + INPUT_H + CARD_GAP + TOOL_H + CARD_GAP + this.favRowH() + CARD_PAD;
+    return CARD_PAD + INPUT_H + CARD_GAP + TOOL_H + CARD_GAP + this.imgRowH() + this.favRowH() + CARD_PAD;
   }
 
   /** 表情面板终态高 */
@@ -285,8 +300,13 @@ export struct ReplySheet {
     return CARD_PAD;
   }
 
-  /** 收藏行 y（卡片内）：固定（原始顺序） */
+  /** 收藏行 y（卡片内）：输入区 → 缩略图行 → 收藏行 */
   private favY(): number {
+    return CARD_PAD + INPUT_H + CARD_GAP + this.imgRowH();
+  }
+
+  /** 缩略图行 y（卡片内）：紧贴输入区下方 */
+  private imgRowY(): number {
     return CARD_PAD + INPUT_H + CARD_GAP;
   }
 
@@ -895,6 +915,87 @@ export struct ReplySheet {
     this.applyOpenGeometry(true);
   }
 
+  // ===== 图片（P4）：相册选图（≤9 张，官方口径）→ cooluploadpic 上传 → apubpost 带图回复 =====
+
+  /** 相册选图：上限 = 9 − 已选；URI 读文件 → base64 暂存（上传在发布时统一做，发布前可反复增删） */
+  private pickImages(): void {
+    const remain: number = 9 - this.selectedImages.length;
+    if (remain <= 0) {
+      this.getUIContext().getPromptAction().showToast({ message: '最多 9 张图片' });
+      return;
+    }
+    try {
+      const picker = new photoAccessHelper.PhotoViewPicker();
+      const opts: photoAccessHelper.PhotoSelectOptions = new photoAccessHelper.PhotoSelectOptions();
+      opts.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
+      opts.maxSelectNumber = remain;
+      picker.select(opts).then(async (result: photoAccessHelper.PhotoSelectResult) => {
+        const added: PicUploadResult[] = [];
+        // P4.4：单张上限 5MB（与贴吧网页上传口径一致），超限跳过并汇总提示，避免白等一次上传
+        const MAX_IMG_BYTES: number = 5 * 1024 * 1024;
+        let skipped: number = 0;
+        for (const uri of result.photoUris) {
+          try {
+            const file = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
+            const stat = fileIo.statSync(file.fd);
+            if (stat.size > MAX_IMG_BYTES) {
+              fileIo.closeSync(file);
+              skipped++;
+              continue;
+            }
+            const buf = new ArrayBuffer(stat.size);
+            fileIo.readSync(file.fd, buf);
+            fileIo.closeSync(file);
+            const b64: string = await new util.Base64Helper().encodeToString(new Uint8Array(buf));
+            added.push({ imageInfo: '', imageBaseSrc: '', pendingBase64: b64, pendingBuffer: buf } as PicUploadResult);
+          } catch (e) {
+            hilog.info(0x0000, 'ReplySheetDbg', 'pickImage read fail %{public}s', (e as Error).message ?? '');
+          }
+        }
+        if (added.length > 0) {
+          this.selectedImages = [...this.selectedImages, ...added];
+          await this.appendThumbs(added);
+          this.getUIContext().getPromptAction().showToast({
+            message: skipped > 0 ? `已选 ${this.selectedImages.length}/9（${skipped} 张超过 5MB 已跳过）`
+              : `已选 ${this.selectedImages.length}/9 张图片`
+          });
+          this.pendingReply = false;
+          this.applyOpenGeometry(true);
+        } else if (skipped > 0) {
+          this.getUIContext().getPromptAction().showToast({ message: `图片超过 5MB，无法上传，请换一张` });
+        }
+      }).catch(() => { /* 用户取消选择 */ });
+    } catch (e) {
+      this.getUIContext().getPromptAction().showToast({ message: '无法打开相册' });
+    }
+  }
+
+  /** 生成缩略图 PixelMap（选图后追加；失败留占位，不阻断选择） */
+  private async appendThumbs(list: PicUploadResult[]): Promise<void> {
+    const next: Array<image.PixelMap | undefined> = [...this.thumbPixels];
+    for (const item of list) {
+      let pm: image.PixelMap | undefined = undefined;
+      if (item.pendingBuffer !== undefined) {
+        try {
+          const src: image.ImageSource = image.createImageSource(item.pendingBuffer);
+          pm = await src.createPixelMap();
+        } catch (e) {
+          hilog.info(0x0000, 'ReplySheetDbg', 'thumb fail %{public}s', (e as Error).message ?? '');
+        }
+      }
+      next.push(pm);
+    }
+    this.thumbPixels = next;
+  }
+
+  /** 移除一张已选图片（预览格右上角 ×）：数据与缩略图同步删除并重排高度 */
+  private removeImage(idx: number): void {
+    this.selectedImages = this.selectedImages.filter((_p: PicUploadResult, i: number): boolean => i !== idx);
+    this.thumbPixels = this.thumbPixels.filter((_p: image.PixelMap | undefined, i: number): boolean => i !== idx);
+    this.pendingReply = false;
+    this.applyOpenGeometry(true);
+  }
+
   /** 插入表情：写**一个**占位字符（单一字宽，退格一次即整删；间距观感已按用户反馈定型） */
   private insertEmoji(name: string): void {
     const slot: string | undefined = this.nameToSlot.get(name);
@@ -1047,8 +1148,9 @@ export struct ReplySheet {
   private async publish(): Promise<void> {
     // 占位字符 → `#(名称)` 文本码，发送协议零变化
     const content: string = this.sendTextOf(this.text).trim();
-    if (content.length === 0) {
-      this.getUIContext().getPromptAction().showToast({ message: '请输入回复内容' });
+    // P4.2：允许「只发图不发文字」——文字与图片都为空才拦
+    if (content.length === 0 && this.selectedImages.length === 0) {
+      this.getUIContext().getPromptAction().showToast({ message: '请输入回复内容或选择图片' });
       return;
     }
     if (!AuthManager.getInstance().isLogin()) {
@@ -1065,7 +1167,33 @@ export struct ReplySheet {
     }
     this.sending = true;
     try {
-      // 楼中楼模式走客户端 AddPost（TiebaLite 官方字段填法），replySubPid 非空 = 回复某条评论；主楼走网页端通道
+      // 带图发布（P4）：先逐张上传 cooluploadpic → apubpost（唯一支持图片的回复通道）
+      if (this.selectedImages.length > 0) {
+        const infos: string[] = [];
+        const baseSrcs: string[] = [];
+        for (const img of this.selectedImages) {
+          if (img.imageInfo.length > 0) {
+            infos.push(img.imageInfo);
+            baseSrcs.push(img.imageBaseSrc);
+            continue;
+          }
+          const up: PicUploadResult = await TiebaService.getInstance().uploadReplyPicture(img.pendingBase64 ?? '', this.forumName);
+          infos.push(up.imageInfo);
+          baseSrcs.push(up.imageBaseSrc);
+        }
+        const postPid: string = this.replyMode === 'comment' ? this.replyPid : '';
+        const result = await TiebaService.getInstance().publishImageReply(
+          this.forumName, this.tid, postPid, content, infos, this.forumId, this.floorNum, this.replyUid, this.replySubPid);
+        this.getUIContext().getPromptAction().showToast({ message: result.message });
+        this.pendingReply = false;
+        this.text = '';
+        const imgs: string[] = baseSrcs;
+        this.selectedImages = [];
+        this.onSent(this.replyMode === 'comment' ? 'comment' : 'post', result.newPid ?? '', content, imgs);
+        this.closeSheet();
+        return;
+      }
+      // 纯文字：楼中楼模式走客户端 AddPost（TiebaLite 官方字段填法），replySubPid 非空 = 回复某条评论；主楼走网页端通道
       const result = this.replyMode === 'comment'
         ? await TiebaService.getInstance().publishComment(this.forumName, this.tid, this.replyPid, content, this.forumId, this.replyUid, this.replySubPid)
         : await TiebaService.getInstance().publishReply(this.forumName, this.tid, content, this.forumId, this.floorNum);
@@ -1075,6 +1203,7 @@ export struct ReplySheet {
       // 热刷新（P3.4）：把发布内容/新 pid 带给宿主本地插入，宿主不再整帖重拉
       this.onSent(this.replyMode === 'comment' ? 'comment' : 'post', result.newPid ?? '', content);
       this.closeSheet();
+      return;
     } catch (e) {
       this.pendingReply = false;
       this.getUIContext().getPromptAction().showToast({ message: (e as Error).message ?? '回帖失败' });
@@ -1399,6 +1528,54 @@ export struct ReplySheet {
               .position({ x: CARD_PAD, y: this.inputY() })
           }
 
+          // 选图缩略图行（P4.2）：输入区下方横向滚动，每张右上角 × 可删；卡片高度随行联动
+          if (this.selectedImages.length > 0) {
+            Scroll() {
+              Row({ space: 8 }) {
+                ForEach(this.selectedImages, (item: PicUploadResult, idx: number) => {
+                  // P4.3：容器 64×64，图片 56 贴右上，× 18 也贴右上角——全部在容器内，
+                  // 不再用 offset 溢出（溢出部分会被滚动容器裁掉）
+                  Stack({ alignContent: Alignment.TopEnd }) {
+                    if (this.thumbPixels[idx] !== undefined) {
+                      Image(this.thumbPixels[idx])
+                        .width(THUMB_H)
+                        .height(THUMB_H)
+                        .borderRadius(10)
+                        .objectFit(ImageFit.Cover)
+                        .hitTestBehavior(HitTestMode.None)
+                    } else {
+                      Column()
+                        .width(THUMB_H)
+                        .height(THUMB_H)
+                        .borderRadius(10)
+                        .backgroundColor(this.isDark ? '#33FFFFFF' : '#11000000')
+                    }
+                    // 删除角标 ×（贴容器右上角，压在图片角上，完整可见）
+                    Text('×')
+                      .fontSize(fs(13, this.fontScale))
+                      .fontColor(Color.White)
+                      .width(18)
+                      .height(18)
+                      .textAlign(TextAlign.Center)
+                      .borderRadius(9)
+                      .backgroundColor('#99000000')
+                      .accessibilityText('移除图片')
+                      .onClick(() => { this.removeImage(idx); })
+                  }
+                  .width(THUMB_H + 8)
+                  .height(THUMB_H + 8)
+                }, (item: PicUploadResult, idx: number) => `thumb_${idx}`)
+              }
+              .padding({ left: 2, right: 2 })
+            }
+            .width(this.cardW - CARD_PAD * 2)
+            .height(THUMB_H + 8)
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Off)
+            .align(Alignment.TopStart)
+            .position({ x: CARD_PAD, y: this.imgRowY() })
+          }
+
           // 收藏行（空收藏隐藏；长按取消收藏；悬浮于延伸后的输入区上层）
           if (this.favNames.length > 0) {
             Scroll() {
@@ -1445,6 +1622,31 @@ export struct ReplySheet {
             .position({ x: this.emojiBtnX() + 42, y: this.emojiBtnY() })
             .accessibilityText('提及用户')
             .onClick(() => { this.openMention(); })
+
+          // 图片按钮（P4）：@ 右侧同基线（与 😊/@ 同款居中摆位）；选图上限 9 张，角标挂右上
+          Stack({ alignContent: Alignment.Center }) {
+            SymbolGlyph($r('sys.symbol.picture'))
+              .fontSize(fs(20, this.fontScale))
+              .fontColor([this.selectedImages.length > 0 ? Theme.brand() : Theme.textSecondary(this.isDark)])
+              .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+              .hitTestBehavior(HitTestMode.None)
+            if (this.selectedImages.length > 0) {
+              Text(`${this.selectedImages.length}`)
+                .fontSize(fs(10, this.fontScale))
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Color.White)
+                .backgroundColor(Theme.brand())
+                .borderRadius(8)
+                .padding({ left: 4, right: 4, top: 0.5, bottom: 0.5 })
+                .offset({ x: 12, y: -12 })
+            }
+          }
+          .width(40)
+          .height(40)
+          .borderRadius(20)
+          .position({ x: this.emojiBtnX() + 84, y: this.emojiBtnY() })
+          .accessibilityText('添加图片')
+          .onClick(() => { this.pickImages(); })
 
           // 发布按钮（同心圆摆位：胶囊右端帽圆心 = 卡片右下角弧心，距卡右/卡底各 6vp）
           Button() {

@@ -1875,6 +1875,9 @@ struct ThreadDetail {
         );
       // 追加新楼层到现有列表
       this.floors = [...this.floors, ...result.floors];
+      // P4 修复：渐进挂载前缀必须同步扩大，否则新页不渲染 → 内容高不变 → 无法滚动 →
+      // 触底不再触发 → 新页永远不显示（长帖"只能加载部分楼层"死锁根因）
+      this.mountFloorsUpTo(this.mountedFloorCount + result.floors.length);
       this.floorDataSource.append(result.floors);
       // 新追加楼层同样存在 pb/page 楼中楼无点赞的问题，静默补齐
       this.enrichSubPostPreviewLikes(result.floors);
@@ -2098,7 +2101,7 @@ struct ThreadDetail {
         floorNum: this.replyFloorNum,
         winW: this.currentWidth,
         winH: this.pageHeight,
-        onSent: (kind: string, newPid: string, content: string): void => { this.onReplyPanelSent(kind, newPid, content); },
+        onSent: (kind: string, newPid: string, content: string, images?: string[]): void => { this.onReplyPanelSent(kind, newPid, content, images); },
         onClose: (): void => { this.onReplyPanelClosed(); }
       })
       // 跳转官方贴吧确认弹窗已迁到系统 CustomDialog（见宿主 jumpDialogController / JumpTiebaDialogCard）：
@@ -5283,7 +5286,7 @@ struct ThreadDetail {
    * - 主楼：append 新楼层到楼层列表末尾（楼号 = 当前最大 + 1，pid 用响应返回值）。
    * 找不到目标楼层时兜底回退整帖刷新。界面更新走工程既有「局部替换 floors 数组」模式。
    */
-  private onReplyPanelSent(kind: string, newPid: string, content: string): void {
+  private onReplyPanelSent(kind: string, newPid: string, content: string, images?: string[]): void {
     const user = AuthManager.getInstance().getUser();
     const author: string = user !== null && user.name !== undefined && user.name.length > 0 ? user.name : '我';
     const avatar: string = user !== null && user.avatar !== undefined ? user.avatar : '';
@@ -5302,6 +5305,7 @@ struct ThreadDetail {
         authorId: user !== null ? user.userId : '',
         parentPostId: this.replyPid,
         content: content,
+        images: images,
         createTime: '刚刚',
         isAuthor: false,
       };
@@ -5334,13 +5338,15 @@ struct ThreadDetail {
       author: author,
       authorAvatar: avatar,
       contentText: content,
-      images: [],
+      images: images !== undefined ? images : [],
       createTime: '刚刚',
       isAuthor: false,
       likeCount: 0,
       isLiked: false,
     };
     this.floors = [...this.floors, item];
+    // P4 修复：本地插入的新楼层同样要进挂载前缀，否则渐进挂载下不可见
+    this.mountFloorsUpTo(this.floors.length);
     if (newPid.length === 0) {
       this.refreshNewFloorPidSilently(maxFloor + 1, localKey);
     }

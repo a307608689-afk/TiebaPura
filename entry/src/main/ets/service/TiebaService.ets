@@ -271,6 +271,16 @@ interface AddPostResponseDecoded {
   newPid: string;
 }
 
+/** 图片上传结果（P4 cooluploadpic）：imageInfo 供 apubpost 的 upload_img_info，imageBaseSrc 供本地预览/热刷新 */
+export interface PicUploadResult {
+  imageInfo: string;
+  imageBaseSrc: string;
+  /** 未上传图片的 base64（选图暂存，发布时统一上传） */
+  pendingBase64?: string;
+  /** 未上传图片的原始字节（选图暂存，缩略图 PixelMap 生成用） */
+  pendingBuffer?: ArrayBuffer;
+}
+
 /** 楼中楼发送请求超时（ms）：postProtoMultipart 在被拦截时会无限挂起，必须限时 */
 const ADD_POST_TIMEOUT_MS: number = 12000;
 
@@ -4666,6 +4676,147 @@ export class TiebaService {
   }
 
   /**
+   * 图片上传（P4）：网页端 H5 上传端点 /mo/q/cooluploadpic（TiebaApp webUploadPic 同款）。
+   * form: pic=<base64>；返回 {imageSrc, imageBaseSrc, imageInfo, errorMsg}，
+   * 其中 imageInfo（"hash,宽,高,false"）即 apubpost 的 upload_img_info 值（探针实锤）。
+   * 移动 UA + X-Requested-With（H5 端点），登录 Cookie 必需。
+   */
+  async uploadReplyPicture(imageBase64: string, forumName: string): Promise<PicUploadResult> {
+    if (!AuthManager.getInstance().isLogin()) {
+      throw new Error('请先登录贴吧账号');
+    }
+    const r = Math.random().toString();
+    const body = `pic=${encodeURIComponent(imageBase64)}`;
+    const resp = await HttpClient.postEncoded(`https://tieba.baidu.com/mo/q/cooluploadpic?type=ajax&r=${r}`, body, {
+      'Cookie': this.getWebCookie(),
+      'User-Agent': 'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36',
+      'X-Requested-With': 'XMLHttpRequest',
+      'Referer': `https://tieba.baidu.com/`,
+      'Origin': 'https://tieba.baidu.com',
+    });
+    hilog.info(0x0000, 'TiebaService', 'picUpload resp len=%{public}d forum=%{public}s', resp.length, forumName);
+    const j = JSON.parse(resp) as Record<string, Object>;
+    const err: string = `${j.errorMsg ?? ''}`;
+    if (err.length > 0) {
+      throw new Error(`图片上传失败：${err}`);
+    }
+    const imageInfo: string = `${j.imageInfo ?? ''}`;
+    const imageBaseSrc: string = `${j.imageBaseSrc ?? ''}`;
+    if (imageInfo.length === 0) {
+      throw new Error('图片上传失败：服务端未返回图片信息');
+    }
+    return { imageInfo, imageBaseSrc } as PicUploadResult;
+  }
+
+  /**
+   * 带图回复（P4）：网页端 /mo/q/apubpost（TiebaApp webReply 同款参数集，唯一支持图片的回复通道）。
+   * form: co=内容、z=主题贴id、pid=楼层pid（楼中楼）、lzl_id=被回复楼中楼pid、floor=楼层号、
+   *       upload_img_info=上传 imageInfo、fid/word/tbs(web)/nick_name/src=1/tag=11/lp=6026。
+   * tbs 用 web 端 tbs（dc/common/tbs，fetchWebTbs）；_BSK 留空（探针实证非强校验项）。
+   */
+  async publishImageReply(forumName: string, tid: string, postPid: string, content: string,
+    imageInfos: string[], forumId: string = '', floorNum: string = '', replyUid: string = '', subPostPid: string = ''): Promise<PublishResult> {
+    // P4.2：允许「只发图不发文字」——content 可空，仅校验吧名/长度/图片
+    if (forumName.trim().length === 0) {
+      throw new Error('缺少贴吧名称');
+    }
+    if (content.trim().length > 10000) {
+      throw new Error('内容过长，请控制在 10000 字以内');
+    }
+    if (tid.trim().length === 0) {
+      throw new Error('缺少帖子 ID，无法回复');
+    }
+    if (imageInfos.length === 0) {
+      throw new Error('缺少图片，无法带图回复');
+    }
+    if (!AuthManager.getInstance().isLogin()) {
+      throw new Error('请先登录贴吧账号');
+    }
+    const user = AuthManager.getInstance().getUser();
+    const nickName: string = user !== null && user.name !== undefined && user.name.length > 0 ? user.name : `贴吧用户_${user?.userId ?? ''}`;
+    hilog.info(0x0000, 'TiebaService', 'imgReply start tid=%{public}s postPid=%{public}d imgs=%{public}d',
+      tid.trim(), postPid.length, imageInfos.length);
+    const fid: string = await this.resolveForumId(forumName, forumId);
+    // P4：web tbs（dc/common/tbs）需要网页侧 STOKEN，真机登录态只有 BDUSS 时探测会失败
+    // → 降级用客户端 tbs（publishComment 同款）再试；apubpost 对 tbs 的校验未必与收藏接口一致
+    let webTbs: string = '';
+    let tbsSource: string = 'web';
+    try {
+      webTbs = await this.fetchWebTbs();
+    } catch (e) {
+      hilog.info(0x0000, 'TiebaService', 'imgReply webTbs fail: %{public}s -> fallback client tbs', (e as Error).message ?? '');
+    }
+    if (webTbs.length === 0) {
+      tbsSource = 'client';
+      try {
+        webTbs = await this.fetchTbs();
+      } catch (e2) {
+        hilog.info(0x0000, 'TiebaService', 'imgReply clientTbs fail: %{public}s', (e2 as Error).message ?? '');
+        throw new Error(`回复失败：获取 tbs 失败（${(e2 as Error).message ?? '未知'}）`);
+      }
+    }
+    if (webTbs.length === 0) {
+      throw new Error('回复失败：tbs 为空，无法带图回复');
+    }
+    hilog.info(0x0000, 'TiebaService', 'imgReply tbsSource=%{public}s tbsLen=%{public}d', tbsSource, webTbs.length);
+    const now: string = `${Date.now()}`;
+    const form: Record<string, string> = {
+      'co': content.trim(),
+      '_t': now,
+      'tag': '11',
+      'upload_img_info': imageInfos.join(','),
+      'fid': fid,
+      'src': '1',
+      'word': forumName,
+      'tbs': webTbs,
+      'z': tid.trim(),
+      'lp': '6026',
+      'nick_name': nickName,
+      '_BSK': '',
+    };
+    if (postPid.trim().length > 0) {
+      form['pid'] = postPid.trim();
+    }
+    if (subPostPid.trim().length > 0) {
+      form['lzl_id'] = subPostPid.trim();
+    }
+    if (floorNum.trim().length > 0) {
+      form['floor'] = floorNum.trim();
+    }
+    const body = Object.keys(form).map((k: string): string => `${encodeURIComponent(k)}=${encodeURIComponent(form[k])}`).join('&');
+    try {
+      const resp = await HttpClient.postEncoded(`https://tieba.baidu.com/mo/q/apubpost?_t=${now}`, body, {
+        'Cookie': this.getWebCookie(),
+        'User-Agent': 'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36',
+        'X-Requested-With': 'XMLHttpRequest',
+        'Referer': `https://tieba.baidu.com/p/${tid.trim()}?lp=5028&mo_device=1&is_jingpost=0&pn=1&`,
+        'Origin': 'https://tieba.baidu.com',
+        'Content-Type': 'application/x-www-form-urlencoded',
+      });
+      hilog.info(0x0000, 'TiebaService', 'imgReply resp len=%{public}d head=%{public}s',
+        resp.length, resp.substring(0, Math.min(200, resp.length)));
+      const j = JSON.parse(resp) as Record<string, Object>;
+      const no: string = `${j.no ?? ''}`;
+      if (no === '0') {
+        return { success: true, message: '回复成功' } as PublishResult;
+      }
+      const errMsg: string = `${j.error ?? j.error_msg ?? ''}`;
+      throw new Error(this.humanizeImageError(Number(no), errMsg.length > 0 ? errMsg : `回复失败（错误码 ${no}）`));
+    } catch (e) {
+      const err: Error = e instanceof Error ? e : new Error(String(e));
+      hilog.info(0x0000, 'TiebaService', 'imgReply fail %{public}s', err.message ?? '');
+      if (err.message.startsWith('回复失败') || err.message.startsWith('获取 web') || err.message.startsWith('缺少') || err.message.startsWith('请先登录') || err.message.startsWith('内容') || err.message.startsWith('图片') || err.message.startsWith('发布被审核')) {
+        throw err;
+      }
+      // 网络类错误单独归类（timeout/socket/connect 等），避免把断网说成"接口无响应"
+      if (/timeout|network|socket|ECONN|ENET|connect|resolve/i.test(err.message ?? '')) {
+        throw new Error('网络异常，请检查网络后重试');
+      }
+      throw new Error(`回复失败：${err.message ?? '接口无响应'}`);
+    }
+  }
+
+  /**
    * 楼中楼回复（P3.9 终版）：protobuf AddPost，字段填法**完全对齐 TiebaLite 官方实现**——
    * 回复楼层 = quote_id(46)+repostid(49)=楼层pid、post_from='0'；
    * 回复楼中楼评论 = 上述 + sub_post_id(50)=评论pid、reply_uid(20)=对方uid。
@@ -4848,6 +4999,18 @@ export class TiebaService {
       default:
         return msg.length > 0 ? msg : `发布失败（错误码 ${code}），请稍后重试`;
     }
+  }
+
+  /**
+   * 带图发布的错误人话化（P4.4）：在通用翻译（humanizeError）之上，
+   * 对「审核/广告/敏感」类拒绝补充图片引导——带图回复最常见的失败原因就是图片没过审。
+   */
+  private humanizeImageError(code: number, raw: string): string {
+    const msg: string = (raw ?? '').trim();
+    if (/不适当|广告|审核|敏感/.test(msg)) {
+      return `发布被审核拦截：${msg}（图片可能未通过审核，换个图片试试）`;
+    }
+    return this.humanizeError(code, msg);
   }
 
   private assertWriteReady(forumName: string, title: string, content: string): void {
