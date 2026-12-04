@@ -37,6 +37,7 @@ import { MessagesTab } from './MessagesTab';
 import { MineTab } from './MineTab';
 import { ForumsTab } from './ForumsTab';
 import { HomeTab } from './HomeTab';
+import { FeedImagePreviewHost, FeedImagePreviewController } from '../components/FeedImagePreviewHost';
 
 enum TabIndex {
   Home = 0,
@@ -138,6 +139,12 @@ struct Index {
   // 延迟初始化：aboutToAppear生命周期阶段UIContext就绪后赋值，避免类字段初始化期获取null
   private context?: common.UIAbilityContext;
 
+  // 图片直开预览（2026-12-04）：宿主挂根 Stack 最后一位（整层盖过 Tabs 的 bar 层——
+  // barOverlap 的系统级底部渐变背板在内容树内盖不住，唯一解法是抬高宿主层级）。
+  // 首页经 AppStorage 'homePreviewCtl' 拿控制器调 openPreview；阻塞态经 'homePreviewBlocking'
+  // 广播给 HomeTab（驱动顶栏行 + mainBarImmersiveHidden 底栏编排）。
+  private feedPreviewCtl: FeedImagePreviewController = new FeedImagePreviewController();
+
   /**
    * 安全获取 UIAbilityContext：优先使用已缓存this.context；兜底现场获取
    */
@@ -158,6 +165,8 @@ struct Index {
     // 「沉浸式阅读补全」：初始化当前 Tab 真源与底栏显隐态（防残留 / 驱动页闸门失效）
     AppStorage.setOrCreate<number>('currentMainTab', TabIndex.Home);
     AppStorage.setOrCreate<boolean>('mainBarImmersiveHidden', false);
+    // 图片直开预览（2026-12-04）：控制器注册给首页（HomeTab 点图时经 AppStorage 调 openPreview）
+    AppStorage.setOrCreate<Object>('homePreviewCtl', this.feedPreviewCtl);
     // 闸门前置项：仅为「确定占位底配色 + 探测材质能力」的纯本地读取，不涉及个人信息、不发起网络请求。
     // 深色态必须先算：否则系统深色下占位底会先闪一帧浅色再切黑。
     MaterialManager.init();
@@ -624,6 +633,12 @@ struct Index {
       AppStorage.setOrCreate<number>('favBackRequest', req);
       return true;
     }
+    // 图片直开预览（2026-12-04）：首页 Tab 的预览已打开/飞行中，返回键关闭预览
+    // （控制器归 Index 持有，首页经 AppStorage 调 openPreview，返回键走本地控制器）
+    if (this.selectedTab === TabIndex.Home && this.feedPreviewCtl.isBlocking()) {
+      this.feedPreviewCtl.requestClose();
+      return true;
+    }
     return false;
   }
 
@@ -643,6 +658,18 @@ struct Index {
       } else {
         // 合规闸门未通过：主界面（含各 Tab 自含组件）不参与构建，只渲染占位/同意浮层
         this.PrivacyGate()
+      }
+
+      // 图片直开预览宿主（2026-12-04，根 Stack 最后一位）：整层盖过 Tabs（含 bar 层与
+      // barOverlap 的系统级底部渐变背板）与手写底栏——内容树内的层盖不住它们，唯一解法是抬层级。
+      // 空闲时纯透传（hitTestBehavior None），预览/飞行层挂载时子节点照常命中。
+      if (this.privacyPhase >= 2) {
+        FeedImagePreviewHost({
+          controller: this.feedPreviewCtl,
+          onBlockingChanged: (blocking: boolean): void => {
+            AppStorage.setOrCreate<boolean>('homePreviewBlocking', blocking);
+          }
+        })
       }
     }
     .width('100%')

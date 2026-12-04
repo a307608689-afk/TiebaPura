@@ -84,6 +84,21 @@ export interface ThreadItemData {
   isGood?: boolean;
 }
 
+/**
+ * 列表页图片直开预览（2026-12-04）的点击透传信息：ThreadCard 图片区点击时组装，
+ * 经 onImageTap 回调交宿主页面 → FeedImagePreviewController.openPreview 一镜到底打开。
+ * urls 只含卡片实际展示的前 ≤9 张（与 index/cellId 对齐）；本地缓存未命中时
+ * displaySrc = 卡片当前渲染源（飞行层首帧同源，解码零空窗）、aspect = onComplete 登记的真实宽高比。
+ */
+export interface FeedImageTapInfo {
+  tid: string;
+  urls: string[];
+  index: number;
+  cellId: string;
+  displaySrc: string;
+  aspect: number;
+}
+
 // 分享回调传入的帖子 payload，保证ArkTS对象字面量类型安全（禁止未声明类型的内联对象）
 export interface ThreadSharePayload {
   tid: string;
@@ -278,6 +293,9 @@ export struct ThreadCard {
   onComment: (tid: string) => void = () => {};
   // 头像点击回调：由父组件(Index/ThreadList)注入实现，跳转用户主页
   onAvatarTap: (authorId: string, author: string) => void = () => {};
+  // 图片直开预览回调（2026-12-04）：首页/吧主页注入实现 → FeedImagePreviewHost 一镜到底。
+  // 不注入（UserProfile/Search 等其它页面）时图片点击保持原行为（冒泡进帖详情）。
+  onImageTap: (info: FeedImageTapInfo) => void = (_info: FeedImageTapInfo) => {};
   // v1.26（P2）按下即预取：计时器句柄与按下起点（Move 位移判滚动用）
   private pressPrefetchTimer: number = -1;
   private pressX: number = 0;
@@ -285,6 +303,12 @@ export struct ThreadCard {
   // 2026-09-20：本次触摸已判定为滚动手势（Move 超限取消）后置位 —— 后续高频 Move 事件直接早退，
   // 不再逐事件算位移；Down 时复位。
   private pressPrefetchDead: boolean = false;
+  // 图片直开预览（2026-12-04）：图片区 onClick 与卡片内容区 onClick 都会收到（ArkUI 点击冒泡），
+  // 图片点击置位后由内容区 onClick 消费掉（跳过进帖）；卡片 onTouch Down 时复位。
+  private pendingImageTap: boolean = false;
+  // 图片真实宽高比登记（onComplete 上报，URL → w/h）：直开预览无本地缓存时算 Contain 落点用。
+  // 占位图尺寸（200/238 方图）不登记。
+  private gridAspects: Record<string, number> = {};
 
   private cancelPressPrefetch(): void {
     if (this.pressPrefetchTimer >= 0) {
@@ -648,6 +672,63 @@ export struct ThreadCard {
     return 0;
   }
 
+  // ===== 图片直开预览（2026-12-04）=====
+
+  /** 图片格飞行定位 id：tid + 组内序号（组内唯一；详情页同款机制，id 查实时窗口矩形） */
+  private feedCellId(idx: number): string {
+    return `fc_${this.getItem().tid}_${idx}`;
+  }
+
+  /** 占位图尺寸（贴吧对失效图返回的方图），其宽高比不登记 */
+  private isPlaceholderSize(w: number, h: number): boolean {
+    return (w === 200 && h === 200) || (w === 238 && h === 238);
+  }
+
+  /** onComplete 登记真实宽高比（单图/宫格共用；仅完成态且非占位尺寸） */
+  private recordImageAspect(url: string, w: number, h: number): void {
+    if (w > 0 && h > 0 && !this.isPlaceholderSize(w, h)) {
+      this.gridAspects[url] = w / h;
+    }
+  }
+
+  /** 组装图片直开预览透传信息；tid/图片缺失返回 null（维持原行为：冒泡进帖） */
+  private buildFeedImageTapInfo(url: string, idx: number): FeedImageTapInfo | null {
+    const tid: string = this.getItem().tid;
+    const imgs: string[] | undefined = this.getItem().images;
+    if (tid.length === 0 || !imgs || imgs.length === 0) {
+      return null;
+    }
+    const count: number = Math.min(imgs.length, 9);
+    const urls: string[] = [];
+    for (let i = 0; i < count; i++) {
+      urls.push(imgs[i]);
+    }
+    const info: FeedImageTapInfo = {
+      tid: tid,
+      urls: urls,
+      index: idx,
+      cellId: this.feedCellId(idx),
+      // 无本地缓存时的飞行层首帧源：与该格子当前渲染源同 URL（解码缓存即时，无空窗）
+      displaySrc: count > 1 ? this.gridDisplayUrl(url, idx) : this.resolveImgUrl(url),
+      aspect: this.gridAspects[url] ?? 0,
+    };
+    return info;
+  }
+
+  /** 图片区点击统一入口：预热缓存 + 上报宿主直开预览（onImageTap 未注入时维持原冒泡行为） */
+  private handleImageTap(url: string, idx: number): void {
+    const info = this.buildFeedImageTapInfo(url, idx);
+    if (info === null) {
+      return;
+    }
+    // 与详情页 ImageGrid 点击同口径：点击即拉（基础档插队 + 720 高清档并行），
+    // 预览首图同步直出/高清升级都吃这条在途链
+    ImageCache.warmImages([url], 1, 1);
+    ImageCache.resolvePreview(url).catch((): void => {});
+    this.pendingImageTap = true;
+    this.onImageTap(info);
+  }
+
   build() {
     Column() {
       // ========== 跳转详情区域：作者→标题→摘要→图片→吧标签（点击跳帖子详情）==========
@@ -760,6 +841,12 @@ export struct ThreadCard {
       .width('100%')
       .hitTestBehavior(HitTestMode.Default)
       .onClick(() => {
+        // 图片直开预览（2026-12-04）：ArkUI 点击冒泡——图片区 onClick 先触发并置位，
+        // 这里消费掉本次冒泡（跳过进帖）；Down 复位保证下次正常。
+        if (this.pendingImageTap) {
+          this.pendingImageTap = false;
+          return;
+        }
         // 点击卡片上半部分（内容区）跳帖子详情；底部三胶囊不在此区域，避免事件互吞
         const tid = this.getItem().tid;
         if (tid.length > 0) {
@@ -768,6 +855,9 @@ export struct ThreadCard {
       })
       // v1.26（P2）按下即预取：手指按下（且非滚动）就把详情数据请求发出去，吃掉"按下到抬起"这一拍
       .onTouch((event: TouchEvent) => {
+        if (event.type === TouchType.Down) {
+          this.pendingImageTap = false;
+        }
         this.handlePressPrefetch(event);
       })
 
@@ -999,6 +1089,11 @@ export struct ThreadCard {
    * 全部失败后才降级。命中本地真实图时走 file:// 不受影响。
    */
   private handleSingleImageComplete(loadingStatus: number, w: number, h: number): void {
+    // 图片直开预览（2026-12-04）：登记真实宽高比（无本地缓存直开时算 Contain 落点）
+    const imgs0: string[] | undefined = this.getItem().images;
+    if (imgs0 && imgs0.length > 0 && imgs0[0]) {
+      this.recordImageAspect(imgs0[0], w, h);
+    }
     if (loadingStatus === 1 && ((w === 200 && h === 200) || (w === 238 && h === 238))) {
       // 同 handleSingleImageError 的崩溃护栏：onComplete 异步到达时 images 可能已空
       const imgs: string[] | undefined = this.getItem().images;
@@ -1032,6 +1127,8 @@ export struct ThreadCard {
 
   /** 多图格占位图识别：同单图口径，各自走 retryOrFail 等 CDN 同步，命中缓存后自愈 */
   private handleGridImageComplete(img: string, loadingStatus: number, w: number, h: number): void {
+    // 图片直开预览（2026-12-04）：登记真实宽高比（无本地缓存直开时算 Contain 落点）
+    this.recordImageAspect(img, w, h);
     if (loadingStatus === 1 && ((w === 200 && h === 200) || (w === 238 && h === 238))) {
       ImageCache.debugLog(`card onComplete PLACEHOLDER ${w}x${h} grid url=${shortUrl(img)}`);
       if (!this.cachedImageMap[img]) {
@@ -1086,6 +1183,11 @@ export struct ThreadCard {
                 if (!event) return;
                 this.handleSingleImageComplete(event.loadingStatus, event.width, event.height);
               })
+              // 图片直开预览（2026-12-04）：单图同样直开（id 对应组内序号 0）
+              .id(this.feedCellId(0))
+              .onClick(() => {
+                this.handleImageTap(this.getItem().images![0], 0);
+              })
           } else {
             Image(this.resolveImgUrl(this.getItem().images![0]))
               .width('100%')
@@ -1099,6 +1201,11 @@ export struct ThreadCard {
                 if (!event) return;
                 this.handleSingleImageComplete(event.loadingStatus, event.width, event.height);
               })
+              // 图片直开预览（2026-12-04）：单图同样直开（id 对应组内序号 0）
+              .id(this.feedCellId(0))
+              .onClick(() => {
+                this.handleImageTap(this.getItem().images![0], 0);
+              })
           }
         } else {
           // 多图网格（2-9张），使用 Grid 实现均匀间距
@@ -1110,6 +1217,12 @@ export struct ThreadCard {
                 // 封顶同单列档：防止列宽变宽后多图格也变得比手机大。
                 this.GridCellContent(img, idx)
               }
+              // 图片直开预览（2026-12-04）：格子挂 URL 定位 id（飞行层起/终点矩形查询）+ 点击直开。
+              // onClick 冒泡到卡片内容区的进帖 onClick 由 pendingImageTap 消费掉。
+              .id(this.feedCellId(idx))
+              .onClick(() => {
+                this.handleImageTap(img, idx);
+              })
             }, (img: string, idx: number) => `${idx}`)
           }
           .columnsTemplate((this.getImageCount() === 2 || this.getImageCount() === 4) ? '1fr 1fr' : '1fr 1fr 1fr')

@@ -34,7 +34,8 @@ import {
   ImmersiveReadSensor, IMMERSIVE_EXTRA_FLY_SCALE, IMMERSIVE_EXTRA_HIDE_MS, IMMERSIVE_EXTRA_SHOW_MS,
   IMMERSIVE_EXTRA_SPRING_RESPONSE, IMMERSIVE_EXTRA_SPRING_DAMPING
 } from '../common/ImmersiveReadSensor';
-import { LoadingView, EmptyView, ErrorView, ThreadCard, ThreadItemData, ThreadSharePayload, PinnedThreadItem } from '../components/CommonComponents';
+import { LoadingView, EmptyView, ErrorView, ThreadCard, ThreadItemData, ThreadSharePayload, PinnedThreadItem, FeedImageTapInfo } from '../components/CommonComponents';
+import { FeedImagePreviewHost, FeedImagePreviewController } from '../components/FeedImagePreviewHost';
 import { ThreadListSkeleton } from '../components/Skeleton';
 import { PerfTrace } from '../common/PerfTrace';
 
@@ -146,7 +147,25 @@ const THREAD_LIST_OFFICIAL_TITLE_BAR: boolean = true;
  *      渲染整块，其余置顶项渲染 0 高占位。
  * 置 false 即一行回退到原 Scroll + 窗口化挂载路径（两条路径都保留在 build 内）。
  */
-const THREAD_LIST_SINGLE_WATERFLOW: boolean = true;
+// 2026-12-04 回退：真机复现 + hilog 排除法（数据/掉帧/JS 异常全干净）实锤单列档 WaterFlow
+// 同样触发「卡片滚入顶栏区整层消失」（与 HomeTab 同源，详见 docs/楼层整层消失维护文档）。
+// 回退到 Scroll + Column 窗口化挂载 v2（下方 else 分支，两条路径都保留在 build 内）。
+const THREAD_LIST_SINGLE_WATERFLOW: boolean = false;
+
+/** 多列分桶滞回阈值（vp）：仅当某列比当前目标列矮超过该值才换列，防临界高度来回抖动（GoodCategoryPage 同款量级） */
+const TL_COL_BALANCE: number = 240;
+
+/**
+ * 多列分桶容器（Scroll + 列分桶范式，2026-12-04 治多列档 WaterFlow 视口剔除：
+ * 吧主页平板多列与首页同症「卡片滚入顶栏区整层消失」，改 Scroll+列分桶全量渲染，瀑布观感不变）。
+ * id 含**全量卡 key 指纹**：规避嵌套 ForEach「外层键不变 → 内层不重执行」的更新陷阱——
+ * 任一卡 key（tid_作者_点赞_赞数）变化即整列换键重建；纯滚动无状态变化不触发重建，成本可控。
+ */
+class ThreadColBucket {
+  id: string = '';
+  items: ThreadItem[] = [];
+}
+
 /** 槽位高度 = 44(状态栏让位) + 44(钮行高) + 10(底部呼吸)，与改造前悬浮顶栏 padding 逐项一致；
  *  内容让位（Scroll 首项占位 90）一行未改。 */
 const THREAD_LIST_TITLE_BAR_HEIGHT: number = 98;
@@ -578,9 +597,25 @@ struct ThreadList {
    * （替代「吧头固定于滚动容器外」的旧结构）。section 0 = 吧头（全宽），section 1 = 主体（多列）。
    */
   @State sections: WaterFlowSections = new WaterFlowSections();
+  /** 多列分桶镜像（Scroll+列分桶范式）：syncColBuckets 在数据/点赞/列数变化点整体重建 */
+  @State private colBuckets: ThreadColBucket[] = [];
   /** syncSections 去重键（「主体项数_主体列数」）：避免切排序时同一帧重复 splice 触发 WaterFlow 重排 */
   private lastSectionKey: string = '';
   @State isDark: boolean = isDarkMode();
+  // 图片直开预览（2026-12-04）：宿主组件挂 ThreadListContent 根 Stack，操作经控制器转发
+  private feedPreviewCtl: FeedImagePreviewController = new FeedImagePreviewController();
+  /** 预览阻塞态（宿主 onBlockingChanged 广播）：true = 预览/飞行层在场，顶栏/底栏 chrome 让位 */
+  @State previewBlocking: boolean = false;
+
+  /** 页面 chrome 隐藏判定：沉浸阅读态 或 图片预览阻塞态（并入同一 translate/opacity 条件） */
+  private chromeHidden(): boolean {
+    return this.immersiveHidden || this.previewBlocking;
+  }
+
+  /** 图片直开预览（2026-12-04）：ThreadCard onImageTap 入口（含宫格/单图/搜索结果卡） */
+  private openFeedImage(info: FeedImageTapInfo): void {
+    this.feedPreviewCtl.openPreview(info);
+  }
   @State forumInfo: ForumHeaderInfo | null = null;
   @State failedAvatar: boolean = false;
   @State signDays: number = 0;
@@ -723,6 +758,11 @@ struct ThreadList {
    * 搜索态下系统返回应先退出搜索、回到吧主页帖子列表，而不是把整个吧主页弹出（此前会直接退到进吧页）。
    */
   onBackPress(): boolean {
+    // 图片直开预览（2026-12-04）：预览已打开/飞行中，返回键关闭预览（飞行中打断反向飞回）
+    if (this.feedPreviewCtl.isBlocking()) {
+      this.feedPreviewCtl.requestClose();
+      return true;
+    }
     if (this.searchMode) {
       this.exitSearch();
       return true;
@@ -1131,6 +1171,7 @@ struct ThreadList {
     this.syncCardColumns();
     // WaterFlow 分段初值（§4.8 T-G）：吧头跨列格子 + 主体多列格子
     this.syncSections();
+    this.syncColBuckets();
     MaterialManager.init();
     this.materialSupported = MaterialManager.isSupported() && MaterialManager.getApiLevel() >= 26;
     const params = this.getUIContext().getRouter().getParams() as Record<string, string>;
@@ -1937,12 +1978,15 @@ struct ThreadList {
     console.info(`[FSTAT] listN=${next.length}`);
     // 数据量变化 → 主体 section 的 itemsCount 必须同步（数量不匹配会让 WaterFlow 无法滚动）
     this.syncSections();
+    // 多列分桶镜像同步（点赞/追加/换血都经 onThreadsChanged → 这里，桶指纹随卡 key 刷新）
+    this.syncColBuckets();
     this.scheduleListPrefetch();
   }
 
   /** 加载态变化 → 主体格子数变化（骨架屏 / 空态 / 错误视图各占 1 格） */
   private onLoadStateChanged(): void {
     this.syncSections();
+    this.syncColBuckets();
   }
 
   /**
@@ -1977,6 +2021,44 @@ struct ThreadList {
       { itemsCount: bodyCount, crossCount: bodyCross, margin: { left: 12, right: 12 } },
     ];
     this.sections.splice(0, this.sections.length(), next);
+  }
+
+  /**
+   * 多列分桶镜像同步（2026-12-04 多列档治「整层消失」，HomeTab.bucketFeedColumns 同款机制）：
+   * waterFlowThreads() 顺序放入当前最短列（滞回 TL_COL_BALANCE），列归属高度用 slotHeightOf
+   * （实测表 + 特征桶 + 结构公式）——相对高度足以定列，观感与 WaterFlow 同为瀑布。
+   * 调用点 = syncListDataSource（数据/点赞）+ 各 syncSections 调用点（列数/形态变化）。
+   */
+  private syncColBuckets(): void {
+    const cols: number = Math.max(1, this.threadColumns());
+    const list: ThreadItem[] = this.waterFlowThreads();
+    const out: ThreadColBucket[] = [];
+    const hs: number[] = [];
+    for (let i: number = 0; i < cols; i++) {
+      const b: ThreadColBucket = new ThreadColBucket();
+      b.id = `c${i}`;
+      b.items = [];
+      out.push(b);
+      hs.push(0);
+    }
+    for (const it of list) {
+      let best: number = 0;
+      for (let c: number = 1; c < cols; c++) {
+        if (hs[c] + TL_COL_BALANCE < hs[best]) {
+          best = c;
+        }
+      }
+      out[best].items.push(it);
+      hs[best] += this.slotHeightOf(it);
+    }
+    for (let i: number = 0; i < out.length; i++) {
+      let fp: string = '';
+      for (const it of out[i].items) {
+        fp += `_${it.tid}_${it.isLiked ? 1 : 0}_${it.likeCount ?? 0}`;
+      }
+      out[i].id = `c${i}_${fp}`;
+    }
+    this.colBuckets = out;
   }
 
   /**
@@ -2875,6 +2957,8 @@ struct ThreadList {
     PerfTrace.noteScroll();
     const atY: number = PrefetchGate.absoluteY(this.listScroller);
     this.lastScrollY = atY;
+    // 图片直开预览（2026-12-04）：飞回跟随——关闭/打断 morph 期间滚动时，飞行图贴住格子一起走
+    this.feedPreviewCtl.notifyScroll(atY);
     // 沉浸式阅读补全（2026-09-29）：先于搜索/加载的 early-return，任何滚动都参与判定
     this.listImmersiveScroll(atY);
     if (this.searchMode) {
@@ -2888,9 +2972,9 @@ struct ThreadList {
     if (this.loadState !== LoadState.Success) {
       return;
     }
-    // 窗口化挂载（仅回退路径）：每帧按 offset 推进可见窗口（状态未变时零重建）；
-    // 单列档虚拟化后 WaterFlow 自管可见区，不再需要外部推进
-    if (!THREAD_LIST_SINGLE_WATERFLOW) {
+    // 窗口化挂载（仅单列 Scroll 档）：每帧按 offset 推进可见窗口（状态未变时零重建）；
+    // 多列档走 Scroll+列分桶全量渲染，无需窗口推进
+    if (this.threadColumns() === 1) {
       this.slotUpdateWindow(atY);
     }
     if (this.loadingMore || !this.hasMore) {
@@ -3032,6 +3116,7 @@ struct ThreadList {
     //（单列四段 / 多列两段），这里补一次幂等重算（lastSectionKey 去重，配置未变零开销）；
     // onListFormAreaChange 已有同类兜底，双保险防「子节点数 == Σ itemsCount」失配。
     this.syncSections();
+    this.syncColBuckets();
     if (this.searchMode) {
       this.maybeAutoContinueSearch();
     }
@@ -3332,23 +3417,23 @@ struct ThreadList {
           .hitTestBehavior(HitTestMode.None)
       }
       // 新页（当前内容）：位移与旧页层对向，见 Scroll 链上的 translate
-      // 仅多列档走本 WaterFlow；单列档与搜索态走下方 Scroll + Column 全量分支——
-      // 单列置顶是「合并卡片」（「置顶」标签 + 多条同在一个 bgCard 容器），WaterFlow 逐格渲染
+      // 仅多列档走本分支；单列档与搜索态走下方 Scroll + Column 全量分支——
+      // 单列置顶是「合并卡片」（「置顶」标签 + 多条同在一个 bgCard 容器），分桶逐格渲染
       // 拼不出该样式，且虚拟容器在沉浸场景有视口剔除风险（docs/floor-vanish-viewport-fix.md，
-      // 2026-09-24 实证：跨 section 虚拟化真机整层不渲染，单列档勿再迁入 WaterFlow）。
+      // 2026-09-24 实证：跨 section 虚拟化真机整层不渲染，单列档勿再迁入虚拟容器）。
       if (this.threadColumns() > 1 && !this.searchMode) {
-        // ===== WaterFlow 整页滚动（多列档），吧头作为**跨列的首个格子**随内容滚动 =====
-        // 与首页（§4.2 决策 12）同一套 WaterFlow；差异仅在分段（WaterFlowSections）：
-        //   section 0 = 吧头（crossCount 1）；section 1 = 主体（crossCount 3/4）。
-        // 卡片一律取自然高度（不设 onGetItemMainSizeByIndex），置顶卡作为普通格子、不拉伸。
+        // ===== 多列分桶 Scroll（2026-12-04）：WaterFlow 虚拟容器在沉浸布局下触发视口剔除
+        //（卡片滚入顶栏区整层消失，真机实证与首页/详情页同源，见 docs/楼层整层消失维护文档），
+        // 改 Scroll + 列分桶全量渲染（GoodCategoryPage 已验收范式），瀑布观感不变。
+        // 吧头 + 兜底排序栏改为瀑布 Row 之前的普通子项（WaterFlowSections 的跨列机制随之退役）。
         // 下拉刷新（2026-09-22，docs/下拉刷新.md）：与首页/消息页/进吧页同款——Refresh 容器
         // margin 下移到顶栏之下（默认指示器随之出现在顶栏下方），定高扣除下移量防底部溢出；
         // 内容里原有的 90vp 顶栏让位由该 margin 接管（快照裁剪公式同步减去该值，见 captureExitSnapshot）
         Refresh({ refreshing: this.refreshing, offset: 48, friction: 62 }) {
-        WaterFlow({ scroller: this.listScroller, sections: this.sections }) {
-          // 跨列格子（独占整行）：吧头 + 兜底排序栏 —— 与单列档同源，随内容一起滚动
-          // （顶栏让位已由 Refresh 的 margin 承担，见容器链）
-          FlowItem() {
+        Scroll(this.listScroller) {
+          Column({ space: Spacing.md }) {
+            // 吧头（独占整行）+ 兜底排序栏 —— 与单列档同源，随内容一起滚动
+            // （顶栏让位已由 Refresh 的 margin 承担，见容器链）
             Column() {
               Column() {
                 this.ForumHeaderBuilder()
@@ -3362,103 +3447,93 @@ struct ThreadList {
               .onAreaChange((_old: Area, n: Area) => { this.headerBlockH = n.height as number; })
             }
             .width('100%')
-          }
 
-          if (this.loadState === LoadState.Success) {
-            // ===== 置顶卡 + 普通帖合并数据源（§4.8 决策 13）：单列 / 多列共用同一段 LazyForEach，
-            // 仅 sections 的 crossCount 不同（单列 1 / 多列 3-4）。2026-09-24 回退单列虚拟化：
-            // 「置顶块 + 普通帖」跨 section 结构在真机上出现整层不渲染（同类问题见
-            // docs/floor-vanish-viewport-fix.md 的虚拟容器视口剔除结论），恢复单一数据源口径。
-            // 成功态但数据为空（状态切换的瞬态）：补 0 高占位，保证「子节点数 == Σ itemsCount」，
-            // 否则 WaterFlow 会因数量不匹配而无法滚动（官方硬约束）
-            if (this.listDataSource.data.length === 0) {
-              FlowItem() {
-                Column().width('100%').height(0)
-              }
-            }
-            LazyForEach(this.listDataSource, (item: ThreadItem) => {
-              FlowItem() {
-                // 排序过场·帖子位移（§4.8 T-G）：位移**只作用于卡片本身**，`WaterFlow` 容器与吧头完全不动
-                // —— 这样吧头不可能被虚拟容器的渲染区裁掉（上一版整页位移 + 吧头反向抵消，真机上吧头会被
-                // 裁掉再出现）。换算成 vp 是因为多列下卡片宽仅 1/3~1/4 屏，百分比基准会导致位移不足。
-                Column() {
-                  if (item.isTop === true && this.selectedSort !== 2) {
-                    // 置顶卡 = 瀑布流的普通格子：自然高度、不拉伸，独立卡面（与普通帖同款圆角/底色）
-                    Column() {
-                      PinnedThreadItem({
-                        item: {
-                          tid: item.tid, title: item.title, forumName: item.forumName,
-                          author: item.author, replyNum: item.replyNum, abstract: item.abstract,
-                          firstImage: item.firstImage ?? '', createTime: item.createTime,
-                          isTop: item.isTop, isGood: item.isGood,
-                        } as ThreadItemData,
-                        onTap: (tid: string) => this.openThread(tid)
-                      })
-                    }
-                    .width('100%')
-                    .backgroundColor(Theme.bgCard(this.isDark))
-                    .borderRadius(26)
-                  } else {
-                    ThreadCard({
-                      item: {
-                        tid: item.tid, postId: item.postId ?? '',
-                        title: item.title, forumName: item.forumName,
-                        forumAvatar: item.forumAvatar ?? '',
-                        author: item.author,
-                        authorAvatar: item.authorAvatar ?? '',
-                        authorId: item.authorId ?? '',
-                        replyNum: item.replyNum, likeCount: item.likeCount ?? 0,
-                        isLiked: item.isLiked ?? false,
-                        abstract: item.abstract,
-                        firstImage: item.firstImage ?? '', images: item.images ?? [],
-                        imageThumbs: item.imageThumbs ?? [],
-                        createTime: item.createTime, isTop: item.isTop, isGood: item.isGood,
-                      } as ThreadItemData,
-                      onTap: (tid: string) => this.openThread(tid),
-                      onLike: (tid: string, postId: string, liked: boolean) => this.handleLike(tid, postId, liked),
-                      onShare: (d: ThreadSharePayload) => this.shareThread(d),
-                      onComment: (tid: string) => this.openThread(tid),
-                      onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name)
-                    })
-                      .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean) => this.onCardListVisible(item.tid, isVisible))
+            if (this.loadState === LoadState.Success) {
+              // ===== 置顶卡 + 普通帖合并数据源分桶（§4.8 决策 13）：置顶卡作为分桶的普通格子渲染；
+              // 桶由 syncColBuckets 在数据/点赞/列数变化点重建（id 含卡 key 指纹，更新必达）。
+              Row({ space: Spacing.md }) {
+                ForEach(this.colBuckets, (b: ThreadColBucket) => {
+                  Column({ space: Spacing.md }) {
+                    ForEach(b.items, (item: ThreadItem) => {
+                      Column() {
+                        if (item.isTop === true && this.selectedSort !== 2) {
+                          // 置顶卡 = 瀑布流的普通格子：自然高度、不拉伸，独立卡面（与普通帖同款圆角/底色）
+                          Column() {
+                            PinnedThreadItem({
+                              item: {
+                                tid: item.tid, title: item.title, forumName: item.forumName,
+                                author: item.author, replyNum: item.replyNum, abstract: item.abstract,
+                                firstImage: item.firstImage ?? '', createTime: item.createTime,
+                                isTop: item.isTop, isGood: item.isGood,
+                              } as ThreadItemData,
+                              onTap: (tid: string) => this.openThread(tid)
+                            })
+                          }
+                          .width('100%')
+                          .backgroundColor(Theme.bgCard(this.isDark))
+                          .borderRadius(26)
+                        } else {
+                          ThreadCard({
+                            item: {
+                              tid: item.tid, postId: item.postId ?? '',
+                              title: item.title, forumName: item.forumName,
+                              forumAvatar: item.forumAvatar ?? '',
+                              author: item.author,
+                              authorAvatar: item.authorAvatar ?? '',
+                              authorId: item.authorId ?? '',
+                              replyNum: item.replyNum, likeCount: item.likeCount ?? 0,
+                              isLiked: item.isLiked ?? false,
+                              abstract: item.abstract,
+                              firstImage: item.firstImage ?? '', images: item.images ?? [],
+                              imageThumbs: item.imageThumbs ?? [],
+                              createTime: item.createTime, isTop: item.isTop, isGood: item.isGood,
+                            } as ThreadItemData,
+                            onTap: (tid: string) => this.openThread(tid),
+                            onLike: (tid: string, postId: string, liked: boolean) => this.handleLike(tid, postId, liked),
+                            onShare: (d: ThreadSharePayload) => this.shareThread(d),
+                            onComment: (tid: string) => this.openThread(tid),
+                            onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name),
+                            onImageTap: (info: FeedImageTapInfo) => this.openFeedImage(info)
+                          })
+                            .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean) => this.onCardListVisible(item.tid, isVisible))
+                            // 卡高采集（持续更新）：多列实测高进同一张表（键=tid），滚动越久分桶越准
+                            .onAreaChange((_oldA: Area, newA: Area) => {
+                              this.slotRecordHeight(item, newA.height as number);
+                            })
+                        }
+                      }
+                      .width('100%')
+                      .translate({ x: this.sortShiftX() })
+                    }, (item: ThreadItem) => `${item.tid}_${item.author}_${item.isLiked ? 1 : 0}_${item.likeCount ?? 0}`)
                   }
-                }
-                .width('100%')
-                .translate({ x: this.sortShiftX() })
+                  .layoutWeight(1)
+                }, (b: ThreadColBucket) => b.id)
               }
-            }, (item: ThreadItem) => `${item.tid}_${item.author}_${item.isLiked ? 1 : 0}_${item.likeCount ?? 0}`)
-          } else if (this.loadState === LoadState.Loading) {
-            // 骨架屏 / 空态 / 错误视图：该 section 的 crossCount = 1，故独占整行；
-            // 骨架屏沿用单列档的 skeletonOpacity 轻淡入，避免切到未命中缓存的排序时「闪一下」
-            FlowItem() {
+              .width('100%')
+              .alignItems(VerticalAlign.Top)
+              // 主体水平边距 = 原 sections margin（left/right 12），吧头保持全宽
+              .padding({ left: 12, right: 12 })
+            } else if (this.loadState === LoadState.Loading) {
+              // 骨架屏 / 空态 / 错误视图独占整行；
+              // 骨架屏沿用单列档的 skeletonOpacity 轻淡入，避免切到未命中缓存的排序时「闪一下」
               ThreadListSkeleton({ count: 8, columns: this.threadColumns() })
                 .width('100%')
                 .opacity(this.skeletonOpacity)
-            }
-          } else if (this.loadState === LoadState.Empty) {
-            FlowItem() {
+            } else if (this.loadState === LoadState.Empty) {
               EmptyView({ message: '该吧暂无帖子', icon: '📭' })
                 .height(200)
-            }
-          } else {
-            FlowItem() {
+            } else {
               ErrorView({ message: this.errorMsg, onRetry: () => { this.loadThreads(); } })
                 .height(200)
             }
           }
+          .width('100%')
         }
-        // 预加载窗口（2026-09-19）：按「列数×2」预建离屏格子（3 列=6、4 列=8），
-        // 与首页 WaterFlow 同口径；只改离屏构建窗口，不动几何/材质/滚动行为。
-        .cachedCount(Math.max(2, this.threadColumns() * 2))
-        .columnsGap(Spacing.md)
-        // 单列档保持旧 Scroll+Column 结构的 6vp 卡距（space: 6）；多列档口径不动
-        .rowsGap(this.threadColumns() > 1 ? Spacing.md : 6)
         .padding({ bottom: this.contentBottomSpace() })
         // 容器在 Refresh 内 → 用满高（Refresh 已 margin 90 下移）
         .height('100%')
-        // 排序切换过场（§4.8 T-G）：位移**不挂 `WaterFlow` 整页** —— 挂整页会把吧头一起带走，
-        // 而用「吧头反向位移」抵消又会被虚拟容器的渲染区裁掉（真机表现为「吧头被遮挡后再出现」）。
-        // 现改为逐张帖子卡片位移（见上面的 `LazyForEach`），容器与吧头保持静止。
+        // 排序切换过场（§4.8 T-G）：位移只逐张挂卡片（见上方卡片 translate），容器与吧头保持静止；
+        // 快照锚点仍是本容器
         .id(THREAD_SCROLL_SNAPSHOT_ID)
         .scrollBar(BarState.Off)
         .clip(false)
@@ -3477,13 +3552,13 @@ struct ThreadList {
             this.loadMore();
           }
         })
-        // 左右滑切排序·节点兜底挂接：容器自身带的内置滚动手势显然在本节点正常派发
+        // 左右滑切排序·节点兜底挂接：容器自身带的内置滚动手势在本节点正常派发
         // （竖向滚动可用），同节点 .gesture 横向 Pan 经方向竞争可与竖滚共存（UserProfile 双页栈同款机制）。
         // 与内层 Stack 的 parallelGesture 多点同触发，由 onSortSwipeEnd 时间戳去重。
         .gesture(
           PanGesture({ fingers: 1, direction: PanDirection.Horizontal, distance: 30 })
             .onActionStart(() => {
-              console.info('[TL_SWIPE] waterflow pan start');
+              console.info('[TL_SWIPE] colscroll pan start');
               this.lockSwipe();
             })
             .onActionEnd((event: GestureEvent) => {
@@ -3577,7 +3652,8 @@ struct ThreadList {
                         onLike: (tid: string, postId: string, liked: boolean) => this.handleLike(tid, postId, liked),
                         onShare: (d: ThreadSharePayload) => this.shareThread(d),
                         onComment: (tid: string) => this.openThread(tid),
-                        onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name)
+                        onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name),
+                        onImageTap: (info: FeedImageTapInfo) => this.openFeedImage(info)
                       })
                         .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean) => this.onCardListVisible(item.tid, isVisible))
                         .margin({ bottom: 6 })
@@ -3801,7 +3877,8 @@ struct ThreadList {
                           onLike: (tid: string, postId: string, liked: boolean) => this.handleLike(tid, postId, liked),
                           onShare: (d: ThreadSharePayload) => this.shareThread(d),
                           onComment: (tid: string) => this.openThread(tid),
-                          onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name)
+                          onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name),
+                          onImageTap: (info: FeedImageTapInfo) => this.openFeedImage(info)
                         })
                       }
                       .layoutWeight(1)
@@ -3840,7 +3917,8 @@ struct ThreadList {
                       onLike: (tid: string, postId: string, liked: boolean) => this.handleLike(tid, postId, liked),
                       onShare: (d: ThreadSharePayload) => this.shareThread(d),
                       onComment: (tid: string) => this.openThread(tid),
-                      onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name)
+                      onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name),
+                      onImageTap: (info: FeedImageTapInfo) => this.openFeedImage(info)
                     })
                       .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean) => this.onCardListVisible(item.tid, isVisible))
                       // 卡高采集（持续更新）：出窗后占位复用实测值，避免滚动跳动
@@ -4083,9 +4161,9 @@ struct ThreadList {
       .padding({ left: Spacing.lg, right: Spacing.lg, top: 44, bottom: 10 })
       .backgroundColor(Color.Transparent)
       // 沉浸阅读补全（2026-09-29）：兜底路径顶栏整行上移 + 淡出 + 禁用命中（与槽位路径同节奏）
-      .translate({ y: this.immersiveHidden ? this.listTopSink() : 0 })
-      .opacity(this.immersiveHidden ? 0 : 1)
-      .enabled(!this.immersiveHidden)
+      .translate({ y: this.chromeHidden() ? this.listTopSink() : 0 })
+      .opacity(this.chromeHidden() ? 0 : 1)
+      .enabled(!this.chromeHidden())
       .animation(this.listImmersiveAnim())
       }
     }
@@ -4140,10 +4218,10 @@ struct ThreadList {
     .margin({ right: 28, bottom: 36 })
     .zIndex(20)
     // 搜索态隐去：淡出 + 缩小 + 下沉，隐藏时彻底不接收触摸；沉浸阅读补全（2026-09-29）下沉合并
-    .opacity(this.immersiveHidden ? 0 : this.fabReveal())
+    .opacity(this.chromeHidden() ? 0 : this.fabReveal())
     .scale({ x: this.fabReveal(), y: this.fabReveal() })
-    .translate({ y: (this.immersiveHidden ? this.listBottomSink() : 0) + (1 - this.fabReveal()) * 20 })
-    .hitTestBehavior(this.searchMode || this.immersiveHidden ? HitTestMode.None : HitTestMode.Default)
+    .translate({ y: (this.chromeHidden() ? this.listBottomSink() : 0) + (1 - this.fabReveal()) * 20 })
+    .hitTestBehavior(this.searchMode || this.chromeHidden() ? HitTestMode.None : HitTestMode.Default)
     .animation(this.listImmersiveAnim())
     .onClick(() => this.openJumpDialog())
     }
@@ -4174,6 +4252,15 @@ struct ThreadList {
         systemMaterial: ImmMaterial.menu(),
         onDisappear: () => { this.showLatestSortMenu = false; }
       })
+
+    // 图片直开预览宿主（2026-12-04，最顶层）：空闲时纯透传（hitTestBehavior None），
+    // 预览/飞行层挂载时子节点照常命中。expandSafeArea 对齐窗口原点 = 飞行起/终矩形坐标同源。
+    FeedImagePreviewHost({
+      controller: this.feedPreviewCtl,
+      onBlockingChanged: (blocking: boolean): void => {
+        this.previewBlocking = blocking;
+      }
+    })
     }
     .width('100%')
     .height('100%')
@@ -4328,9 +4415,9 @@ struct ThreadList {
     .padding({ left: Spacing.lg, right: Spacing.lg, top: 44, bottom: 10 })
     // 沉浸阅读补全（2026-09-29）：整行上移约 0.6 倍槽高 + 淡出 + 禁用命中。
     // 槽高固定 98 不参与内容布局（Scroll 首项自带让位），位移不影响正文排布。
-    .translate({ y: this.immersiveHidden ? this.listTopSink() : 0 })
-    .opacity(this.immersiveHidden ? 0 : 1)
-    .enabled(!this.immersiveHidden)
+    .translate({ y: this.chromeHidden() ? this.listTopSink() : 0 })
+    .opacity(this.chromeHidden() ? 0 : 1)
+    .enabled(!this.chromeHidden())
     .animation(this.listImmersiveAnim())
   }
 
@@ -4409,8 +4496,8 @@ struct ThreadList {
     .margin({ bottom: THREAD_LIST_FAB_SHELL_BOTTOM })
     .zIndex(20)
     // 沉浸阅读补全（2026-09-29）：搜索态路径的加号壳 —— 搜索显隐（fabReveal）与沉浸下沉合并为一套属性
-    .translate({ y: (this.immersiveHidden ? this.listBottomSink() : 0) + (1 - this.fabReveal()) * 20 })
-    .opacity(this.immersiveHidden ? 0 : this.fabReveal())
+    .translate({ y: (this.chromeHidden() ? this.listBottomSink() : 0) + (1 - this.fabReveal()) * 20 })
+    .opacity(this.chromeHidden() ? 0 : this.fabReveal())
     .scale({ x: this.fabReveal(), y: this.fabReveal() })
     .hitTestBehavior(HitTestMode.None)
     .animation(this.listImmersiveAnim())
@@ -4505,8 +4592,8 @@ struct ThreadList {
     // 搜索态不渲染（外层条件）；进出搜索与「列表区换场」同向：自下方浮起 / 向下方收起
     .transition(this.searchSwap(0, 24))
     // 沉浸阅读补全（2026-09-29）：兜底路径排序栏同节奏下沉淡出
-    .translate({ y: this.immersiveHidden ? this.listBottomSink() : 0 })
-    .opacity(this.immersiveHidden ? 0 : 1)
+    .translate({ y: this.chromeHidden() ? this.listBottomSink() : 0 })
+    .opacity(this.chromeHidden() ? 0 : 1)
     .animation(this.listImmersiveAnim())
   }
 
@@ -4580,9 +4667,9 @@ struct ThreadList {
     .transition(this.searchSwap(0, 24))
     // 沉浸阅读补全（2026-09-29）：排序栏+加号整体下沉约 0.6 倍堆叠高 + 淡出
     // （材质均为应用节点侧 systemMaterial，随节点 opacity/translate 一起消隐，无系统玻璃错帧问题）
-    .translate({ y: this.immersiveHidden ? this.listBottomSink() : 0 })
-    .opacity(this.immersiveHidden ? 0 : 1)
-    .enabled(!this.immersiveHidden)
+    .translate({ y: this.chromeHidden() ? this.listBottomSink() : 0 })
+    .opacity(this.chromeHidden() ? 0 : 1)
+    .enabled(!this.chromeHidden())
     .animation(this.listImmersiveAnim())
   }
 
@@ -4850,6 +4937,7 @@ struct ThreadList {
     this.syncCardColumns();
     // 列数变化 → 主体 section 的 crossCount 必须同步（横竖屏切换：竖 3 / 横 4）
     this.syncSections();
+    this.syncColBuckets();
   }
 
   /**
@@ -4865,6 +4953,7 @@ struct ThreadList {
     this.columnMode = readColumnMode();
     this.syncCardColumns();
     this.syncSections();
+    this.syncColBuckets();
     try {
       this.listScroller.scrollTo({ xOffset: 0, yOffset: 0 });
     } catch (e) {
@@ -5157,7 +5246,8 @@ struct ThreadList {
                       onLike: (tid: string, postId: string, liked: boolean) => this.handleLike(tid, postId, liked),
                       onShare: (d: ThreadSharePayload) => this.shareThread(d),
                       onComment: (tid: string) => this.openThread(tid),
-                      onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name)
+                      onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name),
+                      onImageTap: (info: FeedImageTapInfo) => this.openFeedImage(info)
                     })
                   }
                   // 新增卡片淡入（已有卡片按 key 复用，加载下一批不闪）
@@ -5193,7 +5283,8 @@ struct ThreadList {
               onLike: (tid: string, postId: string, liked: boolean) => this.handleLike(tid, postId, liked),
               onShare: (d: ThreadSharePayload) => this.shareThread(d),
               onComment: (tid: string) => this.openThread(tid),
-              onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name)
+              onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name),
+              onImageTap: (info: FeedImageTapInfo) => this.openFeedImage(info)
             })
           },
             // 键必须覆盖后台补数据的字段：ForEach 仅在键变化时重建子组件，

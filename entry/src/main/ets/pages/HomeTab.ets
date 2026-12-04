@@ -35,7 +35,8 @@ import { FollowFeedStore, POOL_HIGH, sortThreadsByTimeDesc } from '../service/Fo
 import { HistoryStore } from '../service/HistoryStore';
 import { FollowItem, PagedResult, ThreadItem, PersonalContentItem } from '../model/DataModel';
 import { Theme, Spacing, Radius, Breakpoint, CARD_COLUMNS_KEY, isDarkMode, ImmBlur, ImmMaterial, fs, isWideBarDevice, isLargeFoldDevice, isWideFormDevice as detectWideFormDevice, readColumnMode, overrideColumns, isLargeScreenForm, isWideBarFullscreen } from '../common/Theme';
-import { ErrorView, EmptyView, ThreadCard, ThreadItemData, ThreadSharePayload } from '../components/CommonComponents';
+import { ErrorView, EmptyView, ThreadCard, ThreadItemData, ThreadSharePayload, FeedImageTapInfo } from '../components/CommonComponents';
+import { FeedImagePreviewController } from '../components/FeedImagePreviewHost';
 import { ThreadListSkeleton } from '../components/Skeleton';
 import { PerfTrace } from '../common/PerfTrace';
 
@@ -135,14 +136,27 @@ const HOME_TOP_PAD: number = 98;
 const HSLOT_DIAG: boolean = false;
 const HSLOT_TAG: string = 'HSLOT';
 
+/** 多列分桶滞回阈值（vp）：仅当某列比当前目标列矮超过该值才换列，防临界高度来回抖动（GoodCategoryPage 同款量级） */
+const HOME_COL_BALANCE: number = 240;
+
 /**
- * 单列档（手机）滚动容器：Scroll + Column 全量布局 + 窗口化挂载 → WaterFlow('1fr') + LazyForEach。
- * 依据（2026-09-30 真机 A/B 归因）：窗口化挂载每次推进要付 ~15~20ms 的固定代价（整列重排）
- * 外加 ~4.5ms/张的组件树构建，且与模糊/图片均无关（去模糊、去图片耗时不变）——120Hz 下必然掉帧；
- * 而多列档的 WaterFlow + LazyForEach 是虚拟化 + 节点复用，同一页面长期无卡顿反馈。
- * 置 false 即一行回退到原窗口化挂载路径（两条路径都保留在 build 内）。
+ * 多列分桶容器（Scroll + 列分桶范式，2026-12-04 治多列档 WaterFlow 视口剔除）。
+ * id 含**全量卡 key 指纹**：规避嵌套 ForEach「外层键不变 → 内层不重执行」的更新陷阱——
+ * 任一卡 key（tid_作者_点赞_赞数）变化即整列换键重建；纯滚动无状态变化不触发重建，成本可控。
  */
-const HOME_SINGLE_USE_WATERFLOW: boolean = true;
+class HomeColBucket {
+  id: string = '';
+  items: ThreadItem[] = [];
+}
+
+/**
+ * 单列档（手机）滚动容器演化存档：
+ * - 2026-09-30：为治窗口化挂载掉帧迁 WaterFlow('1fr') + LazyForEach（HOME_SINGLE_USE_WATERFLOW 开关）；
+ * - 2026-12-04：真机实证单列档 WaterFlow 同样触发「卡片滚入顶栏区整层消失」（虚拟容器视口剔除 ×
+ *   clip(false)+expandSafeArea 沉浸错位，与 docs/楼层整层消失维护文档同源，09-29 首页顶部同症），
+ *   回退 Scroll+Column 窗口化挂载 v2，开关删除、WaterFlow 路径退役；掉帧问题让位于消失 bug。
+ * 多列档同日同治：WaterFlow → Scroll + 列分桶全量渲染（见 bucketFeedColumns）。
+ */
 
 /** 缓存落盘合并窗口：列表变化后合并多次落盘为一次（600ms ≈ 一次翻页 + 一屏停留） */
 const HOME_CACHE_WRITE_DELAY: number = 600;
@@ -323,6 +337,23 @@ export struct HomeTab {
   // 延迟初始化：aboutToAppear生命周期阶段UIContext就绪后赋值，避免类字段初始化期获取null
   private context?: common.UIAbilityContext;
 
+  // 图片直开预览（2026-12-04）：宿主挂 Index 根 Stack 末位（整层盖过底栏 bar 层），控制器由
+  // Index 持有并注册到 AppStorage 'homePreviewCtl'，点图时经 AppStorage 调 openPreview。
+  /** 预览阻塞态（Index 宿主 onBlockingChanged 经 AppStorage 广播）：true = 预览/飞行层在场，页面 chrome 让位 */
+  @StorageLink('homePreviewBlocking') @Watch('onPreviewBlockingChanged') previewBlocking: boolean = false;
+
+  /** 阻塞态变化：底栏显隐键恢复到真实值（预览期间藏起；关闭后按沉浸阅读态恢复） */
+  private onPreviewBlockingChanged(): void {
+    if (this.currentMainTab === 0) {
+      AppStorage.setOrCreate<boolean>('mainBarImmersiveHidden', this.previewBlocking || this.immersiveHidden);
+    }
+  }
+
+  /** 页面 chrome 隐藏判定：沉浸阅读态 或 图片预览阻塞态（并入同一 translate/opacity 条件） */
+  private chromeHidden(): boolean {
+    return this.immersiveHidden || this.previewBlocking;
+  }
+
   async aboutToAppear(): Promise<void> {
     this.isDark = isDarkMode();
     this.loggedIn = AuthManager.getInstance().isLogin();
@@ -363,6 +394,16 @@ export struct HomeTab {
       clearTimeout(this.feedSwipeLockTimer);
       this.feedSwipeLockTimer = -1;
     }
+  }
+
+  /** 图片直开预览（2026-12-04）：ThreadCard onImageTap 入口（含宫格/单图）。
+   *  控制器归 Index 持有（宿主挂根 Stack 末位盖过底栏 bar 层），经 AppStorage 取用。 */
+  private openFeedImage(info: FeedImageTapInfo): void {
+    const ctlObj: Object | undefined = AppStorage.get<Object>('homePreviewCtl');
+    if (ctlObj === undefined || ctlObj === null) {
+      return;
+    }
+    (ctlObj as FeedImagePreviewController).openPreview(info);
   }
 
   /** darkTick 递增（宿主或子 Tab 页切换深色）→ 重读全局深色状态 */
@@ -1221,6 +1262,70 @@ export struct HomeTab {
     return Math.max(0, b - a);
   }
 
+  /**
+   * 多列分桶（2026-12-04 多列档治「整层消失」）：feed 顺序放入当前最短列（滞回 HOME_COL_BALANCE），
+   * 列归属高度用 slotHeightOf（实测表 + 特征桶 + 结构公式）——相对高度足以定列，观感与 WaterFlow 同为瀑布。
+   * id = 列序 + 全量卡 key 指纹（见 HomeColBucket 注释）。
+   */
+  private bucketFeedColumns(useFollow: boolean, n: number): HomeColBucket[] {
+    const list: ThreadItem[] = this.slotList(useFollow);
+    const cols: number = Math.max(1, n);
+    const out: HomeColBucket[] = [];
+    const hs: number[] = [];
+    for (let i: number = 0; i < cols; i++) {
+      const b: HomeColBucket = new HomeColBucket();
+      b.id = `c${i}`;
+      b.items = [];
+      out.push(b);
+      hs.push(0);
+    }
+    for (const it of list) {
+      let best: number = 0;
+      for (let c: number = 1; c < cols; c++) {
+        if (hs[c] + HOME_COL_BALANCE < hs[best]) {
+          best = c;
+        }
+      }
+      out[best].items.push(it);
+      hs[best] += this.slotHeightOf(it);
+    }
+    for (let i: number = 0; i < out.length; i++) {
+      let fp: string = '';
+      for (const it of out[i].items) {
+        fp += `_${it.tid}_${it.isLiked ? 1 : 0}_${it.likeCount ?? 0}`;
+      }
+      out[i].id = `c${i}_${fp}`;
+    }
+    return out;
+  }
+
+  /**
+   * 多列档可见区间近似（Scroll 无 onScrollIndex，喂滑动停歇预取）：
+   * 按单列口径前缀和放大 n 倍映射回索引（瀑布 n 列的纵向总高 ≈ 全量单列高 / n）。
+   */
+  private slotVisibleIndexRange(useFollow: boolean, atY: number, n: number): void {
+    const list: ThreadItem[] = this.slotList(useFollow);
+    if (list.length === 0 || n <= 1) {
+      return;
+    }
+    const vh: number = useFollow ? this.folViewportH : this.homeViewportH;
+    if (vh <= 0) {
+      return;
+    }
+    const pre: number[] = this.slotPrefixSums(useFollow);
+    const lo: number = atY * n;
+    const hi: number = (atY + vh) * n;
+    let s: number = 0;
+    while (s < list.length - 1 && pre[s + 1] <= lo) {
+      s++;
+    }
+    let e: number = s;
+    while (e < list.length - 1 && pre[e] < hi) {
+      e++;
+    }
+    this.onFeedVisibleRange(useFollow, s, e);
+  }
+
   /** 卡高采集（持续更新）。仅窗口内真卡挂回调 → 观察者 O(窗口)。
    *  不锁首测：图片失败降级 ↔ 自愈会改变卡高，占位必须跟上，否则回滑时错位。
    *  同时把实测值回灌「同特征桶」（EMA），供未实测卡做占位高。 */
@@ -1467,8 +1572,8 @@ export struct HomeTab {
       if (pressY >= 0) {
         // 单列档（Scroll+窗口化挂载）：getItemRect 对 Scroll 不可靠，用前缀和精确算卡中心视口 y
         // （pressY 为视口本地 y，卡中心视口 y = pre[i] + h/2 − atY）
-        // 单列档现在也走 WaterFlow（getItemRect 可用），只有回退路径才用前缀和几何
-        const single: boolean = !HOME_SINGLE_USE_WATERFLOW && this.homeColumns() === 1;
+        // 多列档（Scroll+列分桶）getItemRect 同样不可用 → catch 走「可见区中段优先」兜底
+        const single: boolean = this.homeColumns() === 1;
         const pre: number[] = single ? this.slotPrefixSums(useFollow) : [];
         const atY: number = this.homeScrollY;
         const scored: ScoredThread[] = [];
@@ -1961,9 +2066,8 @@ export struct HomeTab {
     setTimeout(() => {
       if (this.homeFeed === feed && feedState === LoadState.Success) {
         scroller.scrollTo({ xOffset: 0, yOffset: targetY, animation: { duration: 0 } });
-        // 单列档回退路径：恢复偏移后立刻把可见窗口推到目标位置（防恢复位全是占位）；
-        // WaterFlow 路径由 LazyForEach 自管，无需外部推进
-        if (!HOME_SINGLE_USE_WATERFLOW && this.homeColumns() === 1) {
+        // 单列档（Scroll+窗口化挂载）：恢复偏移后立刻把可见窗口推到目标位置（防恢复位全是占位）
+        if (this.homeColumns() === 1) {
           this.slotUpdateWindow(feed === HomeFeed.Following, targetY);
         }
       }
@@ -2187,12 +2291,19 @@ export struct HomeTab {
       this.homeFeed === HomeFeed.Following ? this.folScroller : this.homeScroller);
     // 无条件记录当前 feed 浏览位置（切走/切回时恢复）：存绝对偏移，恢复时 scrollTo 才准
     this.homeScrollY = atY;
+    // 图片直开预览（2026-12-04）：飞回跟随——关闭/打断 morph 期间滚动时，飞行图贴住格子一起走
+    // （控制器归 Index 持有并经 AppStorage 注册；notifyScroll 在非飞回窗口是轻量记录，恒安全）
+    const previewCtlObj: Object | undefined = AppStorage.get<Object>('homePreviewCtl');
+    if (previewCtlObj !== undefined && previewCtlObj !== null) {
+      (previewCtlObj as FeedImagePreviewController).notifyScroll(atY);
+    }
     // 沉浸式阅读补全：方向判定（先于预取的 early-return，保证任何滚动都参与判定）
     this.feedImmersiveScroll(atY);
-    // 单列档窗口化挂载（仅在 HOME_SINGLE_USE_WATERFLOW=false 的回退路径下存在）：
-    // WaterFlow 走 LazyForEach 自管可见区，不需要也不允许外部推进窗口
-    if (!HOME_SINGLE_USE_WATERFLOW && this.homeColumns() === 1) {
+    // 单列档窗口化挂载推进；多列档（Scroll+列分桶）做可见区间近似喂停歇预取
+    if (this.homeColumns() === 1) {
       this.slotUpdateWindow(this.homeFeed === HomeFeed.Following, atY);
+    } else {
+      this.slotVisibleIndexRange(this.homeFeed === HomeFeed.Following, atY, this.homeColumns());
     }
     if (this.homeFeed === HomeFeed.Following) {
       this.folScrollY = atY;
@@ -2549,58 +2660,69 @@ export struct HomeTab {
       } else {
         // 刷新区整体下移到"推荐/关注动态"按钮下方：系统默认指示器从按钮下方出现，跟手、松手刷新
         Refresh({ refreshing: this.homeRefreshing, offset: 48, friction: 62 }) {
-          if (this.homeColumns() > 1 || HOME_SINGLE_USE_WATERFLOW) {
-            // ===== WaterFlow 瀑布流（§4.2 决策 12）：LazyForEach 虚拟滚动 + 自然高度卡片 =====
-            WaterFlow({ scroller: this.homeScroller }) {
-              LazyForEach(this.recDataSource, (item: ThreadItem) => {
-                FlowItem() {
-                  ThreadCard({
-                    item: {
-                      tid: item.tid,
-                      postId: item.postId ?? '',
-                      forumId: item.forumId,
-                      title: item.title,
-                      forumName: item.forumName,
-                      forumAvatar: item.forumAvatar ?? '',
-                      author: item.author,
-                      authorId: item.authorId,
-                      authorAvatar: item.authorAvatar ?? '',
-                      replyNum: item.replyNum,
-                      likeCount: item.likeCount ?? 0,
-                      isLiked: item.isLiked ?? false,
-                      abstract: item.abstract,
-                      firstImage: item.firstImage ?? '',
-                      images: item.images ?? [],
-                      imageThumbs: item.imageThumbs ?? [],
-                      createTime: item.createTime,
-                      isTop: item.isTop,
-                      isGood: item.isGood,
-                    } as ThreadItemData,
-                    onTap: (tid: string) => this.openThreadByTid(tid),
-                    onLike: (tid: string, postId: string, liked: boolean) => this.handleLike(tid, postId, liked),
-                    onShare: (d: ThreadSharePayload) => this.shareThread(d),
-                    onComment: (tid: string) => this.openThreadByTid(tid),
-                    onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name)
-                  })
+          if (this.homeColumns() > 1) {
+            // ===== 多列分桶 Scroll（2026-12-04）：WaterFlow 虚拟容器在沉浸布局下有视口剔除
+            //（卡片滚入顶栏区整层消失，真机实证与 docs/楼层整层消失维护文档同源），
+            // 改 Scroll + 列分桶全量渲染（GoodCategoryPage 已验收范式），瀑布观感不变。
+            // 分桶机制见 bucketFeedColumns；可见区间近似喂停歇预取见 slotVisibleIndexRange。
+            Scroll(this.homeScroller) {
+              Column({ space: Spacing.md }) {
+                Row({ space: Spacing.md }) {
+                  ForEach(this.bucketFeedColumns(false, this.homeColumns()), (b: HomeColBucket) => {
+                    Column({ space: Spacing.md }) {
+                      ForEach(b.items, (item: ThreadItem) => {
+                        ThreadCard({
+                          item: {
+                            tid: item.tid,
+                            postId: item.postId ?? '',
+                            forumId: item.forumId,
+                            title: item.title,
+                            forumName: item.forumName,
+                            forumAvatar: item.forumAvatar ?? '',
+                            author: item.author,
+                            authorId: item.authorId,
+                            authorAvatar: item.authorAvatar ?? '',
+                            replyNum: item.replyNum,
+                            likeCount: item.likeCount ?? 0,
+                            isLiked: item.isLiked ?? false,
+                            abstract: item.abstract,
+                            firstImage: item.firstImage ?? '',
+                            images: item.images ?? [],
+                            imageThumbs: item.imageThumbs ?? [],
+                            createTime: item.createTime,
+                            isTop: item.isTop,
+                            isGood: item.isGood,
+                          } as ThreadItemData,
+                          onTap: (tid: string) => this.openThreadByTid(tid),
+                          onLike: (tid: string, postId: string, liked: boolean) => this.handleLike(tid, postId, liked),
+                          onShare: (d: ThreadSharePayload) => this.shareThread(d),
+                          onComment: (tid: string) => this.openThreadByTid(tid),
+                          onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name),
+                          onImageTap: (info: FeedImageTapInfo) => this.openFeedImage(info)
+                        })
+                          // 卡高采集：多列实测高进同一张表（键=tid），滚动越久分桶越准
+                          .onAreaChange((_oldA: Area, newA: Area) => {
+                            this.slotRecordHeight(item, newA.height as number);
+                          })
+                      }, (item: ThreadItem) => `${item.tid}_${item.author}_${item.isLiked ? 1 : 0}_${item.likeCount ?? 0}`)
+                    }
+                    .layoutWeight(1)
+                  }, (b: HomeColBucket) => b.id)
                 }
-              }, (item: ThreadItem) => `${item.tid}_${item.author}_${item.isLiked ? 1 : 0}_${item.likeCount ?? 0}`)
+                .width('100%')
+                .alignItems(VerticalAlign.Top)
+              }
+              .width('100%')
             }
-            .columnsTemplate(this.homeColumnsTemplate())
-            // 预加载窗口（2026-09-19）：默认 1 个 FlowItem 太少，快速甩滑时新格子出屏后才开始
-            // 构建 → 空白/卡顿。按「列数×2」预建（2 列=4、3 列=6），只改离屏构建窗口。
-            // 单列档下限抬到 5（约 2 屏）：单列时 1 个 FlowItem 就是一整屏，太小会在甩滑时补不上卡
-            .cachedCount(Math.max(5, this.homeColumns() * 2))
-            .columnsGap(Spacing.md)
-            .rowsGap(Spacing.md)
-            .padding({ left: Spacing.lg, right: Spacing.lg })
+            .width('100%')
             .layoutWeight(1)
+            .padding({ left: Spacing.lg, right: Spacing.lg })
             .clip(false)
             .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
             .scrollBar(BarState.Off)
             .edgeEffect(EdgeEffect.Spring)
             .onAreaChange((oldValue: Area, newValue: Area) => this.onHomeViewportAreaChange(oldValue, newValue))
             .onScroll((xOffset: number, yOffset: number) => this.onHomeScroll(xOffset, yOffset))
-            .onScrollIndex((start: number, end: number) => this.onFeedVisibleRange(false, start, end))
             .onTouch((event: TouchEvent) => this.onFeedTouchRecord(event))
             .onScrollStart(() => this.onFeedScrollStart())
             .onScrollStop(() => this.onFeedScrollStop(false))
@@ -2647,7 +2769,8 @@ export struct HomeTab {
                     onLike: (tid: string, postId: string, liked: boolean) => this.handleLike(tid, postId, liked),
                     onShare: (d: ThreadSharePayload) => this.shareThread(d),
                     onComment: (tid: string) => this.openThreadByTid(tid),
-                    onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name)
+                    onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name),
+                    onImageTap: (info: FeedImageTapInfo) => this.openFeedImage(info)
                   })
                     // 卡高采集（持续更新）：出窗后占位复用实测值，避免滚动跳动
                     .onAreaChange((_oldA: Area, newA: Area) => {
@@ -2743,58 +2866,65 @@ export struct HomeTab {
         }).layoutWeight(1)
       } else {
         Refresh({ refreshing: this.folRefreshing, offset: 48, friction: 62 }) {
-          if (this.homeColumns() > 1 || HOME_SINGLE_USE_WATERFLOW) {
-            // ===== WaterFlow 瀑布流（§4.2 决策 12）：与推荐流同款写法 =====
-            WaterFlow({ scroller: this.folScroller }) {
-              LazyForEach(this.folDataSource, (item: ThreadItem) => {
-                FlowItem() {
-                  ThreadCard({
-                    item: {
-                      tid: item.tid,
-                      postId: item.postId ?? '',
-                      forumId: item.forumId,
-                      title: item.title,
-                      forumName: item.forumName,
-                      forumAvatar: item.forumAvatar ?? '',
-                      author: item.author,
-                      authorId: item.authorId,
-                      authorAvatar: item.authorAvatar ?? '',
-                      replyNum: item.replyNum,
-                      likeCount: item.likeCount ?? 0,
-                      isLiked: item.isLiked ?? false,
-                      abstract: item.abstract,
-                      firstImage: item.firstImage ?? '',
-                      images: item.images ?? [],
-                      imageThumbs: item.imageThumbs ?? [],
-                      createTime: item.createTime,
-                      isTop: item.isTop,
-                      isGood: item.isGood,
-                    } as ThreadItemData,
-                    onTap: (tid: string) => this.openThreadByTid(tid),
-                    onLike: (tid: string, postId: string, liked: boolean) => this.handleLike(tid, postId, liked),
-                    onShare: (d: ThreadSharePayload) => this.shareThread(d),
-                    onComment: (tid: string) => this.openThreadByTid(tid),
-                    onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name)
-                  })
+          if (this.homeColumns() > 1) {
+            // ===== 多列分桶 Scroll（2026-12-04）：与推荐流同款（WaterFlow 视口剔除退役，见推荐流注释）=====
+            Scroll(this.folScroller) {
+              Column({ space: Spacing.md }) {
+                Row({ space: Spacing.md }) {
+                  ForEach(this.bucketFeedColumns(true, this.homeColumns()), (b: HomeColBucket) => {
+                    Column({ space: Spacing.md }) {
+                      ForEach(b.items, (item: ThreadItem) => {
+                        ThreadCard({
+                          item: {
+                            tid: item.tid,
+                            postId: item.postId ?? '',
+                            forumId: item.forumId,
+                            title: item.title,
+                            forumName: item.forumName,
+                            forumAvatar: item.forumAvatar ?? '',
+                            author: item.author,
+                            authorId: item.authorId,
+                            authorAvatar: item.authorAvatar ?? '',
+                            replyNum: item.replyNum,
+                            likeCount: item.likeCount ?? 0,
+                            isLiked: item.isLiked ?? false,
+                            abstract: item.abstract,
+                            firstImage: item.firstImage ?? '',
+                            images: item.images ?? [],
+                            imageThumbs: item.imageThumbs ?? [],
+                            createTime: item.createTime,
+                            isTop: item.isTop,
+                            isGood: item.isGood,
+                          } as ThreadItemData,
+                          onTap: (tid: string) => this.openThreadByTid(tid),
+                          onLike: (tid: string, postId: string, liked: boolean) => this.handleLike(tid, postId, liked),
+                          onShare: (d: ThreadSharePayload) => this.shareThread(d),
+                          onComment: (tid: string) => this.openThreadByTid(tid),
+                          onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name),
+                          onImageTap: (info: FeedImageTapInfo) => this.openFeedImage(info)
+                        })
+                          .onAreaChange((_oldA: Area, newA: Area) => {
+                            this.slotRecordHeight(item, newA.height as number);
+                          })
+                      }, (item: ThreadItem) => `${item.tid}_${item.author}_${item.isLiked ? 1 : 0}_${item.likeCount ?? 0}`)
+                    }
+                    .layoutWeight(1)
+                  }, (b: HomeColBucket) => b.id)
                 }
-              }, (item: ThreadItem) => `${item.tid}_${item.author}_${item.isLiked ? 1 : 0}_${item.likeCount ?? 0}`)
+                .width('100%')
+                .alignItems(VerticalAlign.Top)
+              }
+              .width('100%')
             }
-            .columnsTemplate(this.homeColumnsTemplate())
-            // 预加载窗口（2026-09-19）：默认 1 个 FlowItem 太少，快速甩滑时新格子出屏后才开始
-            // 构建 → 空白/卡顿。按「列数×2」预建（2 列=4、3 列=6），只改离屏构建窗口。
-            // 单列档下限抬到 5（约 2 屏）：单列时 1 个 FlowItem 就是一整屏，太小会在甩滑时补不上卡
-            .cachedCount(Math.max(5, this.homeColumns() * 2))
-            .columnsGap(Spacing.md)
-            .rowsGap(Spacing.md)
-            .padding({ left: Spacing.lg, right: Spacing.lg })
+            .width('100%')
             .layoutWeight(1)
+            .padding({ left: Spacing.lg, right: Spacing.lg })
             .clip(false)
             .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
             .scrollBar(BarState.Off)
             .edgeEffect(EdgeEffect.Spring)
             .onAreaChange((oldValue: Area, newValue: Area) => this.onHomeViewportAreaChange(oldValue, newValue))
             .onScroll((xOffset: number, yOffset: number) => this.onHomeScroll(xOffset, yOffset))
-            .onScrollIndex((start: number, end: number) => this.onFeedVisibleRange(true, start, end))
             .onTouch((event: TouchEvent) => this.onFeedTouchRecord(event))
             .onScrollStart(() => this.onFeedScrollStart())
             .onScrollStop(() => this.onFeedScrollStop(true))
@@ -2840,7 +2970,8 @@ export struct HomeTab {
                     onLike: (tid: string, postId: string, liked: boolean) => this.handleLike(tid, postId, liked),
                     onShare: (d: ThreadSharePayload) => this.shareThread(d),
                     onComment: (tid: string) => this.openThreadByTid(tid),
-                    onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name)
+                    onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name),
+                    onImageTap: (info: FeedImageTapInfo) => this.openFeedImage(info)
                   })
                     // 卡高采集（持续更新）：出窗后占位复用实测值，避免滚动跳动
                     .onAreaChange((_oldA: Area, newA: Area) => {
@@ -2995,9 +3126,10 @@ export struct HomeTab {
     .backgroundColor(Color.Transparent)
     .zIndex(15)
     // 沉浸阅读补全（2026-09-29）：整行上移约 0.6 倍高 + 淡出 + 禁用命中（与宿主底栏同节奏）
-    .translate({ y: this.immersiveHidden ? this.homeTopSink() : 0 })
-    .opacity(this.immersiveHidden ? 0 : 1)
-    .enabled(!this.immersiveHidden)
+    // 图片直开预览（2026-12-04）：预览阻塞态并入同款让位（槽位层高于内容树，预览盖不住顶栏）
+    .translate({ y: this.chromeHidden() ? this.homeTopSink() : 0 })
+    .opacity(this.chromeHidden() ? 0 : 1)
+    .enabled(!this.chromeHidden())
     .animation(this.homeImmersiveAnim())
   }
 
@@ -3060,9 +3192,10 @@ export struct HomeTab {
     .padding({ left: Spacing.lg, right: Spacing.lg, top: 44, bottom: 20 })
     .backgroundColor(Color.Transparent)
     // 沉浸阅读补全（2026-09-29）：槽高固定 108 不参与内容布局（Scroll 首项自带让位），整行上移 + 淡出
-    .translate({ y: this.immersiveHidden ? this.homeTopSink() : 0 })
-    .opacity(this.immersiveHidden ? 0 : 1)
-    .enabled(!this.immersiveHidden)
+    // 图片直开预览（2026-12-04）：预览阻塞态并入同款让位（槽位层高于内容树，预览盖不住顶栏胶囊）
+    .translate({ y: this.chromeHidden() ? this.homeTopSink() : 0 })
+    .opacity(this.chromeHidden() ? 0 : 1)
+    .enabled(!this.chromeHidden())
     .animation(this.homeImmersiveAnim())
   }
 
@@ -3101,6 +3234,7 @@ export struct HomeTab {
       if (!HOME_OFFICIAL_TITLE_BAR) {
         this.HomeHeaderOverlay()
       }
+
     }
     .width('100%')
     .height('100%')

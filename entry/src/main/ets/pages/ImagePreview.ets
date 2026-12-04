@@ -137,6 +137,10 @@ export struct PreviewView {
    * 明明本地已有同图文件还要冷启动网络栈整图重下，这就是「第一张图慢」的根因。
    */
   @State imageSources: Record<string, string> = {};
+  /** 真图已上屏（url → true；onComplete 非 200×200/238×238 占位才置位）。
+   *  占位期间 Image 保持透明（黑底+转圈过渡），真图落地后 180ms 淡入——
+   *  根治「本地未落地时直连回退档画出台吧贴字 logo」的突兀观感（2026-12-04）。 */
+  @State imageReady: Record<string, boolean> = {};
   /** 已发起过基础档解析链的 URL（去重；同一 url 的基础档只 kick 一次） */
   private kickedUrls: Set<string> = new Set<string>();
   /** 高清档（pv_ 720/原图）已尝试次数：url → 已发起次数（1=首拉，2/3=重试中）。
@@ -293,15 +297,40 @@ export struct PreviewView {
                 .width('100%')
                 .height('100%')
                 .objectFit(ImageFit.Contain)
-                .onComplete(() => {
+                .onComplete((event) => {
                   // 初始图真实上屏：通知宿主撤飞行层遮罩（预览首帧稳定后才露全貌）
                   if (idx === this.initialIndex) {
                     this.onReady();
                   }
+                  if (!event || event.loadingStatus !== 1) {
+                    return;
+                  }
+                  // 贴吧图床对无 UA/Referer 的直连请求返回 200×200 / 238×238 贴字 logo
+                  // （HTTP 200，onError 不触发）→ 命中即不上屏（保持透明），按失败兜底重 kick 一次
+                  const ph: boolean = (event.width === 200 && event.height === 200)
+                    || (event.width === 238 && event.height === 238);
+                  if (ph) {
+                    this.handlePlaceholder(idx);
+                    return;
+                  }
+                  // 真图：淡入上屏（加载期为黑底+转圈，替代旧 logo 突现）
+                  this.markImageReady(url);
                 })
                 .onError(() => { this.handleImageError(idx); })
+                // 未就绪保持透明：opacity+animation 必须放在 scale/translate 之前——
+                // animation 只作用于其上方属性，放后面会把缩放/平移手势也变成动画（破坏跟手性）
+                .opacity(this.isPageReady(idx) ? 1 : 0)
+                .animation({ duration: 180, curve: Curve.EaseOut })
                 .scale({ x: this.getScale(idx), y: this.getScale(idx) })
                 .translate({ x: this.getPanX(idx), y: this.getPanY(idx) })
+
+              // 加载中指示层：当前页未就绪时居中转圈（黑底无图，logo 永不上屏）
+              if (idx === this.currentIndex && !this.isPageReady(idx)) {
+                LoadingProgress()
+                  .width(32)
+                  .height(32)
+                  .color('#99FFFFFF')
+              }
 
               // 透明手势层：只切换手势集合，不触碰图片节点生命周期
               if (idx === this.currentIndex && this.getScale(idx) > 1.05) {
@@ -547,6 +576,58 @@ export struct PreviewView {
     }
     next[url] = path;
     this.imageSources = next;
+  }
+
+  /**
+   * 标记真图已上屏（整体赋新对象触发重渲染）。占位图/错误永不置位——
+   * 对应 Image 保持透明，转圈指示层接管，直到真图落地后淡入。
+   */
+  private markImageReady(url: string): void {
+    if (url.length === 0 || this.imageReady[url] === true) {
+      return;
+    }
+    const next: Record<string, boolean> = {};
+    const keys: string[] = Object.keys(this.imageReady);
+    for (const k of keys) {
+      next[k] = this.imageReady[k];
+    }
+    next[url] = true;
+    this.imageReady = next;
+  }
+
+  /**
+   * 页面是否可显示真图：url 已确认真图；或初始页仍在用宿主交接位图——
+   * morph 首帧必须立即全量上屏，不能吃淡入，否则与宿主飞行层交接出现黑帧。
+   */
+  private isPageReady(idx: number): boolean {
+    if (idx === this.initialIndex && this.initialPixelMap !== null
+      && !this.initialPmSwapped && this.initialPixelMapPath.length > 0) {
+      return true;
+    }
+    const url: string = this.urls[idx] ?? '';
+    return url.length > 0 && this.imageReady[url] === true;
+  }
+
+  /**
+   * 直连回退档命中贴吧贴字占位（200×200/238×238）：HTTP 200、onError 不触发，
+   * 主动按失败兜底重 kick 基础档解析链一次（directRetryUrls 一次性守卫与
+   * handleImageError 同口径，防「重 kick → 同一占位 → 再 kick」死循环）。
+   * 显示侧保持透明+转圈，真图落地后淡入。
+   */
+  private handlePlaceholder(idx: number): void {
+    if (idx < 0 || idx >= this.urls.length) {
+      return;
+    }
+    const url: string = this.urls[idx];
+    if (!url.startsWith('http://') && !url.startsWith('https://')) {
+      return;
+    }
+    if (this.directRetryUrls.has(url)) {
+      return;
+    }
+    this.directRetryUrls.add(url);
+    this.kickedUrls.delete(url);
+    this.kickImage(idx, 1, false);
   }
 
   /**
