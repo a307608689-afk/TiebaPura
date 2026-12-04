@@ -42,6 +42,10 @@ import { PreviewView, previewMorphOpenAnim, previewMorphCloseAnim } from './Imag
 import { Haptic } from '../common/Haptic';
 import { PerfTrace } from '../common/PerfTrace';
 import image from '@ohos.multimedia.image';
+// 分栏左栏「保存全部」：系统安全控件授权 + 图库建资源 / 本地字节写入
+import { photoAccessHelper } from '@kit.MediaLibraryKit';
+import { fileIo } from '@kit.CoreFileKit';
+import { HttpClient } from '../network/HttpClient';
 
 enum LoadState {
   Loading, Success, Error,
@@ -112,6 +116,21 @@ const DETAIL_MAIN_WIDTH: number = 420;
  * 手机档宫格可用宽 ≈ 296vp < 上限 → 不生效（逐像素不变，无需形态闸门）。
  */
 const DETAIL_IMAGE_GRID_MAX_WIDTH: number = 336;
+/**
+ * 分栏左栏「本帖图片 / 本帖数据」侧卡（2026-12-05）：
+ * 主楼内容少时左栏下半屏大面积留白，补两张本地数据卡填充（只在 isSplit 分栏档渲染）。
+ * - 相册卡最多展示 6 张缩略（3 列 × 2 行），不随图片总数无限变高；
+ * - 格高 88vp：左栏卡内容宽 ≈ 336 → 3 列每格 ≈ 108 × 88（≈0.81 比例，与主楼宫格 94.7/120 同档）；
+ * - 格间隙 6vp 与主楼/楼层宫格逐项一致。
+ */
+const DETAIL_SIDE_ALBUM_MAX: number = 6;
+const DETAIL_SIDE_ALBUM_CELL_H: number = 88;
+const DETAIL_SIDE_ALBUM_GAP: number = 6;
+/** 时段分布柱状：柱区总高（vp）与零值底痕高（vp）——保证 24 根柱等宽等高、零值不塌成空白 */
+const DETAIL_SIDE_BAR_AREA_H: number = 44;
+const DETAIL_SIDE_BAR_BASE_H: number = 3;
+/** 最热楼层条数 */
+const DETAIL_SIDE_TOP_FLOORS: number = 3;
 /**
  * 底部悬浮栏（评论输入条）平板档宽度（vp）= **400**（2026-09-16 用户拍板「底栏 = 跳转官方弹窗宽度」，
  * 横竖屏同值；原 592「现有基础宽一倍」作废；与首页 / 他人信息页底栏 400 统一口径）。
@@ -999,6 +1018,14 @@ struct ThreadDetail {
   @State previewClosing: boolean = false;
   /** 模态挂载 PreviewView 的透传参数（urls/index/流式补页上下文） */
   @State previewParams: Record<string, Object> = {};
+  /**
+   * 预览打开代次（2026-12-05）：每次打开自增，作为 PreviewView 的 `.id()`。
+   * 根因背景：PreviewView 的 `previewParams` 是普通成员（只在创建时读一次），而关闭时
+   * `previewShow=false` 要等异步解码回来才落——「刚关完马上再开（如点『查看全部』）」会命中
+   * 尚未销毁的旧实例 → 新参数被吞，仍按上一次的 urls/index 显示（表现为「打开上次看的那张」）。
+   * 代次变化强制重建实例（等价于给组件换 key），参数/内部 currentIndex 一律重新初始化。
+   */
+  @State previewOpenEpoch: number = 0;
   // ----- 飞行层 -----
   @State morphOverlayShow: boolean = false;
   @State morphBgOpacity: number = 0;
@@ -1033,6 +1060,12 @@ struct ThreadDetail {
   @State morphFollowY: number = 0;
   /** morph 起点的滚动位置：关闭/打断时捕获，跟随量 = -(当前 - 起点) */
   private morphStartScrollY: number = 0;
+  // ----- 分栏左栏侧卡「保存全部」状态（2026-12-05）-----
+  /** 批量保存进行中：按钮置灰防重入 + 卡片内显示进度 */
+  @State sideSaving: boolean = false;
+  /** 已处理张数（成功 + 失败）/ 总张数，仅进行中显示 */
+  @State sideSavedCount: number = 0;
+  @State sideSaveTotal: number = 0;
   // 楼中楼预览点赞补齐：本会话已通过 pb/floor 校正过点赞的楼层集合（避免重复请求）
   private subPostLikesFetched: Set<string> = new Set<string>();
   private enrichingSubPostLikes: boolean = false;
@@ -2123,6 +2156,9 @@ struct ThreadDetail {
             }
           }
         })
+          // 代次 id（2026-12-05）：见 previewOpenEpoch 注释——强制每次打开都是全新实例，
+          // 杜绝「刚关完马上再开」命中未销毁旧实例、新参数被吞（打开上次那张）的问题
+          .id(`preview_${this.previewOpenEpoch}`)
       }
       // ===== 一镜到底飞行层（2026-09-27 v2，自绘）=====
       // 单一图片节点装在「格子矩形 → Contain 矩形」弹簧插值的 Cover 容器里：
@@ -2986,6 +3022,8 @@ struct ThreadDetail {
                   Column({ space: Spacing.md }) {
                     this.ReplyHeaderGhost()
                     this.PostHeader()
+                    // 侧卡（2026-12-05）：主楼内容少时补相册卡 + 数据卡，只在分栏档渲染
+                    this.SideExtras()
                   }
                   .width('100%')
                   // 主楼短于视口时顶对齐（Scroll 对小内容默认垂直居中）
@@ -3957,6 +3995,285 @@ struct ThreadDetail {
     .width('100%')
   }
 
+  // ===== 分栏左栏侧卡（2026-12-05）：本帖图片相册卡 + 本帖数据卡 =====
+
+  /**
+   * 分栏左栏补充内容入口：只在 isSplit 分支的左栏 Column 里调用 →
+   * 手机竖/横屏单列、平板竖屏、窄窗/折叠态外屏等单列路径完全看不到，零回归面。
+   * 外层 Column space=md 与左栏既有「幽灵表头 → 主楼卡」的 12vp 节奏同源（卡与卡不贴）。
+   */
+  @Builder
+  SideExtras() {
+    Column({ space: Spacing.md }) {
+      if (this.collectAllImages().length > 0) {
+        this.SideAlbumCard()
+      }
+      this.SideStatsCard()
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  /**
+   * 本帖图片相册卡：
+   * - 头部「本帖图片 · N 张」+ 保存全部（系统安全控件 SaveButton，点击即临时获得图库写入授权）；
+   * - 缩略宫格固定 3 列、最多 6 张（2 行），显式总高压掉 Grid 自测量；格间隙 6 与主楼宫格一致；
+   * - 缩略点击进既有「一镜到底」预览（urls = 本帖全部图片，index = 该图全局位置，可左右滑看全帖图）；
+   * - 图片多于 6 张时底部给「查看全部 N 张」入口；保存进行中在缩略图下方显示进度（不压按钮，避免
+   *   遮挡安全控件导致授权失败）。
+   */
+  @Builder
+  SideAlbumCard() {
+    Column({ space: Spacing.md }) {
+      Row({ space: Spacing.sm }) {
+        Text('本帖图片')
+          .fontSize(fs(16, this.fontScale))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Theme.textPrimary(this.isDark))
+        Text(`${this.collectAllImages().length} 张`)
+          .fontSize(fs(12, this.fontScale))
+          .fontColor(Theme.textTertiary(this.isDark))
+        Blank()
+        // 保存全部：不覆写任何样式属性（安全控件有字体/图标尺寸与对比度约束，改样式易被判非法而授权失败）
+        SaveButton({
+          icon: SaveIconStyle.FULL_FILLED,
+          text: SaveDescription.SAVE_ALL,
+          buttonType: ButtonType.Capsule
+        })
+          .enabled(!this.sideSaving)
+          .onClick(async (_event: ClickEvent, result: SaveButtonOnClickResult) => {
+            if (this.sideSaving) {
+              return;
+            }
+            if (result !== SaveButtonOnClickResult.SUCCESS) {
+              this.getUIContext().getPromptAction().showToast({ message: '未获得保存授权，请重试' });
+              return;
+            }
+            await this.saveAllImages();
+          })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+
+      Grid() {
+        ForEach(this.sideAlbumImages(), (img: string, idx: number) => {
+          GridItem() {
+            Stack() {
+              ThreadGridImage({
+                src: img,
+                isDark: this.isDark,
+                onAspect: (aspect: number): void => {
+                  if (aspect > 0) {
+                    this.gridAspectByUrl.set(img, aspect);
+                  }
+                }
+              })
+                .width('100%')
+                .height(DETAIL_SIDE_ALBUM_CELL_H)
+            }
+            .width('100%')
+            .height(DETAIL_SIDE_ALBUM_CELL_H)
+            // 缩略圆角与卡片语言一致（12 = Radius.md），clip 后才生效
+            .borderRadius(Radius.md)
+            .clip(true)
+            // 一镜到底定位 id：dtal_ 前缀与主楼/楼层宫格（dtgu_）分开，同 URL 两处节点不撞车
+            .id(this.sideAlbumCellNodeId(idx))
+            .onClick(() => this.openSideAlbumImage(idx))
+          }
+        }, (img: string, idx: number) => `side_${idx}_${this.urlHash(img)}`)
+      }
+      .columnsTemplate('1fr 1fr 1fr')
+      .columnsGap(DETAIL_SIDE_ALBUM_GAP)
+      .rowsGap(DETAIL_SIDE_ALBUM_GAP)
+      .width('100%')
+      .height(Math.ceil(this.sideAlbumImages().length / 3) * DETAIL_SIDE_ALBUM_CELL_H
+        + (Math.ceil(this.sideAlbumImages().length / 3) - 1) * DETAIL_SIDE_ALBUM_GAP)
+
+      if (this.collectAllImages().length > DETAIL_SIDE_ALBUM_MAX) {
+        // 整行可点（高 32 + 浅底胶囊）：比裸文字行大得多的命中区，也把「可点」表达清楚
+        Row({ space: 4 }) {
+          Text(`查看全部 ${this.collectAllImages().length} 张`)
+            .fontSize(fs(12, this.fontScale))
+            .fontColor(Theme.brand())
+          Text('›')
+            .fontSize(fs(14, this.fontScale))
+            .fontColor(Theme.brand())
+        }
+        .width('100%')
+        .height(32)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .backgroundColor(Theme.divider(this.isDark))
+        .borderRadius(Radius.sm)
+        .onClick(() => this.openSideAlbumImage(0))
+      }
+
+      if (this.sideSaving) {
+        Row({ space: Spacing.sm }) {
+          LoadingProgress()
+            .width(16)
+            .height(16)
+            .color(Theme.brand())
+          Text(`正在保存 ${this.sideSavedCount}/${this.sideSaveTotal}`)
+            .fontSize(fs(12, this.fontScale))
+            .fontColor(Theme.textSecondary(this.isDark))
+        }
+        .width('100%')
+        .justifyContent(FlexAlign.Center)
+      }
+    }
+    .width('100%')
+    // 与主楼卡同款：内边距 16、圆角 26、卡底同色 → 三张卡视觉上是同一套卡语言
+    .padding(Spacing.lg)
+    .backgroundColor(Theme.bgCard(this.isDark))
+    .borderRadius(26)
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  /**
+   * 本帖数据卡：全部从已加载楼层本地现算，零网络请求。
+   * - 参与人数（回复作者去重）——主楼头部只有回复总数，没有人数；
+   * - 24h 回复时段分布（24 根等宽柱 + 0/6/12/18/23 轴刻度）；
+   * - 最热楼层 Top3（按点赞，点击滚动定位右栏对应楼层）。
+   * 纯文字帖也照常显示（不依赖图片），补上相册卡在无图场景的空白。
+   */
+  @Builder
+  SideStatsCard() {
+    Column({ space: Spacing.md }) {
+      Row({ space: Spacing.sm }) {
+        Text('本帖数据')
+          .fontSize(fs(16, this.fontScale))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Theme.textPrimary(this.isDark))
+        Blank()
+        Text(`基于已加载 ${this.floors.length} 条`)
+          .fontSize(fs(11, this.fontScale))
+          .fontColor(Theme.textTertiary(this.isDark))
+      }
+      .width('100%')
+
+      Row() {
+        Text('参与人数')
+          .fontSize(fs(13, this.fontScale))
+          .fontColor(Theme.textSecondary(this.isDark))
+        Blank()
+        Text(`${this.sideParticipantCount()} 人`)
+          .fontSize(fs(13, this.fontScale))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Theme.textPrimary(this.isDark))
+      }
+      .width('100%')
+
+      Column({ space: Spacing.sm }) {
+        Row() {
+          Text('回复时段')
+            .fontSize(fs(12, this.fontScale))
+            .fontColor(Theme.textSecondary(this.isDark))
+          Blank()
+          Text('24 小时')
+            .fontSize(fs(11, this.fontScale))
+            .fontColor(Theme.textTertiary(this.isDark))
+        }
+        .width('100%')
+
+        Row({ space: 3 }) {
+          ForEach(this.sideBarHeights(), (barH: number, hour: number) => {
+            Column() {
+              Column()
+                .width('100%')
+                .height(barH)
+                .borderRadius(2)
+                // 零值留 3vp 底痕（分割线色），有值才上主题蓝 → 24 根柱恒在，不会塌成断档空白
+                .backgroundColor(barH > DETAIL_SIDE_BAR_BASE_H ? Theme.brand() : Theme.divider(this.isDark))
+            }
+            .layoutWeight(1)
+            .height(DETAIL_SIDE_BAR_AREA_H)
+            .justifyContent(FlexAlign.End)
+          }, (barH: number, hour: number) => `bar_${hour}_${barH}`)
+        }
+        .width('100%')
+        .height(DETAIL_SIDE_BAR_AREA_H)
+        .alignItems(VerticalAlign.Bottom)
+
+        Row() {
+          Text('0')
+            .fontSize(fs(10, this.fontScale))
+            .fontColor(Theme.textTertiary(this.isDark))
+          Blank()
+          Text('6')
+            .fontSize(fs(10, this.fontScale))
+            .fontColor(Theme.textTertiary(this.isDark))
+          Blank()
+          Text('12')
+            .fontSize(fs(10, this.fontScale))
+            .fontColor(Theme.textTertiary(this.isDark))
+          Blank()
+          Text('18')
+            .fontSize(fs(10, this.fontScale))
+            .fontColor(Theme.textTertiary(this.isDark))
+          Blank()
+          Text('23')
+            .fontSize(fs(10, this.fontScale))
+            .fontColor(Theme.textTertiary(this.isDark))
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+
+      if (this.sideTopFloors().length > 0) {
+        Column({ space: Spacing.xs }) {
+          Text('最热楼层')
+            .fontSize(fs(12, this.fontScale))
+            .fontColor(Theme.textSecondary(this.isDark))
+            .width('100%')
+            .padding({ bottom: 2 })
+          ForEach(this.sideTopFloors(), (floor: FloorItem, rank: number) => {
+            this.SideHotFloorRow(floor, rank)
+          }, (floor: FloorItem) => `hot_${floor.floorId}`)
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+      }
+    }
+    .width('100%')
+    .padding(Spacing.lg)
+    .backgroundColor(Theme.bgCard(this.isDark))
+    .borderRadius(26)
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  /** 最热楼层单行：序号 + 点赞数 + 作者（限宽省略）+ 正文摘要（占剩余宽，单行截断） */
+  @Builder
+  SideHotFloorRow(floor: FloorItem, rank: number) {
+    Row({ space: Spacing.sm }) {
+      Text(`${rank + 1}`)
+        .fontSize(fs(11, this.fontScale))
+        .fontColor(Theme.brand())
+        .width(12)
+        .textAlign(TextAlign.Center)
+      Text(`♥ ${floor.likeCount ?? 0}`)
+        .fontSize(fs(12, this.fontScale))
+        .fontColor(Theme.brand())
+      Text(floor.author)
+        .fontSize(fs(12, this.fontScale))
+        .fontColor(Theme.textSecondary(this.isDark))
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .constraintSize({ maxWidth: 76 })
+      Text(this.floorSnippet(floor))
+        .fontSize(fs(12, this.fontScale))
+        .fontColor(Theme.textPrimary(this.isDark))
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+    }
+    .width('100%')
+    .padding({ top: 4, bottom: 4 })
+    .alignItems(VerticalAlign.Center)
+    .onClick(() => this.jumpToSideFloor(floor))
+  }
+
   // ===== 平板适配 §4.9（2026-09-13 错位修复二：弃 WaterFlow+sections，改列内独立堆叠）=====
 
   /**
@@ -4521,6 +4838,267 @@ struct ThreadDetail {
     return idx >= 0 ? idx : 0;
   }
 
+  // ===== 分栏左栏侧卡：相册 / 数据（2026-12-05）=====
+
+  /** 相册卡展示用图片（本帖全部图片的前 6 张，含主楼 + 已加载楼层） */
+  private sideAlbumImages(): string[] {
+    const all: string[] = this.collectAllImages();
+    return all.length > DETAIL_SIDE_ALBUM_MAX ? all.slice(0, DETAIL_SIDE_ALBUM_MAX) : all;
+  }
+
+  /**
+   * 相册格子定位 id：`dtal_` 前缀，与主楼/楼层宫格的 `dtgu_` 分开。
+   * 同一 URL 会同时存在于主楼宫格与相册卡（同 URL 的 dtgu_ id 已有先例），
+   * 两处必须各自唯一，否则 getRectangleById 取到别的格子 → 飞行起点错位。
+   */
+  private sideAlbumCellNodeId(idx: number): string {
+    const album: string[] = this.sideAlbumImages();
+    return `dtal_${this.urlHash(album[idx] ?? '')}`;
+  }
+
+  /** 相册缩略点击：进一镜到底预览（全帖图片 + 精确 index，左右滑可看全部） */
+  private openSideAlbumImage(idx: number): void {
+    const album: string[] = this.sideAlbumImages();
+    const img: string = album[idx] ?? '';
+    // [SIDECARD] 诊断（临时）：点击是否真的进到回调
+    hilog.info(0x0000, 'SIDECARD', 'albumTap idx=%{public}d albumN=%{public}d imgLen=%{public}d',
+      idx, album.length, img.length);
+    if (img.length === 0) {
+      return;
+    }
+    // 与宫格点击同款预热：转场动画期间基础档/高清档并行起跑
+    ImageCache.warmImages([img], 1, 1);
+    ImageCache.resolvePreview(img).catch((): void => {});
+    const allImages: string[] = this.collectAllImages();
+    let globalIdx: number = allImages.indexOf(img);
+    if (globalIdx < 0) {
+      globalIdx = 0;
+    }
+    const previewParams: Record<string, Object> = {
+      'urls': allImages,
+      'index': globalIdx,
+      'tid': this.tid,
+      'sortType': this.sortType,
+      'seeLz': this.seeLz,
+      'forumId': this.forumId,
+      'commentRn': this.commentRn,
+      'loadedPage': this.currentPage,
+      'totalPage': this.totalFloorPage
+    };
+    this.openImagePreview(previewParams, this.sideAlbumCellNodeId(idx), img);
+  }
+
+  /** 参与人数：已加载楼层的回复作者去重（authorId 优先，缺失回退昵称） */
+  private sideParticipantCount(): number {
+    const seen: Set<string> = new Set<string>();
+    for (const floor of this.floors) {
+      const authorId: string = floor.authorId ?? '';
+      const key: string = authorId.length > 0 ? authorId : floor.author;
+      if (key.length > 0) {
+        seen.add(key);
+      }
+    }
+    return seen.size;
+  }
+
+  /**
+   * 楼层时间 → 小时（0~23），无法识别返回 -1。
+   * 帖子列表页大量用相对时间（「12 小时前」「3 分钟前」「2 天前」「刚刚」），
+   * 只认 `HH:mm` 会让这些楼层全部丢失、柱状图恒为平线（模拟器已复现）。
+   */
+  private sideHourOf(time: string): number {
+    if (time.length === 0) {
+      return -1;
+    }
+    // ①绝对时刻：`MM-DD HH:mm` / `YYYY-MM-DD HH:mm:ss` / 「昨天 12:30」——小时直接取
+    const absolute = time.match(/[ T](\d{1,2}):\d{2}/);
+    if (absolute) {
+      const hour: number = parseInt(absolute[1], 10);
+      return (hour >= 0 && hour < 24) ? hour : -1;
+    }
+    // ②相对时间：用当前时间反推所属小时
+    const now: number = Date.now();
+    const minutes = time.match(/(\d+)\s*分钟前/);
+    if (minutes) {
+      return new Date(now - parseInt(minutes[1], 10) * 60000).getHours();
+    }
+    const hours = time.match(/(\d+)\s*小时前/);
+    if (hours) {
+      return new Date(now - parseInt(hours[1], 10) * 3600000).getHours();
+    }
+    const days = time.match(/(\d+)\s*天前/);
+    if (days) {
+      return new Date(now - parseInt(days[1], 10) * 86400000).getHours();
+    }
+    if (time.indexOf('刚刚') >= 0 || time.indexOf('秒前') >= 0) {
+      return new Date(now).getHours();
+    }
+    return -1;
+  }
+
+  /** 24 小时回复分布：绝对时刻与相对时间统一归一为小时分桶（解析规则见 sideHourOf） */
+  private sideHourBuckets(): number[] {
+    const buckets: number[] = [];
+    for (let h = 0; h < 24; h++) {
+      buckets.push(0);
+    }
+    for (const floor of this.floors) {
+      const hour: number = this.sideHourOf(floor.createTime ?? '');
+      if (hour >= 0 && hour < 24) {
+        buckets[hour] += 1;
+      }
+    }
+    return buckets;
+  }
+
+  /** 时段柱高（vp）：按当日峰值等比映射到 3~44，零值恒 3（底痕），24 根柱等宽不塌档 */
+  private sideBarHeights(): number[] {
+    const buckets: number[] = this.sideHourBuckets();
+    let peak: number = 0;
+    for (const count of buckets) {
+      if (count > peak) {
+        peak = count;
+      }
+    }
+    const heights: number[] = [];
+    for (const count of buckets) {
+      if (count <= 0 || peak <= 0) {
+        heights.push(DETAIL_SIDE_BAR_BASE_H);
+        continue;
+      }
+      const ratio: number = count / peak;
+      heights.push(DETAIL_SIDE_BAR_BASE_H + ratio * (DETAIL_SIDE_BAR_AREA_H - DETAIL_SIDE_BAR_BASE_H));
+    }
+    return heights;
+  }
+
+  /** 最热楼层 Top3：按点赞降序，点赞全 0 时返回空（该块整块隐藏，不显示无意义排名） */
+  private sideTopFloors(): FloorItem[] {
+    const liked: FloorItem[] = this.floors.filter((floor: FloorItem): boolean => (floor.likeCount ?? 0) > 0);
+    liked.sort((a: FloorItem, b: FloorItem): number => (b.likeCount ?? 0) - (a.likeCount ?? 0));
+    return liked.slice(0, DETAIL_SIDE_TOP_FLOORS);
+  }
+
+  /** 最热楼层摘要：压平空白后取前 48 字；纯图楼层给「[图片]」占位 */
+  private floorSnippet(floor: FloorItem): string {
+    const text: string = (floor.contentText ?? '').replace(/\s+/g, ' ').trim();
+    if (text.length === 0) {
+      return (floor.images && floor.images.length > 0) ? '[图片]' : '';
+    }
+    return text.length > 48 ? `${text.slice(0, 48)}…` : text;
+  }
+
+  /**
+   * 最热楼层点击 → 右侧回复栏滚动定位并短暂高亮（复用消息跳楼的既有定位链）：
+   * 先把目标层扩进挂载前缀（渐进挂载下未挂载的卡没有几何），再走 scheduleScrollToTargetFloor。
+   * `notifySubPostHandled` 置 true：抑制「消息定位遗留的楼中楼自动拉起」，这里只要停在楼层。
+   */
+  private jumpToSideFloor(floor: FloorItem): void {
+    const idx: number = this.floors.findIndex((f: FloorItem): boolean => f.floorId === floor.floorId);
+    if (idx < 0) {
+      return;
+    }
+    this.mountFloorsUpTo(idx + 1 + DETAIL_FLOOR_MOUNT_BATCH);
+    this.notifySubPostHandled = true;
+    this.highlightFloorId = '';
+    this.targetFloorId = floor.floorId;
+    this.scheduleScrollToTargetFloor();
+  }
+
+  /**
+   * 保存全部图片（相册卡「保存全部」）：走系统安全控件 SaveButton 的临时授权。
+   * 分两阶段 ——
+   * ①授权窗口内先把全部媒体资源与**文件句柄**建好（createAsset 毫秒级，几十张也够用）；
+   * ②再逐张拷本地文件 / 下载写入（授权过期后既有句柄仍可读写，见 SaveButton 文档）；
+   * 串行写入避免一次打满图片 CDN；单张失败即删掉刚建的空白资源，避免图库残留空图。
+   */
+  private async saveAllImages(): Promise<void> {
+    if (this.sideSaving) {
+      return;
+    }
+    const urls: string[] = this.collectAllImages();
+    if (urls.length === 0) {
+      return;
+    }
+    const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    this.sideSaving = true;
+    this.sideSavedCount = 0;
+    this.sideSaveTotal = urls.length;
+    let saved: number = 0;
+    let failed: number = 0;
+    const uris: string[] = [];
+    const files: fileIo.File[] = [];
+    try {
+      const helper = photoAccessHelper.getPhotoAccessHelper(context);
+      // 阶段一：授权窗口内批量建档（任一失败即停止，已建好的句柄继续写）
+      for (let i = 0; i < urls.length; i++) {
+        try {
+          const uri: string = await helper.createAsset(photoAccessHelper.PhotoType.IMAGE, 'jpg');
+          const dest: fileIo.File = await fileIo.open(uri, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE);
+          uris.push(uri);
+          files.push(dest);
+        } catch (e) {
+          break;
+        }
+      }
+      // 阶段二：逐张写字节
+      for (let i = 0; i < files.length; i++) {
+        try {
+          await this.writeImageToFd(urls[i], files[i]);
+          saved++;
+        } catch (e) {
+          failed++;
+          try {
+            await photoAccessHelper.MediaAssetChangeRequest.deleteAssets(context, [uris[i]]);
+          } catch (cleanupError) {
+          }
+        } finally {
+          try {
+            await fileIo.close(files[i]);
+          } catch (closeError) {
+          }
+        }
+        this.sideSavedCount = saved + failed;
+      }
+      // 建档没走完的部分（多为授权窗口提前结束）按失败计
+      if (files.length < urls.length) {
+        failed += urls.length - files.length;
+      }
+    } catch (e) {
+      failed = urls.length - saved;
+    } finally {
+      this.sideSaving = false;
+    }
+    const message: string = failed > 0
+      ? `已保存 ${saved} 张，${failed} 张失败`
+      : `已保存 ${saved} 张到图库`;
+    this.getUIContext().getPromptAction().showToast({ message });
+  }
+
+  /** 单张写入已建好的图库句柄：本地已有（高清档 pv_ → 基础档）直接拷，未落地才走网络下载 */
+  private async writeImageToFd(url: string, dest: fileIo.File): Promise<void> {
+    const localPath: string | null =
+      ImageCache.getPreviewCachedPath(url) ?? ImageCache.getVerifiedCachedPath(url);
+    if (localPath !== null) {
+      const srcFile: fileIo.File =
+        fileIo.openSync(localPath.substring('file://'.length), fileIo.OpenMode.READ_ONLY);
+      try {
+        await fileIo.copyFile(srcFile.fd, dest.fd);
+      } finally {
+        fileIo.closeSync(srcFile);
+      }
+      return;
+    }
+    const bytes: ArrayBuffer = await HttpClient.getBinary(url, {
+      'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+      'Referer': 'https://tieba.baidu.com/'
+    });
+    if (bytes.byteLength === 0) {
+      throw new Error('图片内容为空');
+    }
+    await fileIo.write(dest.fd, bytes);
+  }
+
   /**
    * 图片宫格（真机错位修复 2026-09-13）：`Grid` 是**可滚动容器**，嵌在 `WaterFlow.FlowItem` 内时
    * 「自测量高度」与「实际渲染高度」可能不一致（格高恒 120 但总高靠 Grid 自算），布局期用错高度
@@ -4621,6 +5199,11 @@ struct ThreadDetail {
    * 无本地缓存/解码失败/无格子矩形 → 兜底直开（无 morph）。
    */
   private openImagePreview(params: Record<string, Object>, cellNodeId: string, url: string): void {
+    // 打开代次 ++：强制 PreviewView 重建实例，参数/currentIndex 全部重新初始化
+    this.previewOpenEpoch = this.previewOpenEpoch + 1;
+    // 作废在途的关闭链：旧预览关闭时 previewShow=false 是异步（解码回来才落）的，
+    // 若这次打开抢在那之前，旧链稍后会把 previewShow 置 false，把刚打开的新预览直接关掉
+    this.morphEpoch = this.morphEpoch + 1;
     this.previewParams = params;
     this.previewClosing = false;
     this.openCellNodeId = cellNodeId;
@@ -4629,6 +5212,12 @@ struct ThreadDetail {
     // 打开方向目标是屏幕固定位置，不做滚动跟随，清掉上一次的补偿残留
     this.morphFollowY = 0;
     const rect = this.getVpRectById(cellNodeId);
+    // [SIDECARD] 诊断（临时）：侧栏相册格子的飞行起点能否取到
+    if (cellNodeId.startsWith('dtal_')) {
+      hilog.info(0x0000, 'SIDECARD', 'openPreview cell=%{public}s rect=%{public}s local=%{public}s',
+        cellNodeId, rect === null ? 'null' : `${rect[0]},${rect[1]},${rect[2]},${rect[3]}`,
+        this.getMorphLocalPath(url) === null ? 'none' : 'hit');
+    }
     if (rect === null) {
       // 兜底直开：清掉上一次 morph 的交接位图，否则预览首帧会闪出上一张旧图
       this.openingMorph = false;
