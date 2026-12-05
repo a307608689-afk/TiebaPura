@@ -491,6 +491,12 @@ export struct ReplySheet {
       this.pendingMentionClose = false;
       this.mentionFade = 0;
       this.replyFade = 1;
+      // P5.6 白板修复：mentionShow 必须一并复位——@ 面板停在展开态时关闭面板会把它留在 true，
+      // 下次打开卡片渲染的是 @ 面板分支（内容透明度 mentionFade=0）→ 整卡内容全透明 = 白板
+      this.mentionShow = false;
+      this.mentionKeyword = '';
+      this.mentionResults = [];
+      this.mentionLoading = false;
       this.clearEmojiSwitchFallback();
       setTimeout(() => {
         // P2.7：令牌失效（期间已被关闭）→ 放弃本次打开，绝不重新点亮面板
@@ -563,6 +569,11 @@ export struct ReplySheet {
     this.pendingKeyboardToEmoji = false;
     this.pendingMentionOpen = false;
     this.pendingMentionClose = false;
+    // P5.6：@ 面板状态一并清零（关闭语义 A：直接收回胶囊）——
+    // 不再把 mentionShow/切换透明度残留到下次打开（否则下次打开是"白板"）
+    this.mentionShow = false;
+    this.mentionFade = 0;
+    this.replyFade = 1;
     this.clearEmojiSwitchFallback();
     // 收面板时清焦点（输入法随焦点消失收起，防下次打开残留键盘）
     try {

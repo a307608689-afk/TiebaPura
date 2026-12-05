@@ -94,6 +94,13 @@ export struct PreviewView {
   initialPixelMapPath: string = '';
   /** 初始图真实上屏（onLoad）时回调一次：宿主据此撤飞行层遮罩 */
   onReady: () => void = (): void => {};
+  /**
+   * 全部图片墙入口（2026-12-05）：true 时在「叉叉」与「下载」之间渲染九宫格钮。
+   * 只有能提供图片墙的宿主（帖子详情页）传 true；路由页薄壳（楼中楼详情）保持 false → 不渲染。
+   */
+  galleryEnabled: boolean = false;
+  /** 点九宫格钮：宿主自行收起预览并打开图片墙（预览与图片墙同属宿主页内层） */
+  onOpenGallery: () => void = (): void => {};
 
   @State urls: string[] = [];
   @State currentIndex: number = 0;
@@ -461,6 +468,37 @@ export struct PreviewView {
               this.resetZoom();
               this.onClose(this.currentIndex);
             })
+
+            // 全部图片（2026-12-05）：位于「叉叉」与「下载」之间，尺寸/材质与左右两钮逐项一致。
+            // 图标自绘 2×2 方块（不依赖 sys.symbol 名称，避免该符号在部分 SDK 缺失导致报错）
+            if (this.galleryEnabled) {
+              Stack() {
+                Column({ space: 3 }) {
+                  Row({ space: 3 }) {
+                    Column().width(8).height(8).borderRadius(2).backgroundColor(Color.White)
+                    Column().width(8).height(8).borderRadius(2).backgroundColor(Color.White)
+                  }
+                  Row({ space: 3 }) {
+                    Column().width(8).height(8).borderRadius(2).backgroundColor(Color.White)
+                    Column().width(8).height(8).borderRadius(2).backgroundColor(Color.White)
+                  }
+                }
+              }
+              .width(48)
+              .height(48)
+              .borderRadius(24)
+              .backgroundColor(Theme.glassControlSolid(true))
+              .border({ width: 0.5, color: Theme.glassControlLine(true) })
+              .shadow({ radius: 12, color: '#40000000', offsetY: 2 })
+              .accessibilityText('全部图片')
+              // 节点 id：宿主打开图墙动画从这里取「起点矩形」（黑块接力膨胀的起点）
+              .id('preview_gallery_btn')
+              .onClick(() => {
+                // 先复位缩放：图片墙从 1× 态接管，避免带着放大矩阵切层
+                this.resetZoom();
+                this.onOpenGallery();
+              })
+            }
 
             // 保存改用系统安全控件 SaveButton：点击即临时获得图库写入授权（约 10 秒），
             // 因此无需在 module.json5 声明 READ/WRITE_IMAGEVIDEO，也无需运行时弹权限申请。

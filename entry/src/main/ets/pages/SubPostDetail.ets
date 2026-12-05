@@ -20,6 +20,7 @@ import { SubPostDetail as SubPostDetailModel, FloorItem, CommentItem, ContentFra
 import { common, Want } from '@kit.AbilityKit';
 import { display } from '@kit.ArkUI';
 import { pasteboard, BusinessError, deviceInfo } from '@kit.BasicServicesKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { TiebaService } from '../service/TiebaService';
 import { AuthManager } from '../service/AuthManager';
 import { ReplySheet, ReplyAnchor } from '../components/ReplySheet';
@@ -591,11 +592,15 @@ struct SubPostDetail {
 
   /** 打开楼中楼回复面板：pid=父楼层（楼中楼挂在其下），subPostPid 非空 = 回复某条评论（A2） */
   private openReplyPanel(pid: string, author: string, replyUid: string = '', subPostPid: string = ''): void {
+    hilog.info(0x0000, 'SPTOUCH', 'openReplyPanel enter tidLen=%{public}d pidLen=%{public}d login=%{public}s',
+      this.tid.length, pid.length, AuthManager.getInstance().isLogin() ? '1' : '0');
     if (this.tid.length === 0 || pid.length === 0) {
+      hilog.info(0x0000, 'SPTOUCH', 'openReplyPanel RETURN tid/pid empty');
       this.getUIContext().getPromptAction().showToast({ message: '帖子信息暂不可用' });
       return;
     }
     if (!AuthManager.getInstance().isLogin()) {
+      hilog.info(0x0000, 'SPTOUCH', 'openReplyPanel RETURN not login');
       this.getUIContext().getPromptAction().showToast({ message: '请先登录贴吧账号' });
       return;
     }
@@ -606,6 +611,10 @@ struct SubPostDetail {
     this.replyMode = 'comment';
     this.replyAnchor = this.replyBarRect();
     this.replyShow = true;
+    hilog.info(0x0000, 'SPTOUCH', 'openReplyPanel replyShow=true anchor=(%{public}d,%{public}d,%{public}d,%{public}d) win=(%{public}d,%{public}d)',
+      Math.round(this.replyAnchor.x), Math.round(this.replyAnchor.y),
+      Math.round(this.replyAnchor.width), Math.round(this.replyAnchor.height),
+      Math.round(this.currentWidth), Math.round(this.pageHeight));
   }
 
   /** 详情页回复条矩形内文案（回复对象不同时反馈到占位） */
@@ -756,6 +765,8 @@ struct SubPostDetail {
           // 形态切换平滑化：与 opacity 同层（根 Stack 已有底色，淡入不露底）
           .opacity(this.contentOpacity)
           .overlay(this.BottomFadeOverlay())
+          // P5.4 回滚 P5.2 实验：blendMode 必须常驻 OFFSCREEN —— BottomFadeOverlay 的 DST_IN
+          // 遮罩依赖离屏合成上下文，改为 FAST 后遮罩以擦除方式叠出黑色渐显带（且实测未修复点击）
           .blendMode(BlendMode.SRC_OVER, BlendApplyType.OFFSCREEN)
         } else {
         // ===== 竖屏 / 手机：Scroll + Column，回复「列内独立堆叠」多列（2026-09-13 错位修复二）=====
@@ -794,6 +805,7 @@ struct SubPostDetail {
         // 形态切换平滑化：与 opacity 同层（根 Stack 已有底色，淡入不露底）
         .opacity(this.contentOpacity)
         .overlay(this.BottomFadeOverlay())
+        // P5.4 回滚：同左栏，常驻离屏合成（详见上方注释）
         .blendMode(BlendMode.SRC_OVER, BlendApplyType.OFFSCREEN)
         }
       }
@@ -827,6 +839,8 @@ struct SubPostDetail {
       .position({ x: (this.currentWidth - Math.min(this.currentWidth - 48, 343)) / 2, y: this.pageHeight - 92 })
       .accessibilityText('回复该楼层')
       .onClick(() => {
+        hilog.info(0x0000, 'SPTOUCH', 'replyBar onClick pidLen=%{public}d login=%{public}s',
+          this.parentPid.length, AuthManager.getInstance().isLogin() ? '1' : '0');
         const parent: FloorItem | undefined = this.detail !== null ? this.detail.parent : undefined;
         this.openReplyPanel(this.parentPid, parent?.author ?? '', '');
       })
@@ -837,27 +851,28 @@ struct SubPostDetail {
       }
 
       // 楼中楼回复面板（P3.7：与主帖详情页同款玻璃卡）
-      if (this.replyShow) {
-        ReplySheet({
-          show: $replyShow,
-          isDark: this.isDark,
-          forumName: this.forumName,
-          tid: this.tid,
-          forumId: this.forumId,
-          panelWidth: Math.min(this.currentWidth - 48, 343),
-          anchor: this.replyAnchor,
-          replyMode: this.replyMode,
-          replyPid: this.replyPid,
-          replyAuthor: this.replyAuthor,
-          replyUid: this.replyUid,
-          replySubPid: this.replySubPid,
-          winW: this.currentWidth,
-          winH: this.pageHeight,
-          mentionCandidates: this.replyMentionCandidates(),
-          onSent: (kind: string, newPid: string, content: string, images?: string[]): void => { this.onReplyPanelSent(kind, newPid, content, images); },
-          onClose: (): void => { this.replyShow = false; }
-        })
-      }
+      // P5.5 关键修复：**常驻挂载**（不能包 if (replyShow)）——ReplySheet 的打开流程挂在
+      // @Watch('show') 上，而 @Watch 只监听"变化"不响应初始值：条件挂载时组件挂载瞬间
+      // show 已是 true → 打开回调永不触发 → 点击后无任何反应（主帖页一直是常驻挂载所以正常）。
+      ReplySheet({
+        show: $replyShow,
+        isDark: this.isDark,
+        forumName: this.forumName,
+        tid: this.tid,
+        forumId: this.forumId,
+        panelWidth: Math.min(this.currentWidth - 48, 343),
+        anchor: this.replyAnchor,
+        replyMode: this.replyMode,
+        replyPid: this.replyPid,
+        replyAuthor: this.replyAuthor,
+        replyUid: this.replyUid,
+        replySubPid: this.replySubPid,
+        winW: this.currentWidth,
+        winH: this.pageHeight,
+        mentionCandidates: this.replyMentionCandidates(),
+        onSent: (kind: string, newPid: string, content: string, images?: string[]): void => { this.onReplyPanelSent(kind, newPid, content, images); },
+        onClose: (): void => { this.replyShow = false; }
+      })
     }
     .width('100%')
     .height('100%')
@@ -884,6 +899,13 @@ struct SubPostDetail {
       const nextSplit: boolean = this.splitMode();
       if (nextSplit !== this.isSplit) {
         this.applySplitSwitch(nextSplit);
+      }
+    })
+    // P5.3 触摸探针：任何到达页根的触摸都留痕（排查"整页点不动"是全屏层吞事件还是点击落空）
+    .onTouch((event: TouchEvent) => {
+      if (event.type === TouchType.Down) {
+        hilog.info(0x0000, 'SPTOUCH', 'root touch down x=%{public}d y=%{public}d',
+          event.touches[0]?.x ?? -1, event.touches[0]?.y ?? -1);
       }
     })
   }
@@ -1198,7 +1220,8 @@ struct SubPostDetail {
             .alignItems(VerticalAlign.Top)
             // 整卡点击 = 回复该条评论（取证日志：排查"点了没反应"时看这里）
             .onClick(() => {
-              console.info(`[SPReply] cardReply tap author=${comment.author ?? ''}`);
+              hilog.info(0x0000, 'SPTOUCH', 'cardReply tap author=%{public}s pidLen=%{public}d',
+                comment.author ?? '', this.parentPid.length);
               this.openReplyPanel(this.parentPid, comment.author, comment.authorId ?? '', comment.commentId);
             })
             // 楼中楼点赞按钮：浮在右上角、不占行内宽度，使正文右边缘延伸到卡片右 padding 内缘

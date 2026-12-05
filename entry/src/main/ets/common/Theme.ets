@@ -982,6 +982,8 @@ export interface RadiusToken {
   sm: number;
   md: number;
   lg: number;
+  /** 大图宫格（docs/TiebaPura设计与动画规范.md §2.4 radius.grid = 18） */
+  grid: number;
   full: number;
 }
 
@@ -989,6 +991,7 @@ export const Radius: RadiusToken = {
   sm: 8,
   md: 12,
   lg: 16,
+  grid: 18,
   full: 999,
 };
 

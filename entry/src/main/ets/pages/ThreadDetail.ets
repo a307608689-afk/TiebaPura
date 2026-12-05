@@ -16,7 +16,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { curves, display, componentUtils } from '@kit.ArkUI';
+import { curves, display, componentUtils, window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { systemShare } from '@kit.ShareKit';
 import { uniformTypeDescriptor as utd } from '@kit.ArkData';
@@ -131,6 +131,18 @@ const DETAIL_SIDE_BAR_AREA_H: number = 44;
 const DETAIL_SIDE_BAR_BASE_H: number = 3;
 /** 最热楼层条数 */
 const DETAIL_SIDE_TOP_FLOORS: number = 3;
+/**
+ * 全部图片墙（2026-12-05，按 docs/TiebaPura设计与动画规范.md）：
+ * - 顶栏标准档 98（44 状态栏让位 + 44 钮行 + 10 呼吸），Grid 首行用同高透明占位撑开，
+ *   图片滚动时从占位下穿过 → 「沉浸 + 顶部黑色渐显带」才有意义（§4.2 chrome 占位纪律）；
+ * - 格间隙 6（§2.3 宫格 gap）、圆角 Radius.grid 18（§2.4）、黑底与图片预览同色；
+ * - 底部呼吸 30（与底栏 bottomMargin 同口径）+ 系统底部安全区。
+ */
+const GALLERY_TOP_INSET: number = 98;
+const GALLERY_BOTTOM_BREATH: number = 30;
+const GALLERY_CELL_GAP: number = 6;
+/** 图片墙格子定位 id 前缀（与 dtgu_ 帖子宫格 / dtal_ 分栏相册卡分开，互不撞车） */
+const GALLERY_CELL_ID_PREFIX: string = 'dtwl_';
 /**
  * 底部悬浮栏（评论输入条）平板档宽度（vp）= **400**（2026-09-16 用户拍板「底栏 = 跳转官方弹窗宽度」，
  * 横竖屏同值；原 592「现有基础宽一倍」作废；与首页 / 他人信息页底栏 400 统一口径）。
@@ -289,6 +301,68 @@ class FloorDataSource implements IDataSource {
       this.listeners.splice(idx, 1);
     }
   }
+}
+
+/**
+ * 全部图片墙的数据源（2026-12-05）：`Grid + LazyForEach` 必须有 IDataSource。
+ * 用虚拟容器而不是 ForEach 全量创建：图墙可能有上百张图，全量创建会让所有图片同时进加载链
+ * （本项目已多次踩过「一次上屏几十张图 = CDN 限制 + 大片空白」的坑）。
+ * append 走 onDataAdd 增量通知，补页追加新图时**不重置滚动位置**。
+ */
+class UrlDataSource implements IDataSource {
+  private data: string[] = [];
+  private listeners: DataChangeListener[] = [];
+
+  setData(items: string[]): void {
+    this.data = items;
+    for (const l of this.listeners) {
+      l.onDataReloaded();
+    }
+  }
+
+  append(items: string[]): void {
+    if (!items || items.length === 0) {
+      return;
+    }
+    const start: number = this.data.length;
+    this.data = [...this.data, ...items];
+    for (const l of this.listeners) {
+      l.onDataAdd(start);
+    }
+  }
+
+  totalCount(): number {
+    return this.data.length;
+  }
+
+  getData(index: number): string {
+    return this.data[index];
+  }
+
+  registerDataChangeListener(listener: DataChangeListener): void {
+    this.listeners.push(listener);
+  }
+
+  unregisterDataChangeListener(listener: DataChangeListener): void {
+    const idx: number = this.listeners.indexOf(listener);
+    if (idx >= 0) {
+      this.listeners.splice(idx, 1);
+    }
+  }
+}
+
+// 底部安全区读取（兼容不同 SDK 版本 AvoidArea 字段结构，口径同 UserProfile）
+interface SafeAreaRectCompat {
+  height?: number;
+}
+
+interface SafeAreaBottomCompat {
+  rect?: SafeAreaRectCompat;
+}
+
+interface AvoidAreaCompatLike {
+  bottom?: SafeAreaBottomCompat;
+  bottomRect?: SafeAreaRectCompat;
 }
 
 // 楼层/九宫格缩略图组件：网格用 200 宽缩略图。
@@ -1026,6 +1100,58 @@ struct ThreadDetail {
    * 代次变化强制重建实例（等价于给组件换 key），参数/内部 currentIndex 一律重新初始化。
    */
   @State previewOpenEpoch: number = 0;
+  // ===== 全部图片墙（2026-12-05）：预览页「九宫格」钮 / 分栏相册卡「查看全部」的落地页 =====
+  /** 图墙可见（页内全屏层，与预览层同一棵树；黑底、沉浸、一镜到底） */
+  @State galleryShow: boolean = false;
+  /** 底部安全区高度（vp）：图墙底距 = 该值 + GALLERY_BOTTOM_BREATH，首帧兜底 0 */
+  @State galleryBottomInset: number = 0;
+  // ----- 图墙多选 / 长按（2026-12-05）-----
+  /** 多选模式（长按任一格进入；顶栏切「取消 / 已选 N 张 / 全选」，底部出保存条） */
+  @State gallerySelecting: boolean = false;
+  /** 已选图片 URL（顺序即勾选顺序；用整体赋值触发重渲染） */
+  @State gallerySelected: string[] = [];
+  /** 图墙保存进行中与进度（批量保存期间底栏显示 x/y） */
+  @State gallerySaving: boolean = false;
+  @State gallerySaveDone: number = 0;
+  @State gallerySaveTotal: number = 0;
+  // ----- 图墙入场/退场动画（2026-12-05）-----
+  // 入场：「黑块接力膨胀」——只有纯色块做形变（起点=触发件实时矩形），网格/顶栏只做错帧淡入，
+  // 布局零重排 → 上百张图也不掉帧；退场整层 180ms 淡出（不反向收缩，逆动画比进场长会显拖）。
+  @State galleryBackdropX: number = 0;
+  @State galleryBackdropY: number = 0;
+  @State galleryBackdropW: number = 0;
+  @State galleryBackdropH: number = 0;
+  @State galleryBackdropR: number = 0;
+  /** 内容层（网格 + 顶栏）透明度与上浮：延迟 40ms、180ms EaseOut 进场 */
+  @State galleryContentOpacity: number = 0;
+  @State galleryContentDy: number = 8;
+  /** 整层透明度：退场淡出用（进场恒 1） */
+  @State galleryFade: number = 1;
+  /** 入场进行中：内容层禁用命中（避免淡入期间误触格子） */
+  @State galleryEntering: boolean = false;
+  /** 退场进行中（收回来源）：同样吃住点击，避免点到正在露出的帖子页 */
+  @State galleryExiting: boolean = false;
+  /**
+   * 系统标题栏是否隐藏（驱动 Navigation.hideTitleBar）。
+   * 与 galleryShow 刻意解耦：galleryShow 要到退场动画结束才落 false，若同一个状态同时驱动
+   * 标题栏显隐，回切瞬间标题内容会按旧值重建 → 顶栏永久透明（吧名胶囊消失）。
+   * 现在：打开 → true；**退场一开始**就恢复 false（此刻黑块仍盖着顶部，看不见切换）。
+   */
+  @State galleryTitleHidden: boolean = false;
+  /** 打开时的来源（节点 id + 矩形快照）：退场「收回来源」的目标 */
+  private galleryOriginNodeId: string = '';
+  private galleryOriginRect: number[] | null = null;
+  private galleryEpoch: number = 0;
+  private galleryAnimTimer: number = -1;
+  private galleryContentTimer: number = -1;
+  private galleryExitTimer: number = -1;
+  private galleryScroller: Scroller = new Scroller();
+  private galleryDataSource: UrlDataSource = new UrlDataSource();
+  /**
+   * 本次飞行的来源容器：'detail'（帖子宫格 / 分栏相册卡）/ 'wall'（图片墙）。
+   * 关闭/打断飞回时要跟随**各自的**滚动位置做补偿（详情页 scroll ≠ 图墙 grid scroll）。
+   */
+  private morphScrollScope: string = 'detail';
   // ----- 飞行层 -----
   @State morphOverlayShow: boolean = false;
   @State morphBgOpacity: number = 0;
@@ -1303,6 +1429,10 @@ struct ThreadDetail {
     // P4：floors 整体替换同步重排挂载前缀（首装取 INITIAL 批；补水/刷新保留已增长量）
     this.resetFloorMount();
     this.floorDataSource.setData(result.floors);
+    // 图墙开着时整表重同步（刷新/换排序后图片集合可能整体变化，不能只追加）
+    if (this.galleryShow) {
+      this.galleryDataSource.setData(this.collectAllImages());
+    }
     this.totalFloorPage = result.detail.totalPage ?? 1;
     this.hasMoreFloors = this.currentPage < this.totalFloorPage;
     this.liked = result.detail.isLiked === true;
@@ -1810,9 +1940,15 @@ struct ThreadDetail {
         commentIds.indexOf(post) >= 0 ? '1' : '0', commentIds.slice(0, 8).join(','));
       if (commentIds.indexOf(post) >= 0) {
         commentResolved = true;
-        const parentFloor: FloorItem | undefined = this.floors.find((f: FloorItem): boolean =>
-          parentFloorNum > 0 ? f.floor === parentFloorNum : f.floorId === probePid);
-        if (parentFloor) {
+        // P5 修复：**优先按 pid 匹配父楼层**（floorId === probePid 一定命中，probePid 就是父楼层 pid），
+        // 楼号仅作兜底——旧逻辑先比 floor 号，FloorItem.floor 偶发为 0/非真实楼号时匹配失败，
+        // 会误走"push 楼中楼新页"把用户从帖子里突然拉走（LOGDIAG floorDirect=0 实锤）
+        let parentFloor: FloorItem | undefined =
+          this.floors.find((f: FloorItem): boolean => f.floorId === probePid);
+        if (parentFloor === undefined && parentFloorNum > 0) {
+          parentFloor = this.floors.find((f: FloorItem): boolean => f.floor === parentFloorNum);
+        }
+        if (parentFloor !== undefined) {
           // 父楼层已在帖内：滚动过去后由楼中楼自动定位通道拉起详情页
           this.targetFloorId = parentFloor.floorId;
           this.notifyIsFloor = '0';
@@ -1839,32 +1975,40 @@ struct ThreadDetail {
     }
   }
 
-  /** 直接打开楼中楼详情页并按通知消息的评论 pid 精确定位高亮 */
+  /** 直接打开楼中楼详情页并按通知消息的评论 pid 精确定位高亮（P5：延迟 + 用户操作保护，避免"页面自己跳走"吞掉点击） */
   private pushNotifySubPost(pid: string, floorNum: number): void {
     if (this.notifySubPostHandled) {
       return;
     }
     this.notifySubPostHandled = true;
-    this.openingSubPost = true;
-    this.getUIContext().getRouter().pushUrl({
-      url: 'pages/SubPostDetail',
-      params: {
-        tid: this.tid,
-        pid: pid,
-        floor: `${floorNum ?? 0}`,
-        forumId: this.forumId,
-        forumName: this.forumName,
-        notifyReplyerId: this.notifyReplyerId,
-        notifyReplyerName: this.notifyReplyerName,
-        notifyContent: this.notifyContent,
-        notifyCommentPid: this.notifyMsgPostId
+    // 延迟 650ms：让定位滚动与首屏渲染先落定；期间用户若已开始操作（打开回复面板）则放弃自动跳页，
+    // 留在帖内由用户自己决定——修复"从消息进入点不动/页面突然被拉走"的体验问题
+    setTimeout(() => {
+      if (!this.pageAlive || this.replyShow) {
+        hilog.info(0x0000, 'LOCDIAG', 'AUTOOPEN skip pid=%{public}s replyShow=%{public}s', pid, this.replyShow ? '1' : '0');
+        return;
       }
-    }).then(() => {
-      this.openingSubPost = false;
-    }).catch(() => {
-      this.openingSubPost = false;
-      this.getUIContext().getPromptAction().showToast({ message: '楼中楼定位打开失败，请稍后重试' });
-    });
+      this.openingSubPost = true;
+      this.getUIContext().getRouter().pushUrl({
+        url: 'pages/SubPostDetail',
+        params: {
+          tid: this.tid,
+          pid: pid,
+          floor: `${floorNum ?? 0}`,
+          forumId: this.forumId,
+          forumName: this.forumName,
+          notifyReplyerId: this.notifyReplyerId,
+          notifyReplyerName: this.notifyReplyerName,
+          notifyContent: this.notifyContent,
+          notifyCommentPid: this.notifyMsgPostId
+        }
+      }).then(() => {
+        this.openingSubPost = false;
+      }).catch(() => {
+        this.openingSubPost = false;
+        this.getUIContext().getPromptAction().showToast({ message: '楼中楼定位打开失败，请稍后重试' });
+      });
+    }, 650);
   }
 
   private async recordThreadHistory(detail: ThreadDetailModel, tid: string): Promise<void> {
@@ -1912,6 +2056,8 @@ struct ThreadDetail {
       // 触底不再触发 → 新页永远不显示（长帖"只能加载部分楼层"死锁根因）
       this.mountFloorsUpTo(this.mountedFloorCount + result.floors.length);
       this.floorDataSource.append(result.floors);
+      // 图墙开着（用户在图墙里滑到底触发补页）：新楼层的图追加进图墙，不重置滚动
+      this.syncGalleryData();
       // 新追加楼层同样存在 pb/page 楼中楼无点赞的问题，静默补齐
       this.enrichSubPostPreviewLikes(result.floors);
       this.currentPage = nextPage;
@@ -2139,6 +2285,11 @@ struct ThreadDetail {
       })
       // 跳转官方贴吧确认弹窗已迁到系统 CustomDialog（见宿主 jumpDialogController / JumpTiebaDialogCard）：
       // 原自绘浮层挂在页面 body 内，systemMaterial 必然判 out of scope，只有系统弹窗宿主才吃官方沉浸材质
+      // ===== 全部图片墙（2026-12-05）：挂在预览层之下、内容层与底栏之上 =====
+      // 与预览层同树 → 图墙开图/关图共用同一套飞行层（跨路由/跨层转场在 docs/一镜到底动画实现.md 已判死）
+      if (this.galleryShow) {
+        this.GalleryWall()
+      }
       // ===== 一镜到底预览层（2026-09-27 v2.2，页内同树挂载，替代 bindContentCover 模态）=====
       // 模态层是独立合成层，挂载首帧永远可能落后一拍（此前多次「闪一下」的根因）；
       // 同树挂载后时序完全受控：预览先挂，飞行层叠在其上，等预览首图 onLoad（或 250ms 兜底）
@@ -2149,6 +2300,9 @@ struct ThreadDetail {
           closing: this.previewClosing,
           initialPixelMap: this.morphPixelMap,
           initialPixelMapPath: this.morphSrc,
+          galleryEnabled: true,
+          // 先取「九宫格钮」实时矩形作为图墙黑块膨胀起点（此刻预览仍挂载，几何有效），再瞬收预览
+          onOpenGallery: (): void => { this.openGalleryFromNode('preview_gallery_btn'); },
           onClose: (index: number): void => this.finishClosePreview(index),
           onReady: (): void => {
             if (this.previewShow) {
@@ -2218,6 +2372,14 @@ struct ThreadDetail {
       if (height > 0) {
         this.pageHeight = height;
       }
+      // 图墙常态：黑块尺寸跟随窗口（旋转/分屏/小窗），避免留边；入场/退场期间不打断形变
+      if (this.galleryShow && !this.galleryEntering && !this.galleryExiting) {
+        this.galleryBackdropX = 0;
+        this.galleryBackdropY = 0;
+        this.galleryBackdropW = this.currentWidth;
+        this.galleryBackdropH = this.pageHeight;
+        this.galleryBackdropR = 0;
+      }
       // 形态切换平滑化：只在「是否分栏」的结果真正变化时才切（一次旋转只切一次）
       const nextSplit: boolean = this.splitMode();
       if (nextSplit !== this.isSplit) {
@@ -2241,7 +2403,14 @@ struct ThreadDetail {
       .title({ builder: this.DetailTitleBar(), height: THREAD_DETAIL_TITLE_BAR_HEIGHT },
         { barStyle: BarStyle.STACK, backgroundColor: Color.Transparent })
       .mode(NavigationMode.Stack)
-      .hideTitleBar(false)
+      // 全部图片墙（2026-12-05）：系统 TitleBar 层绘制在页面内容**之上**且占满 98 顶栏带
+      // （实测节点树：TitleBar[0,86]~[196]，Default 命中 → 吞掉该带内所有点击）。
+      // 图墙顶栏的返回钮正好在这条带里，被它挡住 = 「按了没反应」。
+      // 图墙打开期间整条标题栏不渲染（图墙自己是全屏黑底，无观感影响）。
+      // ⚠️ 用独立状态位 galleryTitleHidden 而不是 galleryShow：galleryShow 要到退场动画结束
+      // 才落 false，若同帧回切标题栏，标题内容会按「旧值 galleryShow=true」重建 → 顶栏永久透明
+      // （真机复现：退出图墙后吧名胶囊消失）。这里退场一开始就先把标题栏恢复，此时图墙黑块还盖着顶部。
+      .hideTitleBar(this.galleryTitleHidden)
       .hideBackButton(true)
       .width('100%')
       .height('100%')
@@ -2429,11 +2598,8 @@ struct ThreadDetail {
     // 把滚动差值反向补偿到飞行容器的 translate 上（与弹簧驱动的 position 分属不同
     // 属性，互不干扰），飞行图贴住目标格子一起走，不再「原地停留后消失」。
     // 仅关闭/打断方向生效（目标是格子，会随内容移动）；打开方向目标是屏幕固定位置，不跟随。
-    if (this.morphOverlayShow && !this.previewShow && !this.openingMorph) {
-      try {
-        this.morphFollowY = -(this.scroller.currentOffset().yOffset - this.morphStartScrollY);
-      } catch (e) {
-      }
+    if (this.morphScrollScope === 'detail') {
+      this.updateMorphFollow();
     }
     if (!this.immersiveReading) {
       return;
@@ -2570,6 +2736,9 @@ struct ThreadDetail {
     this.fadeGeneration++;
     // morph 覆盖层收尾守卫同理（250ms 收尾回调写 morphOverlayShow）
     this.morphEpoch++;
+    // 图墙入场链（16ms 起膨胀 / 40ms 起内容淡入 / 190ms 退场卸载）退页时统一作废
+    this.galleryEpoch++;
+    this.clearGalleryEnterTimers();
   }
 
   /** 主页面存活守卫：aboutToDisappear 置 false，所有无句柄延时链回调据此短路 */
@@ -2917,9 +3086,16 @@ struct ThreadDetail {
     // 一镜到底（2026-09-27 v2）：顶栏绘制在页面内容层之上，飞行层盖不住它——
     // 透明度与飞行层黑幕浓度反向联动（黑幕起 → 顶栏同步隐，黑幕落 → 顶栏同步现），
     // 消除「morph 期间顶栏浮在黑幕上、模态挂载瞬间顶栏被盖掉」的闪变。
-    .opacity(this.immersiveHidden ? 0 : 1 - this.morphBgOpacity)
+    // 全部图片墙（2026-12-05）：官方标题栏绘制在页面内容层之上，页内浮层盖不住它 →
+    // 图墙打开期间顶栏整体隐去，否则图墙顶部会浮着详情页那条顶栏（文档 §4.4 第 9 条）
+    // 只在「看图层/飞行层真的在场」时才用黑幕浓度反向联动；否则恒 1 —— 防止历史残留的
+    // morphBgOpacity 把顶栏（吧名胶囊/返回/分享）压成透明。
+    // 图墙不再参与这里的显隐：图墙打开时由 hideTitleBar 整条不渲染，恢复时机也已提前到退场起点。
+    .opacity(this.immersiveHidden ? 0
+      : (this.previewShow || this.morphOverlayShow ? 1 - this.morphBgOpacity : 1))
     // opacity 0 的组件仍参与命中测试，必须显式禁用，避免"看不见但能点到返回/分享"
-    .enabled(!this.immersiveHidden && this.morphBgOpacity < 0.5)
+    .enabled(!this.immersiveHidden
+      && (!(this.previewShow || this.morphOverlayShow) || this.morphBgOpacity < 0.5))
     .animation(this.immersiveAnim())
   }
 
@@ -2990,6 +3166,7 @@ struct ThreadDetail {
     .shadow({ radius: 0, color: Color.Transparent, offsetY: 0 })
     .zIndex(10)
     // 沉浸阅读（2026-09-18 三轮）：与官方槽位路径 DetailTitleBar 同款（0.6 倍上移 + 淡出 + 禁用命中）
+    // （图墙已改由 hideTitleBar 整条隐藏，不再走这里的透明度）
     .translate({ y: this.immersiveHidden ? this.immersiveTopSink() : 0 })
     .opacity(this.immersiveHidden ? 0 : 1)
     .enabled(!this.immersiveHidden)
@@ -4105,7 +4282,11 @@ struct ThreadDetail {
         .alignItems(VerticalAlign.Center)
         .backgroundColor(Theme.divider(this.isDark))
         .borderRadius(Radius.sm)
-        .onClick(() => this.openSideAlbumImage(0))
+        // 节点 id：图墙入场动画从这里取「起点矩形」（宽扁条 → 收成短胶囊再膨胀）
+        .id('album_view_all')
+        // 「查看全部」= 进全部图片墙（2026-12-05）：不再走单张预览，
+        // 从设计上绕开「预览实例记住上次第几张」那条链
+        .onClick(() => this.openGalleryFromNode('album_view_all'))
       }
 
       if (this.sideSaving) {
@@ -4272,6 +4453,310 @@ struct ThreadDetail {
     .padding({ top: 4, bottom: 4 })
     .alignItems(VerticalAlign.Center)
     .onClick(() => this.jumpToSideFloor(floor))
+  }
+
+  // ===== 全部图片墙（2026-12-05）=====
+
+  /**
+   * 全部图片墙（规范 §4.1 D 类浮层页）：黑底（与看图页同色）+ 沉浸顶栏 + 虚拟化图墙。
+   * - 与看图层同属本页页内层：两边开图共用同一套飞行层，进出都是一镜到底；
+   * - 顶部 98 透明占位行：图片滚动时从顶栏下方穿过，才会被黑色渐显带吃掉（沉浸）；
+   * - 底部让位 = 系统安全区 + 30 呼吸：小白条沉浸，同时最后一行不被压；
+   * - Grid + LazyForEach 虚拟化：上百张图不会一次性全部进加载链。
+   */
+  @Builder
+  GalleryWall() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      // 入场形变的唯一对象：纯黑块（起点 = 触发件实时矩形 → 240ms 膨胀到全屏，圆角 16→0）。
+      // 只动纯色块、不动网格：没有内容重排，上百张图也不会掉帧/糊边。
+      Column()
+        .width(this.galleryBackdropW)
+        .height(this.galleryBackdropH)
+        .position({ x: this.galleryBackdropX, y: this.galleryBackdropY })
+        .borderRadius(this.galleryBackdropR)
+        .backgroundColor(Color.Black)
+        .hitTestBehavior(HitTestMode.None)
+      // 入场/退场期间吃住整屏点击：黑块没铺满、或正在缩回露出帖子页时，都别让手指点到下面
+      if (this.galleryEntering || this.galleryExiting) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .onClick(() => {
+          })
+      }
+      // 内容层（网格 + 顶栏 + 多选底栏）：延迟 40ms、180ms EaseOut 淡入 + 上浮 8 → 0
+      Stack({ alignContent: Alignment.TopStart }) {
+      Grid(this.galleryScroller) {
+        ForEach(this.gallerySpacerCells(), (col: number) => {
+          // Blank 只能挂在 Row/Column/Flex 下，占位用空 Column（透明、无内容）
+          GridItem() {
+            Column()
+              .width('100%')
+              .height(GALLERY_TOP_INSET)
+          }
+        }, (col: number) => `gsp_${col}`)
+        LazyForEach(this.galleryDataSource, (url: string, _idx: number) => {
+          GridItem() {
+            Stack({ alignContent: Alignment.TopEnd }) {
+              ThreadGridImage({
+                src: url,
+                isDark: true,
+                onAspect: (aspect: number): void => {
+                  if (aspect > 0) {
+                    this.gridAspectByUrl.set(url, aspect);
+                  }
+                }
+              })
+                .width('100%')
+                .height('100%')
+              // 多选勾选角标（2026-12-05）：与收藏页编辑态 / 移入分类面板同源的「自绘圆头对勾」
+              // —— 22 圆、选中品牌蓝实底 + 白路径勾，未选半透明黑底 + 2vp 白圈；
+              // 勾出现走 opacity+scale 0.6 → 1（220ms Friction），与其它页多选观感一致。
+              // ⚠️ Path.commands 坐标单位是 px（非 vp），必须 vp2px 换算，否则会缩小并锚在左上角。
+              if (this.gallerySelecting) {
+                Stack() {
+                  if (this.isWallSelected(url)) {
+                    Path()
+                      .commands(`M${vp2px(6)} ${vp2px(11.6)} L${vp2px(9.8)} ${vp2px(15.3)} L${vp2px(16.2)} ${vp2px(7.4)}`)
+                      .width(22)
+                      .height(22)
+                      .stroke(Color.White)
+                      .strokeWidth(2.4)
+                      .fillOpacity(0)
+                      .strokeLineCap(LineCapStyle.Round)
+                      .strokeLineJoin(LineJoinStyle.Round)
+                      .transition(
+                        TransitionEffect.OPACITY
+                          .combine(TransitionEffect.scale({ x: 0.6, y: 0.6 }))
+                          .animation({ duration: 220, curve: Curve.Friction })
+                      )
+                  }
+                }
+                .width(22)
+                .height(22)
+                .borderRadius(11)
+                .backgroundColor(this.isWallSelected(url) ? Theme.brand() : '#59000000')
+                // 未选态用白圈而非灰圈：底是照片，灰圈在亮图上会消失
+                .border({ width: 2, color: this.isWallSelected(url) ? Color.Transparent : '#CCFFFFFF' })
+                // 亮照片上白圈/蓝圆都要有一层淡阴影才立得住
+                .shadow({ radius: 6, color: '#40000000', offsetY: 1 })
+                .offset({ x: -6, y: 6 })
+              }
+            }
+            .width('100%')
+            // 正方形格子：高显式取 galleryCellSize（aspectRatio 在此组合下不生效，见方法注释）
+            .height(this.galleryCellSize())
+            // §2.4 radius.grid：大图宫格统一 18；先 clip 再挂点击，按压反馈才随格子形状走
+            .borderRadius(Radius.grid)
+            .clip(true)
+            .id(this.wallCellNodeId(url))
+            .onClick(() => {
+              if (this.gallerySelecting) {
+                this.toggleWallSelection(url);
+                return;
+              }
+              this.openWallImage(url);
+            })
+            // 长按（规范 §6.4：350ms）：直接进多选并选中这张（用户定稿，不弹中间菜单）；
+            // 已在多选态则等同于勾选切换
+            .gesture(
+              LongPressGesture({ repeat: false, duration: 350 })
+                .onAction(() => {
+                  if (this.gallerySelecting) {
+                    this.toggleWallSelection(url);
+                  } else {
+                    this.enterWallSelectMode(url);
+                  }
+                })
+            )
+          }
+        }, (url: string) => this.wallCellNodeId(url))
+      }
+      .columnsTemplate(this.galleryColumnsTemplate())
+      .columnsGap(GALLERY_CELL_GAP)
+      .rowsGap(GALLERY_CELL_GAP)
+      .width('100%')
+      .height('100%')
+      .padding({ bottom: this.galleryBottomInset + GALLERY_BOTTOM_BREATH })
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+      .onScroll(() => {
+        if (this.morphScrollScope === 'wall') {
+          this.updateMorphFollow();
+        }
+      })
+      .onReachEnd(() => {
+        // 滑到底：沿用帖子分页继续补楼层 → 新楼层图追加进图墙（append 增量，不重置滚动）
+        if (!this.loadingMore && this.hasMoreFloors) {
+          this.loadMoreFloors(true);
+        }
+      })
+
+      this.GalleryTopBar()
+      // 多选底栏（图墙栈内，层级高于图墙与顶栏）
+      if (this.gallerySelecting) {
+        this.GallerySelectBar()
+      }
+      }
+      .width('100%')
+      .height('100%')
+      .opacity(this.galleryContentOpacity)
+      .translate({ y: this.galleryContentDy })
+      // 淡入期间内容不可点（opacity 0 仍参与命中，必须显式禁用）
+      .enabled(!this.galleryEntering)
+    }
+    .width('100%')
+    .height('100%')
+    // 底色交给「黑块」承担：整层不能自带黑底，否则膨胀观感被全屏黑盖住
+    .backgroundColor(Color.Transparent)
+    // 上下两端都沉浸：黑底（黑块）铺到状态栏与手势条之下
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+    // 退场整层淡出（180ms EaseIn）；进场由黑块膨胀 + 内容错帧负责
+    .opacity(this.galleryFade)
+  }
+
+  /**
+   * 图墙顶栏（标准档 98 = 44 让位 + 44 钮行 + 10 呼吸）：
+   * - 黑色渐显带 88：图片滚到顶栏区渐隐进黑里，不是硬切；
+   * - 返回圆钮 44（规范 §4.4）：材质与看图页控制钮同款兜底玻璃（body 内自绘浮层拿不到官方材质）；
+   * - 外层与 Row 都 hitTest None：只豁免自身，返回钮（子节点）仍可点，空白区可点穿到图墙滚动。
+   */
+  @Builder
+  GalleryTopBar() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      Column()
+        .width('100%')
+        .height(88)
+        .linearGradient({
+          direction: GradientDirection.Bottom,
+          colors: [
+            [Color.Black, 0.0],
+            ['#00000000', 1.0]
+          ]
+        })
+        .hitTestBehavior(HitTestMode.None)
+      if (this.gallerySelecting) {
+        // 多选态顶栏：取消 / 已选 N 张 / 全选
+        Row() {
+          Text('取消')
+            .fontSize(fs(15, this.fontScale))
+            .fontColor(Color.White)
+            .height(44)
+            .padding({ left: 4, right: 8 })
+            .onClick(() => { this.exitWallSelectMode(); })
+          Text(`已选 ${this.gallerySelected.length} 张`)
+            .fontSize(fs(16, this.fontScale))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Color.White)
+            .layoutWeight(1)
+            .textAlign(TextAlign.Center)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.isWallAllSelected() ? '取消全选' : '全选')
+            .fontSize(fs(15, this.fontScale))
+            .fontColor(Color.White)
+            .height(44)
+            .padding({ left: 8, right: 4 })
+            .onClick(() => { this.toggleWallSelectAll(); })
+        }
+        .width('100%')
+        .height(44)
+        .padding({ left: Spacing.lg, right: Spacing.lg })
+        .margin({ top: 44 })
+        .alignItems(VerticalAlign.Center)
+        .hitTestBehavior(HitTestMode.Transparent)
+      } else {
+        Row({ space: Spacing.sm }) {
+          // 返回钮：与看图页控制钮同一写法（Stack + onClick，预览页已验证可用；
+          // 早前用 Button() 承载 SymbolGlyph 在图墙上点按无响应）
+          Stack() {
+            SymbolGlyph($r('sys.symbol.chevron_left'))
+              .fontColor([Color.White])
+              .fontSize(fs(24, this.fontScale))
+          }
+          .width(44)
+          .height(44)
+          .borderRadius(Radius.full)
+          .backgroundColor(Theme.glassControlSolid(true))
+          .border({ width: 0.5, color: Theme.glassControlLine(true) })
+          .shadow({ radius: 12, color: '#40000000', offsetY: 2 })
+          .clip(true)
+          .accessibilityText('返回')
+          .onClick(() => { this.closeGallery(); })
+          Text(`全部图片 · ${this.collectAllImages().length} 张`)
+            .fontSize(fs(16, this.fontScale))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Color.White)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Blank()
+        }
+        .width('100%')
+        .height(44)
+        .padding({ left: Spacing.lg, right: Spacing.lg })
+        .margin({ top: 44 })
+        .alignItems(VerticalAlign.Center)
+        // Transparent：自身与子节点都参与命中，但不阻塞兄弟（下方图墙仍可滚动/点按）
+        .hitTestBehavior(HitTestMode.Transparent)
+      }
+    }
+    .width('100%')
+    .height(98)
+    .zIndex(2)
+    .hitTestBehavior(HitTestMode.Transparent)
+  }
+
+  /**
+   * 多选底栏：悬浮玻璃条（黑底版），左「已选 N 张 / 正在保存 x/y」，右「保存」
+   * （系统安全控件：点击才拿到图库临时授权，长按/程序调用拿不到）。
+   * 外层全屏 Column 只做底部对齐 + hitTest None → 空白区不挡图墙滚动与勾选。
+   */
+  @Builder
+  GallerySelectBar() {
+    Column() {
+      Row({ space: Spacing.md }) {
+        Text(this.gallerySaving
+          ? `正在保存 ${this.gallerySaveDone}/${this.gallerySaveTotal}`
+          : `已选 ${this.gallerySelected.length} 张`)
+          .fontSize(fs(14, this.fontScale))
+          .fontColor(Color.White)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        if (this.gallerySaving) {
+          LoadingProgress()
+            .width(18)
+            .height(18)
+            .color(Color.White)
+        }
+        SaveButton({
+          icon: SaveIconStyle.FULL_FILLED,
+          text: SaveDescription.SAVE,
+          buttonType: ButtonType.Capsule
+        })
+          .enabled(!this.gallerySaving && this.gallerySelected.length > 0)
+          .onClick(async (_event: ClickEvent, result: SaveButtonOnClickResult) => {
+            if (result !== SaveButtonOnClickResult.SUCCESS) {
+              this.getUIContext().getPromptAction().showToast({ message: '未获得保存授权，请重试' });
+              return;
+            }
+            await this.saveWallSelected();
+          })
+      }
+      .width('100%')
+      .height(60)
+      .padding({ left: Spacing.lg, right: Spacing.lg })
+      .backgroundColor('#E61B1E24')
+      .borderRadius(30)
+      .border({ width: 0.5, color: '#33FFFFFF' })
+      .shadow({ radius: 16, color: '#66000000', offsetY: 4 })
+      .alignItems(VerticalAlign.Center)
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: Spacing.lg, right: Spacing.lg, bottom: this.galleryBottomInset + GALLERY_BOTTOM_BREATH })
+    .justifyContent(FlexAlign.End)
+    .hitTestBehavior(HitTestMode.None)
   }
 
   // ===== 平板适配 §4.9（2026-09-13 错位修复二：弃 WaterFlow+sections，改列内独立堆叠）=====
@@ -4759,6 +5244,15 @@ struct ThreadDetail {
       this.interruptOpenMorph();
       return true;
     }
+    // 全部图片墙：层级顺序 = 预览 → 多选 → 图墙 → 帖子详情（一级一级退）
+    if (this.galleryShow) {
+      if (this.gallerySelecting) {
+        this.exitWallSelectMode();
+        return true;
+      }
+      this.closeGallery();
+      return true;
+    }
     if (this.morphOverlayShow) {
       this.morphEpoch++;
       this.morphOverlayShow = false;
@@ -4860,9 +5354,6 @@ struct ThreadDetail {
   private openSideAlbumImage(idx: number): void {
     const album: string[] = this.sideAlbumImages();
     const img: string = album[idx] ?? '';
-    // [SIDECARD] 诊断（临时）：点击是否真的进到回调
-    hilog.info(0x0000, 'SIDECARD', 'albumTap idx=%{public}d albumN=%{public}d imgLen=%{public}d',
-      idx, album.length, img.length);
     if (img.length === 0) {
       return;
     }
@@ -4886,6 +5377,441 @@ struct ThreadDetail {
       'totalPage': this.totalFloorPage
     };
     this.openImagePreview(previewParams, this.sideAlbumCellNodeId(idx), img);
+  }
+
+  // ===== 全部图片墙（2026-12-05）=====
+
+  /**
+   * 图墙列数：只复用现有断点（规范 §2.5 / §4.8「不新造阈值」）——
+   * 窗口 <600 三列 / 600~840 四列 / 840~1440 五列 / ≥1440 六列。
+   */
+  private galleryColumns(): number {
+    const w: number = this.currentWidth > 0 ? this.currentWidth : 360;
+    if (w < Breakpoint.sm) {
+      return 3;
+    }
+    if (w < Breakpoint.md) {
+      return 4;
+    }
+    if (w < Breakpoint.lg) {
+      return 5;
+    }
+    return 6;
+  }
+
+  private galleryColumnsTemplate(): string {
+    const cols: number = this.galleryColumns();
+    let tpl: string = '1fr';
+    for (let i = 1; i < cols; i++) {
+      tpl += ' 1fr';
+    }
+    return tpl;
+  }
+
+  /** 顶部占位行（透明格）：撑出顶栏高度，图片滚动时从顶栏下方穿过 → 沉浸 + 渐显带才有意义 */
+  private gallerySpacerCells(): number[] {
+    const out: number[] = [];
+    const cols: number = this.galleryColumns();
+    for (let i = 0; i < cols; i++) {
+      out.push(i);
+    }
+    return out;
+  }
+
+  /** 图墙格子定位 id：dtwl_ + URL 哈希（与 dtgu_ / dtal_ 前缀分开，飞行起点唯一不撞车） */
+  private wallCellNodeId(url: string): string {
+    return `${GALLERY_CELL_ID_PREFIX}${this.urlHash(url)}`;
+  }
+
+  /**
+   * 图墙格子边长（vp）：**显式算死，不用 aspectRatio 让引擎反推**。
+   * 实测 aspectRatio(1) 在「Grid 列宽 1fr + 子节点 Image 自适应」组合下没落地——
+   * 每格按图片自身比例出高，同排高低不齐（真机/模拟器都已复现）。口径同宫格总高必须显式计算。
+   */
+  private galleryCellSize(): number {
+    const cols: number = this.galleryColumns();
+    const w: number = this.currentWidth > 0 ? this.currentWidth : 360;
+    const contentW: number = w - GALLERY_CELL_GAP * (cols - 1);
+    return Math.max(48, contentW / cols);
+  }
+
+  /** 兼容不同 SDK 的 AvoidArea 字段结构（底部安全区高度） */
+  private avoidAreaBottomHeight(area: AvoidAreaCompatLike): number {
+    if (area.bottom && area.bottom.rect && area.bottom.rect.height) {
+      return area.bottom.rect.height;
+    }
+    if (area.bottomRect && area.bottomRect.height) {
+      return area.bottomRect.height;
+    }
+    return 0;
+  }
+
+  /**
+   * 读一次底部安全区（三源取最大：导航指示条 / 手势区 / 系统区；口径同 UserProfile.initSafeArea）。
+   * 图墙底部让位 = 该值 + 30 呼吸（规范 §2.6：安全区不固化常量）。
+   */
+  private async initGallerySafeArea(): Promise<void> {
+    try {
+      const ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const win = await window.getLastWindow(ctx);
+      let h: number = 0;
+      try {
+        h = Math.max(h, this.avoidAreaBottomHeight(
+          win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) as AvoidAreaCompatLike));
+      } catch (e) {
+      }
+      try {
+        h = Math.max(h, this.avoidAreaBottomHeight(
+          win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM_GESTURE) as AvoidAreaCompatLike));
+      } catch (e) {
+      }
+      try {
+        h = Math.max(h, this.avoidAreaBottomHeight(
+          win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM) as AvoidAreaCompatLike));
+      } catch (e) {
+      }
+      // 防御：个别设备 TYPE_SYSTEM 返回异常大值，>120vp 按无效处理（上限 ≈ 三键导航 + 手势区）
+      if (h > 0 && h <= 120) {
+        this.galleryBottomInset = h;
+      }
+    } catch (e) {
+    }
+  }
+
+  /** 同步图墙数据（图墙关着时零成本；补页追加只追加增量，不重置滚动位置） */
+  private syncGalleryData(): void {
+    if (!this.galleryShow) {
+      return;
+    }
+    const urls: string[] = this.collectAllImages();
+    const current: number = this.galleryDataSource.totalCount();
+    if (current === 0) {
+      this.galleryDataSource.setData(urls);
+      return;
+    }
+    if (urls.length > current) {
+      this.galleryDataSource.append(urls.slice(current));
+    }
+  }
+
+  /**
+   * 打开图片墙：看图页若开着先瞬收（图片→网格不做飞行，规范里也不要求），图墙 180ms 淡入。
+   * 图墙与预览层同属本页页内层（同一棵树），故两边开图共用同一套飞行层。
+   */
+  /** 从某个触发件打开图墙：先取该节点实时矩形作为黑块膨胀起点（取不到则中心小方块兜底） */
+  private openGalleryFromNode(nodeId: string): void {
+    this.openGallery(this.getVpRectById(nodeId), nodeId);
+  }
+
+  private openGallery(origin: number[] | null = null, nodeId: string = ''): void {
+    if (this.galleryShow) {
+      return;
+    }
+    // 记住来源：退场「收回来源」的目标（优先重查实时几何，节点已没则用这张快照）
+    this.galleryOriginNodeId = nodeId;
+    this.galleryOriginRect = origin;
+    this.galleryExiting = false;
+    // 作废预览的在途链并瞬收（不飞回、不闪）
+    this.morphEpoch = this.morphEpoch + 1;
+    this.previewShow = false;
+    this.previewClosing = false;
+    this.morphOverlayShow = false;
+    this.openingMorph = false;
+    // 关键：清掉飞行层的黑幕浓度。从看图层点九宫格进来时，morphBgOpacity 还是上次打开时的 1，
+    // 而详情页顶栏透明度是 `1 - morphBgOpacity` —— 不清就会在图墙关闭后留下「吧名胶囊消失」
+    // （顶栏整体 opacity 0，只是胶囊最显眼）
+    this.morphBgOpacity = 0;
+    this.morphPixelMap = null;
+    this.morphSrc = '';
+    this.galleryDataSource.setData(this.collectAllImages());
+    this.initGallerySafeArea();
+    // 黑底页：系统栏图标转白（否则浅色主题的近黑图标在纯黑上看不见）
+    this.applyGalleryBarStyle(true);
+
+    const epoch = ++this.galleryEpoch;
+    const winW: number = this.currentWidth > 0 ? this.currentWidth : 360;
+    const winH: number = this.pageHeight > 0 ? this.pageHeight : 800;
+    // 起点矩形：触发件实测值；宽扁条（左栏「查看全部」）先收成 200 宽短胶囊，
+    // 避免首帧出现一条横贯的宽黑带；无矩形时用屏幕中心 160 方块
+    let sx: number = winW / 2 - 80;
+    let sy: number = winH / 2 - 80;
+    let sw: number = 160;
+    let sh: number = 160;
+    if (origin !== null) {
+      sw = Math.max(24, origin[2]);
+      sh = Math.max(24, origin[3]);
+      sx = origin[0];
+      sy = origin[1];
+      if (sw > 200) {
+        sx = sx + (sw - 200) / 2;
+        sw = 200;
+      }
+    }
+    this.galleryBackdropX = sx;
+    this.galleryBackdropY = sy;
+    this.galleryBackdropW = sw;
+    this.galleryBackdropH = sh;
+    this.galleryBackdropR = Math.min(16, Math.min(sw, sh) / 2);
+    this.galleryContentOpacity = 0;
+    this.galleryContentDy = 8;
+    this.galleryFade = 1;
+    this.galleryEntering = true;
+    this.galleryShow = true;
+    // 打开即隐藏系统标题栏（否则它压在黑块/图墙之上，还会吞掉顶栏带的点击）
+    this.galleryTitleHidden = true;
+
+    this.clearGalleryEnterTimers();
+    // 零动画占位一帧后再膨胀（与 ReplySheet 的「接力盖住」同机制）
+    this.galleryAnimTimer = setTimeout(() => {
+      this.galleryAnimTimer = -1;
+      if (this.galleryEpoch !== epoch || !this.galleryShow) {
+        return;
+      }
+      this.getUIContext().animateTo({ duration: 240, curve: Curve.EaseOut }, () => {
+        this.galleryBackdropX = 0;
+        this.galleryBackdropY = 0;
+        this.galleryBackdropW = winW;
+        this.galleryBackdropH = winH;
+        this.galleryBackdropR = 0;
+      });
+      // 内容错帧：延后 40ms、180ms 淡入 + 上浮 8 → 0
+      this.galleryContentTimer = setTimeout(() => {
+        this.galleryContentTimer = -1;
+        if (this.galleryEpoch !== epoch || !this.galleryShow) {
+          return;
+        }
+        this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut }, () => {
+          this.galleryContentOpacity = 1;
+          this.galleryContentDy = 0;
+        });
+        setTimeout(() => {
+          if (this.galleryEpoch === epoch && this.galleryShow) {
+            this.galleryEntering = false;
+          }
+        }, 260);
+      }, 40);
+    }, 16);
+  }
+
+  private clearGalleryEnterTimers(): void {
+    if (this.galleryAnimTimer !== -1) {
+      clearTimeout(this.galleryAnimTimer);
+      this.galleryAnimTimer = -1;
+    }
+    if (this.galleryContentTimer !== -1) {
+      clearTimeout(this.galleryContentTimer);
+      this.galleryContentTimer = -1;
+    }
+    if (this.galleryExitTimer !== -1) {
+      clearTimeout(this.galleryExitTimer);
+      this.galleryExitTimer = -1;
+    }
+  }
+
+  /**
+   * 关闭图片墙（左上返回钮 / 返回键）——「收回来源」退场，与进场对称：
+   * ① 内容层 120ms EaseIn 淡出 + 下移 8（网格本身不缩放，避免图片糊边）；
+   * ② 黑块 220ms EaseOut 收回触发件矩形（圆角 0→16）：从哪长出来就缩回哪；
+   * ③ 220ms 后卸载并恢复系统栏配色 —— 颜色切换不再和黑屏消失同帧，消除「闪色」。
+   */
+  private closeGallery(): void {
+    if (!this.galleryShow || this.galleryExiting) {
+      return;
+    }
+    this.clearGalleryEnterTimers();
+    const epoch = ++this.galleryEpoch;
+    this.galleryEntering = false;
+    this.galleryExiting = true;
+    this.gallerySelecting = false;
+    this.gallerySelected = [];
+
+    // 收回目标：优先重查来源节点实时几何 → 打开时快照 → 屏幕下方一条兜底（不缩到虚空）
+    let target: number[] | null = this.galleryOriginNodeId.length > 0
+      ? this.getVpRectById(this.galleryOriginNodeId)
+      : null;
+    if (target === null) {
+      target = this.galleryOriginRect;
+    }
+    const winW: number = this.currentWidth > 0 ? this.currentWidth : 360;
+    const winH: number = this.pageHeight > 0 ? this.pageHeight : 800;
+    if (target === null) {
+      target = [winW / 2 - 80, winH - 80, 160, 60];
+    }
+    // 宽扁条同样收成 200 短胶囊（与进场同口径）
+    let tw: number = Math.max(24, target[2]);
+    let tx: number = target[0];
+    const ty: number = target[1];
+    const th: number = Math.max(24, target[3]);
+    if (tw > 200) {
+      tx = tx + (tw - 200) / 2;
+      tw = 200;
+    }
+    const tr: number = Math.min(16, Math.min(tw, th) / 2);
+
+    // ⓪ 立即恢复系统标题栏：此刻黑块仍盖满全屏（正要开始缩），切换看不见；
+    // 若拖到卸载那一帧再恢复，标题内容会按「galleryShow 仍为 true」的旧值重建 → 顶栏永久透明
+    this.galleryTitleHidden = false;
+
+    // ① 内容先退：淡出同时下移，作废后续任何淡入
+    this.getUIContext().animateTo({ duration: 120, curve: Curve.EaseIn }, () => {
+      this.galleryContentOpacity = 0;
+      this.galleryContentDy = 8;
+    });
+    // ② 黑块收回来源
+    this.getUIContext().animateTo({ duration: 220, curve: Curve.EaseOut }, () => {
+      this.galleryBackdropX = tx;
+      this.galleryBackdropY = ty;
+      this.galleryBackdropW = tw;
+      this.galleryBackdropH = th;
+      this.galleryBackdropR = tr;
+    });
+    // ③ 卸载 + 恢复系统栏配色
+    this.galleryExitTimer = setTimeout(() => {
+      this.galleryExitTimer = -1;
+      if (this.galleryEpoch !== epoch || !this.pageAlive) {
+        return;
+      }
+      this.galleryShow = false;
+      this.galleryExiting = false;
+      this.galleryFade = 1;
+      this.galleryContentOpacity = 0;
+      this.galleryContentDy = 8;
+      this.applyGalleryBarStyle(false);
+    }, 230);
+  }
+
+  // ----- 图墙多选 / 长按 -----
+
+  /** 进入多选模式并选中该图（长按任一格直接进入，不弹中间菜单 —— 用户定稿） */
+  private enterWallSelectMode(url: string): void {
+    if (this.gallerySaving) {
+      return;
+    }
+    this.gallerySelecting = true;
+    this.gallerySelected = url.length > 0 ? [url] : [];
+  }
+
+  private exitWallSelectMode(): void {
+    this.gallerySelecting = false;
+    this.gallerySelected = [];
+  }
+
+  private isWallSelected(url: string): boolean {
+    return this.gallerySelected.indexOf(url) >= 0;
+  }
+
+  /** 勾选/取消勾选（多选模式下点击格子） */
+  private toggleWallSelection(url: string): void {
+    const idx: number = this.gallerySelected.indexOf(url);
+    if (idx >= 0) {
+      this.gallerySelected = this.gallerySelected.filter((item: string): boolean => item !== url);
+    } else {
+      this.gallerySelected = [...this.gallerySelected, url];
+    }
+  }
+
+  /** 全选状态：图墙里所有已加载的图都已选中 */
+  private isWallAllSelected(): boolean {
+    const total: number = this.collectAllImages().length;
+    return total > 0 && this.gallerySelected.length >= total;
+  }
+
+  private toggleWallSelectAll(): void {
+    if (this.isWallAllSelected()) {
+      this.gallerySelected = [];
+      return;
+    }
+    this.gallerySelected = this.collectAllImages();
+  }
+
+  /** 保存当前所选（SaveButton 授权后调用；失败仍保留选中态，方便重试） */
+  private async saveWallSelected(): Promise<void> {
+    if (this.gallerySaving || this.gallerySelected.length === 0) {
+      return;
+    }
+    const urls: string[] = [...this.gallerySelected];
+    this.gallerySaving = true;
+    this.gallerySaveDone = 0;
+    this.gallerySaveTotal = urls.length;
+    try {
+      await this.runSaveImages(urls, (done: number): void => {
+        this.gallerySaveDone = done;
+      });
+      // 保存成功后退出多选（与相册一致：选完即完成一次操作）
+      this.exitWallSelectMode();
+    } finally {
+      this.gallerySaving = false;
+    }
+  }
+
+
+  /**
+   * 图墙期间系统栏配色：黑底页 → 状态栏/导航栏图标一律白色（否则浅色主题的 #1A1A1A 图标
+   * 压在纯黑上一片看不见，就是「状态栏不正常」的观感）。
+   * 关闭时按主题档恢复（口径同 EntryAbility / Theme：深色 #FFFFFF、浅色 #1A1A1A）。
+   */
+  private applyGalleryBarStyle(whiteOnBlack: boolean): void {
+    try {
+      const mainWindow = AppStorage.get<window.Window>('mainWindow');
+      if (!mainWindow) {
+        return;
+      }
+      const contentColor: string = (whiteOnBlack || this.isDark) ? '#FFFFFF' : '#1A1A1A';
+      mainWindow.setWindowSystemBarProperties({
+        statusBarColor: '#00000000',
+        navigationBarColor: '#00000000',
+        statusBarContentColor: contentColor,
+        navigationBarContentColor: contentColor
+      }).catch((): void => {
+      });
+    } catch (e) {
+    }
+  }
+
+  /** 图墙格子点击：从该格起飞到全屏预览（index = 该图在帖图全局列表中的位置，可左右滑看全帖） */
+  private openWallImage(url: string): void {
+    const allImages: string[] = this.collectAllImages();
+    let globalIdx: number = allImages.indexOf(url);
+    if (globalIdx < 0) {
+      globalIdx = 0;
+    }
+    ImageCache.warmImages([url], 1, 1);
+    ImageCache.resolvePreview(url).catch((): void => {});
+    const previewParams: Record<string, Object> = {
+      'urls': allImages,
+      'index': globalIdx,
+      'tid': this.tid,
+      'sortType': this.sortType,
+      'seeLz': this.seeLz,
+      'forumId': this.forumId,
+      'commentRn': this.commentRn,
+      'loadedPage': this.currentPage,
+      'totalPage': this.totalFloorPage
+    };
+    this.morphScrollScope = 'wall';
+    this.openImagePreview(previewParams, this.wallCellNodeId(url), url);
+  }
+
+  /** 本次飞行来源容器的当前滚动位置（关闭/打断跟随补偿按来源取，不能用详情页的 scroller） */
+  private morphSourceScrollY(): number {
+    try {
+      return this.morphScrollScope === 'wall'
+        ? this.galleryScroller.currentOffset().yOffset
+        : this.scroller.currentOffset().yOffset;
+    } catch (e) {
+      return 0;
+    }
+  }
+
+  /**
+   * 关闭/打断飞行期间的内容滚动跟随（规范 §6.3 F6 明确要求，仅关闭方向）：
+   * 把来源容器的滚动差值反向补偿到飞行容器 translate —— 飞行图贴住格子一起走，不再原地停留。
+   */
+  private updateMorphFollow(): void {
+    if (!this.morphOverlayShow || this.previewShow || this.openingMorph) {
+      return;
+    }
+    this.morphFollowY = -(this.morphSourceScrollY() - this.morphStartScrollY);
   }
 
   /** 参与人数：已加载楼层的回复作者去重（authorId 优先，缺失回退昵称） */
@@ -5020,10 +5946,26 @@ struct ThreadDetail {
     if (urls.length === 0) {
       return;
     }
-    const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
     this.sideSaving = true;
     this.sideSavedCount = 0;
     this.sideSaveTotal = urls.length;
+    try {
+      await this.runSaveImages(urls, (done: number): void => {
+        this.sideSavedCount = done;
+      });
+    } finally {
+      this.sideSaving = false;
+    }
+  }
+
+  /**
+   * 保存核心（相册卡「保存全部」/ 图墙多选 / 长按单张共用）：
+   * 阶段一在 SaveButton 授权窗口内把全部媒体资源与**文件句柄**先建好（createAsset 毫秒级）；
+   * 阶段二再逐张拷本地文件 / 下载写入（授权过期后既有句柄仍可写）。
+   * report 只负责回填各自的进度状态（相册卡与图墙各一套）。
+   */
+  private async runSaveImages(urls: string[], report: (done: number, total: number) => void): Promise<void> {
+    const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
     let saved: number = 0;
     let failed: number = 0;
     const uris: string[] = [];
@@ -5041,7 +5983,7 @@ struct ThreadDetail {
           break;
         }
       }
-      // 阶段二：逐张写字节
+      // 阶段二：逐张写字节（串行，避免一次打满图片 CDN）
       for (let i = 0; i < files.length; i++) {
         try {
           await this.writeImageToFd(urls[i], files[i]);
@@ -5058,7 +6000,7 @@ struct ThreadDetail {
           } catch (closeError) {
           }
         }
-        this.sideSavedCount = saved + failed;
+        report(saved + failed, urls.length);
       }
       // 建档没走完的部分（多为授权窗口提前结束）按失败计
       if (files.length < urls.length) {
@@ -5066,8 +6008,6 @@ struct ThreadDetail {
       }
     } catch (e) {
       failed = urls.length - saved;
-    } finally {
-      this.sideSaving = false;
     }
     const message: string = failed > 0
       ? `已保存 ${saved} 张，${failed} 张失败`
@@ -5207,17 +6147,13 @@ struct ThreadDetail {
     this.previewParams = params;
     this.previewClosing = false;
     this.openCellNodeId = cellNodeId;
+    // 记住本次飞行来源容器：图墙（dtwl_）关图跟随 galleryScroller，其余跟详情页 scroller
+    this.morphScrollScope = cellNodeId.startsWith(GALLERY_CELL_ID_PREFIX) ? 'wall' : 'detail';
     this.openStartRect = null;
     this.openingMorph = true;
     // 打开方向目标是屏幕固定位置，不做滚动跟随，清掉上一次的补偿残留
     this.morphFollowY = 0;
     const rect = this.getVpRectById(cellNodeId);
-    // [SIDECARD] 诊断（临时）：侧栏相册格子的飞行起点能否取到
-    if (cellNodeId.startsWith('dtal_')) {
-      hilog.info(0x0000, 'SIDECARD', 'openPreview cell=%{public}s rect=%{public}s local=%{public}s',
-        cellNodeId, rect === null ? 'null' : `${rect[0]},${rect[1]},${rect[2]},${rect[3]}`,
-        this.getMorphLocalPath(url) === null ? 'none' : 'hit');
-    }
     if (rect === null) {
       // 兜底直开：清掉上一次 morph 的交接位图，否则预览首帧会闪出上一张旧图
       this.openingMorph = false;
@@ -5356,13 +6292,9 @@ struct ThreadDetail {
       this.morphOverlayShow = false;
       return;
     }
-    // 反向飞回目标是格子：同样启用滚动跟随
+    // 反向飞回目标是格子：同样启用滚动跟随（基线按来源容器取）
     this.morphFollowY = 0;
-    try {
-      this.morphStartScrollY = this.scroller.currentOffset().yOffset;
-    } catch (e) {
-      this.morphStartScrollY = 0;
-    }
+    this.morphStartScrollY = this.morphSourceScrollY();
     const anim = previewMorphCloseAnim();
     anim.onFinish = (): void => {
       if (this.morphEpoch !== epoch) {
@@ -5389,19 +6321,21 @@ struct ThreadDetail {
     if (!this.previewShow) {
       return;
     }
-    // 滚动跟随基线：预览期间页面不可滚动，此值即关窗瞬间的内容位置
+    // 滚动跟随基线：按**本次飞行的来源容器**取（详情页 scroll / 图墙 grid 各算各的）
     this.morphFollowY = 0;
-    try {
-      this.morphStartScrollY = this.scroller.currentOffset().yOffset;
-    } catch (e) {
-      this.morphStartScrollY = 0;
-    }
+    this.morphStartScrollY = this.morphSourceScrollY();
     const epoch = ++this.morphEpoch;
     const urlsObj: Object | undefined = this.previewParams['urls'];
     const urls: string[] = Array.isArray(urlsObj) ? (urlsObj as string[]) : [];
     const url: string = index >= 0 && index < urls.length ? urls[index] : '';
     const local = url.length > 0 ? this.getMorphLocalPath(url) : null;
-    const rect = url.length > 0 ? this.getVpRectById(this.gridCellNodeId([url], 0)) : null;
+    // 飞回**来源格子**（帖子宫格 dtgu_ / 分栏相册卡 dtal_ / 图墙格 dtwl_）：
+    // 旧实现写死 dtgu_，从相册卡或图墙打开的图关闭时会找不到格子 → 直接瞬关（无动画）。
+    // 格子已被虚拟容器回收/滚出视口时 getVpRectById 返回 null → 走瞬关兜底（规范 §6.3：不做无效长动画）。
+    const sourceCellId: string = this.openCellNodeId.length > 0
+      ? this.openCellNodeId
+      : (url.length > 0 ? this.gridCellNodeId([url], 0) : '');
+    const rect = sourceCellId.length > 0 ? this.getVpRectById(sourceCellId) : null;
     if (local === null || rect === null) {
       this.previewShow = false;
       return;
