@@ -29,6 +29,7 @@ import { CategoryMapping, FavCategory, FolderItem, PostCardItem, PersonalContent
 import { TiebaService } from '../service/TiebaService';
 import { AuthManager } from '../service/AuthManager';
 import { FavoriteStore, CATEGORY_DEFAULT_ID, BackupFolder, BackupImportSummary, BackupPayload } from '../service/FavoriteStore';
+import { LocalMemeStore, LocalMemeItem } from '../service/LocalMemeStore';
 import { Theme, Spacing, Radius, isDarkMode, ImmBlur, ImmMaterial, MaterialManager, fs, isWideBarDevice, isLargeFoldDevice, isWideFormDevice as detectWideFormDevice, readColumnMode, overrideColumns, isLargeScreenForm, isWideBarFullscreen } from '../common/Theme';
 import { LoadingView, EmptyView, ErrorView, ThreadSharePayload } from '../components/CommonComponents';
 import { ListRowSkeleton } from '../components/Skeleton';
@@ -434,7 +435,7 @@ struct BackupDialogCard {
           .fontWeight(FontWeight.Medium)
           .fontColor(Theme.textPrimary(this.isDark))
           .textAlign(TextAlign.Center)
-        Text('备份仅包含自定义分类及其中的帖子映射，收藏本体在云端不受影响。')
+        Text('备份包含自定义分类及帖子映射，以及本地收藏的表情；收藏本体在云端不受影响。')
           .fontSize(fs(13, this.fontScale))
           .fontColor(Theme.textSecondary(this.isDark))
           .lineHeight(fs(18, this.fontScale))
@@ -456,7 +457,7 @@ struct BackupDialogCard {
             .fontSize(fs(15, this.fontScale))
             .fontWeight(FontWeight.Medium)
             .fontColor(Theme.textPrimary(this.isDark))
-          Text('将自定义分类及分类内帖子保存为 JSON 文件')
+          Text('将自定义分类、分类内帖子及本地收藏表情保存为 JSON 文件')
             .fontSize(fs(12, this.fontScale))
             .fontColor(Theme.textTertiary(this.isDark))
             .maxLines(1)
@@ -485,7 +486,7 @@ struct BackupDialogCard {
             .fontSize(fs(15, this.fontScale))
             .fontWeight(FontWeight.Medium)
             .fontColor(Theme.textPrimary(this.isDark))
-          Text('从本地 JSON 文件恢复分类与帖子映射')
+          Text('从本地 JSON 文件恢复分类、帖子映射与本地表情')
             .fontSize(fs(12, this.fontScale))
             .fontColor(Theme.textTertiary(this.isDark))
             .maxLines(1)
@@ -1789,11 +1790,21 @@ export struct FavoriteTab {
     try {
       const store = FavoriteStore.getInstance();
       const folders = await store.buildBackupFolders(this.accountId, (tid: string): string => '');
+      // P4.38 备份加入本地收藏表情（导入侧合并去重；读取失败不影响分类备份）
+      let localMemes: LocalMemeItem[] = [];
+      try {
+        const memeStore: LocalMemeStore = LocalMemeStore.getInstance();
+        await memeStore.init(this.getUIContext().getHostContext() as common.Context);
+        localMemes = await memeStore.load();
+      } catch (e) {
+        localMemes = [];
+      }
       const payload: BackupPayload = {
         app: 'TiebaPura',
         version: 1,
         exportedAt: new Date().toISOString(),
-        folders: folders
+        folders: folders,
+        localMemes: localMemes
       };
       const jsonText: string = JSON.stringify(payload);
       const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
@@ -1872,6 +1883,15 @@ export struct FavoriteTab {
           const item = this.allThreads.find((t: PersonalContentItem): boolean => t.tid === tid);
           return item ? item.forumName : '';
         });
+      // P4.38 恢复本地收藏表情（合并去重；旧备份文件无此字段 → 跳过，向后兼容）
+      const rawMemes: Object | undefined = parsed.localMemes;
+      if (rawMemes !== undefined && Array.isArray(rawMemes) && (rawMemes as Object[]).length > 0) {
+        try {
+          const memeStore: LocalMemeStore = LocalMemeStore.getInstance();
+          await memeStore.init(this.getUIContext().getHostContext() as common.Context);
+          await memeStore.importBatch(rawMemes as LocalMemeItem[]);
+        } catch (e) { /* 表情恢复失败不影响分类导入 */ }
+      }
       this.categories = await store.loadCategories(this.accountId);
       this.mappings = await store.loadMappings(this.accountId);
       // v1.17 导入后先拉取最新云端收藏（失败静默），让备份分类内帖子及时显示

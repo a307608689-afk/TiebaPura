@@ -20,6 +20,7 @@
     "pages/UsageHabitsPage",
     "pages/AutoSignSettings",
     "pages/SettingsMore",
-    "pages/AccountManager"
+    "pages/AccountManager",
+    "pages/MemeManager"
   ]
 }

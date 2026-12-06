@@ -23,6 +23,7 @@ import { pasteboard, BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { TiebaService } from '../service/TiebaService';
 import { AuthManager } from '../service/AuthManager';
+import { LocalMemeStore, LocalMemeItem } from '../service/LocalMemeStore';
 import { ReplySheet, ReplyAnchor } from '../components/ReplySheet';
 import { Theme, Spacing, Radius, isDarkMode, ImmBlur, ImmMaterial, MaterialManager, fs, Breakpoint, tabletTopFadeStop, isWideBarDevice, isLargeFoldDevice, overlayCardWidth, isWideFormDevice as detectWideFormDevice } from '../common/Theme';
 import { LoadingView, EmptyView, ErrorView } from '../components/CommonComponents';
@@ -97,6 +98,83 @@ const SUBPOST_CARD_RADIUS: number = 26;
  * 现完全复原（无专属常量，直接用 Spacing.xl）。
  */
 
+/**
+ * 收藏表情确认弹窗（P4.6）：长按楼中楼里的表情包 → 询问是否收藏。
+ * 系统 CustomDialog + ImmMaterial 沉浸材质，结构复刻主帖页同款。
+ */
+@CustomDialog
+struct SubPostCollectMemeDialog {
+  controller?: CustomDialogController;
+  @Link isDark: boolean;
+  @Link fontScale: number;
+  @Link thumb: string;
+  onConfirm: () => void = () => {};
+  onDismiss: () => void = () => {};
+
+  build() {
+    Column() {
+      Column({ space: 10 }) {
+        if (this.thumb.length > 0) {
+          Image(this.thumb)
+            .width(96)
+            .height(96)
+            .borderRadius(12)
+            .objectFit(ImageFit.Cover)
+        }
+        Text('收藏该表情？')
+          .fontSize(fs(17, this.fontScale))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Theme.textPrimary(this.isDark))
+          .textAlign(TextAlign.Center)
+        Text('收藏后可在回复面板「表情包」里找到并使用')
+          .fontSize(fs(13, this.fontScale))
+          .fontColor(Theme.textSecondary(this.isDark))
+          .lineHeight(fs(18, this.fontScale))
+          .textAlign(TextAlign.Center)
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Center)
+      .padding({ left: Spacing.lg, right: Spacing.lg, top: Spacing.lg, bottom: Spacing.md })
+
+      Column({ space: Spacing.sm }) {
+        Button() {
+          Text('收藏')
+            .fontSize(fs(15, this.fontScale))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Color.White)
+        }
+        .width('100%')
+        .height(44)
+        .systemMaterial(ImmMaterial.accent(this.isDark))
+        .backgroundColor('#CC3173FF')
+        .borderRadius(Radius.full)
+        .shadow({ radius: 14, color: this.isDark ? '#663173FF' : '#4D3173FF', offsetY: 4 })
+        .accessibilityText('确认收藏')
+        .onClick(() => { this.onConfirm(); })
+
+        Button() {
+          Text('取消')
+            .fontSize(fs(15, this.fontScale))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Theme.textPrimary(this.isDark))
+        }
+        .width('100%')
+        .height(44)
+        .systemMaterial(ImmMaterial.cardAction())
+        .backgroundColor(this.isDark ? '#B31B1E24' : '#B3FFFFFF')
+        .borderRadius(Radius.full)
+        .shadow({ radius: 10, color: this.isDark ? '#4D000000' : '#1F101824', offsetY: 3 })
+        .accessibilityText('取消收藏')
+        .onClick(() => { this.onDismiss(); })
+      }
+      .width('100%')
+      .padding({ left: Spacing.lg, right: Spacing.lg, bottom: Spacing.lg })
+    }
+    .width('100%')
+    .padding({ top: Spacing.md })
+  }
+}
+
 @Entry
 @Component
 struct SubPostDetail {
@@ -119,6 +197,10 @@ struct SubPostDetail {
   @State replySubPid: string = '';
   @State replyMode: string = 'comment';
   @State replyAnchor: ReplyAnchor = { x: 120, y: 700, width: 296, height: 46 };
+  // 收藏表情确认弹窗：目标表情 pckId/picId/缩略图快照（P4.6）
+  @State collectMemePckId: number = 0;
+  @State collectMemePicId: number = 0;
+  @State collectMemeThumb: string = '';
   // API26+ 真机沉浸光感：materialSupported 为 true 时 build 走官方 Navigation 标题栏槽位
   // （返回钮 / 吧名胶囊吃 systemMaterial）；其余环境走原自绘悬浮顶栏兜底。
   @State materialSupported: boolean = false;
@@ -589,6 +671,32 @@ struct SubPostDetail {
     const w: number = Math.min(this.currentWidth - 48, 343);
     return { x: (this.currentWidth - w) / 2, y: this.pageHeight - 92, width: w, height: 46 };
   }
+
+  /** 收藏确认弹窗宽度（与主帖页 dialogCardWidth 同口径：max(200, min(400, 屏宽−48))） */
+  private dialogCardWidth(): number {
+    const w: number = this.currentWidth > 0 ? this.currentWidth : 360;
+    return Math.max(200, Math.min(400, w - 48));
+  }
+
+  /** 收藏表情确认弹窗（P4.6）：系统 CustomDialog + 沉浸材质，居中 */
+  private collectMemeController: CustomDialogController = new CustomDialogController({
+    builder: SubPostCollectMemeDialog({
+      isDark: $isDark,
+      fontScale: $fontScale,
+      thumb: $collectMemeThumb,
+      onConfirm: () => { this.doCollectMeme(); },
+      onDismiss: () => { this.collectMemeController.close(); }
+    }),
+    autoCancel: true,
+    alignment: DialogAlignment.Center,
+    maskColor: '#06000000',
+    cornerRadius: 32,
+    width: this.dialogCardWidth(),
+    customStyle: false,
+    systemMaterial: ImmMaterial.dialog(),
+    openAnimation: { duration: 220, curve: Curve.EaseOut },
+    closeAnimation: { duration: 200, curve: Curve.EaseInOut }
+  });
 
   /** 打开楼中楼回复面板：pid=父楼层（楼中楼挂在其下），subPostPid 非空 = 回复某条评论（A2） */
   private openReplyPanel(pid: string, author: string, replyUid: string = '', subPostPid: string = ''): void {
@@ -1380,6 +1488,82 @@ struct SubPostDetail {
     .constraintSize({ maxWidth: capMaxWidth ? SUBPOST_IMAGE_GRID_MAX_WIDTH : '100%' })
   }
 
+  private isMemeFrag(f: ContentFragment): boolean {
+    return f.type === ContentFragmentType.EMOJI
+      && f.memePckId !== undefined && f.memePicId !== undefined
+      && f.memePckId > 0 && f.memePicId > 0;
+  }
+
+  private textFrags(fragments: ContentFragment[]): ContentFragment[] {
+    return fragments.filter((f: ContentFragment): boolean => !this.isMemeFrag(f));
+  }
+
+  private memeFrags(fragments: ContentFragment[]): ContentFragment[] {
+    return fragments.filter((f: ContentFragment): boolean => this.isMemeFrag(f));
+  }
+
+  private memeAspect(f: ContentFragment): number {
+    if (f.memeWidth !== undefined && f.memeHeight !== undefined && f.memeWidth > 0 && f.memeHeight > 0) {
+      return f.memeWidth / f.memeHeight;
+    }
+    return 1;
+  }
+
+  /** 长按表情包 → 收藏到本地（P4.17，纯本地 Preferences） */
+  private async collectLocalMemeFromFrag(frag: ContentFragment): Promise<void> {
+    const url: string = frag.memeOriginUrl ?? frag.imageUrl ?? '';
+    if (url.length === 0) {
+      return;
+    }
+    try {
+      const store: LocalMemeStore = LocalMemeStore.getInstance();
+      await store.init(getContext(this) as common.Context);
+      const item: LocalMemeItem = {
+        url: url,
+        thumb: frag.imageUrl ?? url,
+        width: frag.memeWidth ?? 0,
+        height: frag.memeHeight ?? 0,
+        addedAt: Date.now()
+      };
+      await store.add(item);
+      this.getUIContext().getPromptAction().showToast({ message: '已收藏到本地' });
+    } catch (e) {
+      this.getUIContext().getPromptAction().showToast({ message: '收藏失败，请重试' });
+    }
+  }
+
+  /** 预览器收藏回调 → 打开收藏确认弹窗（P4.19 恢复弹窗） */
+  private askCollectMeme(frag: ContentFragment): void {
+    this.collectMemePckId = frag.memePckId ?? 0;
+    this.collectMemePicId = frag.memePicId ?? 0;
+    this.collectMemeThumb = frag.memeOriginUrl ?? frag.imageUrl ?? '';
+    this.collectMemeController.open();
+  }
+
+  /** 确认收藏 → 收藏到本地（P4.17 本地收藏，不走账号级 collect 接口） */
+  private async doCollectMeme(): Promise<void> {
+    this.collectMemeController.close();
+    const u: string = this.collectMemeThumb;
+    if (u.length === 0) {
+      return;
+    }
+    try {
+      const store: LocalMemeStore = LocalMemeStore.getInstance();
+      await store.init(getContext(this) as common.Context);
+      const item: LocalMemeItem = {
+        url: u,
+        thumb: u,
+        width: 0,
+        height: 0,
+        addedAt: Date.now()
+      };
+      await store.add(item);
+      this.getUIContext().getPromptAction().showToast({ message: '已收藏到本地' });
+    } catch (e) {
+      this.getUIContext().getPromptAction().showToast({ message: '收藏失败，请重试' });
+    }
+  }
+
   @Builder
   RichTextContent(fragments: ContentFragment[], fallbackText: string, fontSize: number, fontColor: ResourceColor, lineHeightVal: number, regionKey: string, onTap?: () => void) {
     Column() {
@@ -1395,7 +1579,7 @@ struct SubPostDetail {
         // → 选中态随节点销毁清除。纪元未变时 key 相同、节点复用，零额外开销。
         ForEach([this.copyEpochOf(regionKey)], (copyEpoch: number) => {
           Text() {
-            ForEach(fragments, (fragment: ContentFragment, idx: number) => {
+            ForEach(this.textFrags(fragments), (fragment: ContentFragment, idx: number) => {
               if (fragment.type === ContentFragmentType.EMOJI) {
                 if ((fragment.imageUrl && fragment.imageUrl.length > 0) && this.hasReadyEmoji(fragment.imageUrl) && EmojiLoader.has(fragment.imageUrl)) {
                   ImageSpan(EmojiLoader.get(fragment.imageUrl) as image.PixelMap)
@@ -1463,6 +1647,31 @@ struct SubPostDetail {
             }
           })
         }, (copyEpoch: number) => `${regionKey}_${copyEpoch}`)
+        // 表情包独立渲染（P4.6）：块级图片，点击打开预览（收藏走预览器收藏钮）
+        ForEach(this.memeFrags(fragments), (frag: ContentFragment) => {
+          Image(frag.imageUrl ?? '')
+            .width('100%')
+            .constraintSize({ maxWidth: 320 })
+            .aspectRatio(this.memeAspect(frag))
+            .borderRadius(12)
+            .objectFit(ImageFit.Cover)
+            .margin({ top: 6 })
+            .onClick(() => {
+              this.getUIContext().getRouter().pushUrl({
+                url: 'pages/ImagePreview',
+                params: {
+                  urls: [frag.memeOriginUrl ?? frag.imageUrl ?? ''],
+                  memePckId: frag.memePckId ?? 0,
+                  memePicId: frag.memePicId ?? 0,
+                }
+              }).catch(() => {
+                this.getUIContext().getPromptAction().showToast({ message: '图片预览打开失败，请稍后重试' });
+              });
+            })
+            // 长按 350ms → 收藏到本地（P4.17）
+            .gesture(LongPressGesture({ duration: 350 })
+              .onAction(() => { this.collectLocalMemeFromFrag(frag); }))
+        }, (frag: ContentFragment) => `meme_${frag.memePckId}_${frag.memePicId}`)
       } else {
         // 与 Span 分支同款纪元重建：复制完成后清选中态
         ForEach([this.copyEpochOf(regionKey)], (copyEpoch: number) => {

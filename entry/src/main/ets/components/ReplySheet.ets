@@ -37,8 +37,9 @@
  * - 发送：publishReply（web /f/commit/post/add），保留 pendingReply 二次点击确认；
  *   成功后反向 morph 关闭并回调 onSent（宿主刷新列表）。
  * - 表情：TiebaService.emojiPanelEntries() 黄豆全集，插入编码 `#(名称)`；
- *   长按表情收藏 / 取消（CacheManager REPLY_EMOJI_FAVS，CSV 上限 50）；
  *   展示 Image.interpolation(High) 高质量插值（源图 90×90 为公开库上限）。
+ *   P4.22：移除 P2「收藏行」（长按黄豆收藏并悬浮在输入区），常用走「最近」tab，
+ *   收藏走帖子长按 → 表情面板「本地」tab。
  */
 
 import { curves, componentUtils, window } from '@kit.ArkUI';
@@ -47,7 +48,9 @@ import { pasteboard, BusinessError } from '@kit.BasicServicesKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
-import { TiebaService, EmojiPanelEntry, PicUploadResult } from '../service/TiebaService';
+import { common } from '@kit.AbilityKit';
+import { TiebaService, EmojiPanelEntry, PicUploadResult, MemePackage, MemePic, MyMemeData } from '../service/TiebaService';
+import { LocalMemeStore, LocalMemeItem } from '../service/LocalMemeStore';
 import { GlobalUserResult, GlobalUserSearchData } from '../model/DataModel';
 import { AuthManager } from '../service/AuthManager';
 import { EmojiLoader } from '../network/EmojiLoader';
@@ -80,7 +83,6 @@ export interface MentionCandidate {
 const CARD_PAD: number = 12;
 const INPUT_H: number = 92;
 const TOOL_H: number = 44;
-const FAV_H: number = 76;
 const CARD_GAP: number = 8;
 /** 选图缩略图行高（P4.2：单行横向滚动，56 缩略图 + 内边距） */
 const THUMB_H: number = 56;
@@ -95,10 +97,14 @@ const CARD_RADIUS_CLOSED: number = 33;
 const PANEL_RATIO: number = 0.42;
 /** 卡片贴底间距（覆盖层贴底锚定，键盘顶起由系统推页完成） */
 const BOTTOM_GAP: number = 24;
-/** 收藏上限 */
-const FAV_CAP: number = 50;
-/** 最近使用上限（P2） */
+/** 最近使用上限（P2：表情包/本地图 30 条） */
 const RECENT_CAP: number = 30;
+/** 最近黄豆上限（P4.29 用户拍板 10 条，超出替换最旧——黄豆占位小，避免过多占面板） */
+const RECENT_EMOJI_CAP: number = 10;
+/** 黄豆表情下载并发上限（P4.41：同时最多 6 个，避免一次性挤几百个连接导致部分下载失败永久显示文字） */
+const EMOJI_DL_CONCURRENCY: number = 6;
+/** 黄豆表情下载失败重试次数（P4.41：指数退避 0.5s/1s/2s，避免一次失败就永久显示文字） */
+const EMOJI_DL_MAX_RETRY: number = 3;
 /** @ 选择器高度（P2：作为卡片内容态高度） */
 const MENTION_H: number = 280;
 /** 关闭动画：缩回胶囊的 morph 基准时长（ms）——满展开时使用，快进慢出 */
@@ -204,10 +210,24 @@ export struct ReplySheet {
   private readonly INPUT_LETTER_SPACING: number = 0.5;
   // 表情面板
   @State emojiMode: boolean = false;
-  /** 面板当前 tab：0 = 黄豆全集 / 1 = 最近使用（P2；17 系列待名字表就绪后再加） */
+  /** 面板当前 tab：0 = 最近 / 1 = 黄豆 / 2 = 表情包（P4 表情包 A 方案，顺序用户拍板「最近|黄豆|表情包」） */
   @State emojiTab: number = 0;
   /** 最近使用列表（中文名，时间倒序，上限 RECENT_CAP） */
   @State recentNames: string[] = [];
+  /** 最近使用的表情包/本地图（P4.27，时间倒序，上限 RECENT_CAP；与黄豆最近分开，存完整 url/缩略图/宽高） */
+  @State recentMemes: MemePic[] = [];
+  /** 表情包商店数据（切到 tab 2 时懒加载） */
+  @State memePackages: MemePackage[] = [];
+  /** 收藏的单张表情（getAllMeme.pic_ids → detail 补 url） */
+  @State collectedPics: MemePic[] = [];
+  /** 收藏的表情包 id（用于排序/标记；懒加载 getAllMeme） */
+  @State collectedPkgIds: string[] = [];
+  @State memeLoading: boolean = false;
+  private memeLoaded: boolean = false;
+  // ===== 本地表情收藏（P4.17，tab 3）=====
+  @State localMemes: LocalMemeItem[] = [];
+  @State localMemeLoading: boolean = false;
+  private localMemeLoaded: boolean = false;
   // ===== @ 提及选择器（P2）=====
   /** 本帖参与者候选（宿主传入：楼层作者去重，名字 + 真实头像） */
   @Prop mentionCandidates: MentionCandidate[] = [];
@@ -218,9 +238,13 @@ export struct ReplySheet {
   private mentionTimer: number = -1;
   @State panelH: number = 0;
   @State emojiEntries: EmojiPanelEntry[] = [];
-  @State favNames: string[] = [];
   @State readyUrls: string[] = [];
   @State failedUrls: string[] = [];
+  /** 表情下载并发闸门（P4.41）：活跃数 + 待下载队列（普通字段，不参与渲染） */
+  private emojiActive: number = 0;
+  private emojiQueue: string[] = [];
+  /** 气泡放大预览中的表情 url（P4.23：长按任意 tab 的表情 → 上方气泡放大，松手消失） */
+  @State previewUrl: string = '';
   // ===== 键盘避让（确定性方案，2026-12-04 十一轮终版·焦点代理）：日志实测铁证——
   // kbArea top(1672px=495vp) 与可见键盘顶完全一致（avoidArea 数值可信）；
   // 系统避让只保证「光标所在行」露出，**并不把聚焦组件的底边钉到键盘顶**
@@ -238,12 +262,7 @@ export struct ReplySheet {
     return { curve: curves.springMotion(0.34, 1) };
   }
 
-  /** 收藏行当前高（空收藏隐藏，morph 高度随之变化） */
-  private favRowH(): number {
-    return this.favNames.length > 0 ? FAV_H : 0;
-  }
-
-  /** 缩略图行高（P4.2：有选图才占位；卡片高/收藏行 y 随之联动）
+  /** 缩略图行高（P4.2：有选图才占位；卡片高随之联动）
    *  P4.3：容器 64（THUMB_H+8，右上角 × 不再溢出被裁），行高再留 8 下边距 */
   private imgRowH(): number {
     return this.selectedImages.length > 0 ? THUMB_H + 8 + CARD_GAP : 0;
@@ -254,7 +273,7 @@ export struct ReplySheet {
     if (this.mentionShow) {
       return MENTION_H;
     }
-    return CARD_PAD + INPUT_H + CARD_GAP + TOOL_H + CARD_GAP + this.imgRowH() + this.favRowH() + CARD_PAD;
+    return CARD_PAD + INPUT_H + CARD_GAP + TOOL_H + CARD_GAP + this.imgRowH() + CARD_PAD;
   }
 
   /** 表情面板终态高 */
@@ -298,11 +317,6 @@ export struct ReplySheet {
   /** 输入行 y（卡片内）：固定顶部（用户拍板保持原始行顺序） */
   private inputY(): number {
     return CARD_PAD;
-  }
-
-  /** 收藏行 y（卡片内）：输入区 → 缩略图行 → 收藏行 */
-  private favY(): number {
-    return CARD_PAD + INPUT_H + CARD_GAP + this.imgRowH();
   }
 
   /** 缩略图行 y（卡片内）：紧贴输入区下方 */
@@ -656,18 +670,47 @@ export struct ReplySheet {
     return EmojiLoader.has(url) || this.readyUrls.indexOf(url) !== -1;
   }
 
+  /** 表情下载入队（P4.41：并发闸门 + 失败指数退避重试，替代一次性并发下载） */
   private ensureEmoji(url: string): void {
     if (url.length === 0 || this.isReady(url) || this.failedUrls.indexOf(url) !== -1) {
       return;
     }
+    if (this.emojiQueue.indexOf(url) === -1) {
+      this.emojiQueue.push(url);
+    }
+    this.drainEmojiQueue();
+  }
+
+  /** 从队列取任务并发下载（同时最多 EMOJI_DL_CONCURRENCY 个，完成一个补一个） */
+  private drainEmojiQueue(): void {
+    while (this.emojiActive < EMOJI_DL_CONCURRENCY && this.emojiQueue.length > 0) {
+      const url: string = this.emojiQueue.shift() as string;
+      this.emojiActive++;
+      this.loadEmojiWithRetry(url, 0, (): void => {
+        this.emojiActive--;
+        this.drainEmojiQueue();
+      });
+    }
+  }
+
+  /** 单个表情下载 + 失败指数退避重试（0.5s/1s/2s，最多 EMOJI_DL_MAX_RETRY 次） */
+  private loadEmojiWithRetry(url: string, attempt: number, onDone: () => void): void {
     EmojiLoader.ensure(url).then(() => {
       if (this.readyUrls.indexOf(url) === -1) {
         this.readyUrls = [...this.readyUrls, url];
       }
+      onDone();
     }).catch(() => {
-      if (this.failedUrls.indexOf(url) === -1) {
-        this.failedUrls = [...this.failedUrls, url];
+      if (attempt + 1 >= EMOJI_DL_MAX_RETRY) {
+        if (this.failedUrls.indexOf(url) === -1) {
+          this.failedUrls = [...this.failedUrls, url];
+        }
+        onDone();
+        return;
       }
+      setTimeout((): void => {
+        this.loadEmojiWithRetry(url, attempt + 1, onDone);
+      }, 500 * Math.pow(2, attempt));
     });
   }
 
@@ -689,15 +732,6 @@ export struct ReplySheet {
     this.calibrateEmojiCell();
   }
 
-  private async loadFavs(): Promise<void> {
-    try {
-      const v: string | undefined = await CacheManager.getInstance().get(CACHE_KEY.REPLY_EMOJI_FAVS);
-      this.favNames = (v !== undefined && v.length > 0) ? v.split('|') : [];
-    } catch (e) {
-      this.favNames = [];
-    }
-  }
-
   /** 恢复「最近使用」（P2）：中文名 | 分隔，时间倒序 */
   private async loadRecent(): Promise<void> {
     try {
@@ -708,11 +742,11 @@ export struct ReplySheet {
     }
   }
 
-  /** 记录一次使用：去重置顶 + 上限 30 + 落盘（失败仅影响下次冷启动） */
+  /** 记录一次使用：去重置顶 + 上限 10（P4.29 黄豆）+ 落盘（失败仅影响下次冷启动） */
   private recordRecent(name: string): void {
     const list: string[] = [name];
     for (const n of this.recentNames) {
-      if (n !== name && list.length < RECENT_CAP) {
+      if (n !== name && list.length < RECENT_EMOJI_CAP) {
         list.push(n);
       }
     }
@@ -720,9 +754,46 @@ export struct ReplySheet {
     CacheManager.getInstance().put(CACHE_KEY.REPLY_EMOJI_RECENT, list.join('|')).catch(() => { /* 忽略 */ });
   }
 
+  /** 恢复「最近使用的表情包/本地图」（P4.27）：JSON 数组，时间倒序 */
+  private async loadRecentMeme(): Promise<void> {
+    try {
+      const v: string | undefined = await CacheManager.getInstance().get(CACHE_KEY.REPLY_MEME_RECENT);
+      if (v === undefined || v.length === 0) {
+        this.recentMemes = [];
+        return;
+      }
+      const raw: MemePic[] = JSON.parse(v) as MemePic[];
+      this.recentMemes = Array.isArray(raw) ? raw.filter((m: MemePic): boolean => m !== null && m !== undefined && m.url !== undefined && m.url.length > 0) : [];
+    } catch (e) {
+      this.recentMemes = [];
+    }
+  }
+
+  /** 记录一次表情包/本地图使用：去重置顶 + 上限 30 + 落盘（存完整 url/缩略图/宽高，发送时用） */
+  private recordRecentMeme(url: string, thumb: string, w: number, h: number): void {
+    if (url.length === 0) {
+      return;
+    }
+    const entry: MemePic = {
+      picId: '',
+      url: url,
+      thumbnail: thumb.length > 0 ? thumb : url,
+      width: w,
+      height: h
+    } as MemePic;
+    const list: MemePic[] = [entry];
+    for (const m of this.recentMemes) {
+      if (m.url !== url && list.length < RECENT_CAP) {
+        list.push(m);
+      }
+    }
+    this.recentMemes = list;
+    CacheManager.getInstance().put(CACHE_KEY.REPLY_MEME_RECENT, JSON.stringify(list)).catch(() => { /* 忽略 */ });
+  }
+
   /** 面板当前 tab 的数据源：黄豆全集 / 最近使用（名字 → 图库条目，未命中跳过） */
   private activeEmojiList(): EmojiPanelEntry[] {
-    if (this.emojiTab === 0) {
+    if (this.emojiTab === 1) {
       return this.emojiEntries;
     }
     const list: EmojiPanelEntry[] = [];
@@ -733,6 +804,12 @@ export struct ReplySheet {
       }
     }
     return list;
+  }
+
+  /** 表情网格显式高度（Grid 在 Scroll 内不能用 layoutWeight；EmojiCell 实际高 = size 40 + 12，行间距 6） */
+  private emojiGridHeight(count: number, cols: number): number {
+    const rows: number = Math.ceil(count / cols);
+    return rows * 52 + Math.max(0, rows - 1) * 6;
   }
 
   /** ⌫：删除缓冲区最后一个字符——单字符占位 ⇒ 删一个字符即整删一个表情 */
@@ -905,25 +982,6 @@ export struct ReplySheet {
       this.mentionLoading = false;
       this.getUIContext().getPromptAction().showToast({ message: '搜索用户失败，请稍后重试' });
     });
-  }
-
-  private async toggleFav(name: string): Promise<void> {
-    const idx: number = this.favNames.indexOf(name);
-    if (idx !== -1) {
-      const next: string[] = this.favNames.slice(0, idx).concat(this.favNames.slice(idx + 1));
-      this.favNames = next;
-    } else {
-      if (this.favNames.length >= FAV_CAP) {
-        this.getUIContext().getPromptAction().showToast({ message: '收藏已满（上限 50 个）' });
-        return;
-      }
-      this.favNames = [...this.favNames, name];
-    }
-    try {
-      await CacheManager.getInstance().put(CACHE_KEY.REPLY_EMOJI_FAVS, this.favNames.join('|'));
-    } catch (e) { /* 落盘失败仅影响下次冷启动 */ }
-    // 收藏行显隐变化 → 卡片高度重排（动画）
-    this.applyOpenGeometry(true);
   }
 
   // ===== 图片（P4）：相册选图（≤9 张，官方口径）→ cooluploadpic 上传 → apubpost 带图回复 =====
@@ -1225,12 +1283,12 @@ export struct ReplySheet {
 
   aboutToAppear(): void {
     this.loadEmojiData();
-    this.loadFavs();
     this.loadRecent();
+    this.loadRecentMeme();
     this.attachKeyboardListener();
   }
 
-  /** 面板 tab（黄豆 / 最近）：选中态品牌色 + 下划线指示 */
+  /** 面板 tab（最近 / 黄豆 / 表情包）：选中态品牌色 + 下划线指示 */
   @Builder
   PanelTab(idx: number, label: string) {
     Column({ space: 3 }) {
@@ -1246,7 +1304,234 @@ export struct ReplySheet {
     }
     .padding({ left: 6, right: 6 })
     .accessibilityText(`表情分类 ${label}`)
-    .onClick(() => { this.emojiTab = idx; })
+    .onClick(() => { this.switchEmojiTab(idx); })
+  }
+
+  /** 切 tab：表情包首次懒加载；本地每次重读；失败表情重试（P4.41） */
+  private switchEmojiTab(idx: number): void {
+    this.emojiTab = idx;
+    // P4.41 切 tab 时重试之前失败的表情（网络恢复后无需重开面板；只重试失败名单，几个而已）
+    if (this.failedUrls.length > 0) {
+      const retry: string[] = this.failedUrls;
+      this.failedUrls = [];
+      for (const url of retry) {
+        this.ensureEmoji(url);
+      }
+    }
+    if (idx === 2 && !this.memeLoaded) {
+      this.ensureMemesLoaded();
+    }
+    if (idx === 3) {
+      this.ensureLocalMemesLoaded();
+    }
+  }
+
+  /** 重读本地收藏（P4.39：去掉一次性缓存，每次切 tab 都读，管理页增删即时可见） */
+  private async ensureLocalMemesLoaded(): Promise<void> {
+    if (this.localMemeLoading) {
+      return;
+    }
+    this.localMemeLoading = true;
+    try {
+      const store: LocalMemeStore = LocalMemeStore.getInstance();
+      await store.init(getContext(this) as common.Context);
+      this.localMemes = await store.load();
+    } catch (e) {
+      hilog.info(0x0000, 'ReplySheetDbg', 'localMemes fail %{public}s', (e as Error).message ?? '');
+    }
+    this.localMemeLoading = false;
+    this.localMemeLoaded = true;
+  }
+
+  /** 移除本地收藏（长按） */
+  private async removeLocalMeme(item: LocalMemeItem): Promise<void> {
+    try {
+      const store: LocalMemeStore = LocalMemeStore.getInstance();
+      await store.init(getContext(this) as common.Context);
+      this.localMemes = await store.remove(item.url);
+      this.getUIContext().getPromptAction().showToast({ message: '已移除本地收藏' });
+    } catch (e) {
+      hilog.info(0x0000, 'ReplySheetDbg', 'removeLocalMeme fail %{public}s', (e as Error).message ?? '');
+    }
+  }
+
+  /** 懒加载表情包：收藏的单张表情 + 收藏的包 id + 商店列表 */
+  private async ensureMemesLoaded(): Promise<void> {
+    if (this.memeLoading || this.memeLoaded) {
+      return;
+    }
+    this.memeLoading = true;
+    // 收藏数据（单张表情 + 包 id）一次解析
+    try {
+      const my: MyMemeData = await TiebaService.getInstance().fetchMyMemeData();
+      this.collectedPics = my.pics;
+      this.collectedPkgIds = my.packageIds;
+    } catch (e) {
+      hilog.info(0x0000, 'ReplySheetDbg', 'meme collect fail %{public}s', (e as Error).message ?? '');
+    }
+    // 商店列表
+    try {
+      this.memePackages = await TiebaService.getInstance().fetchMemeShop();
+    } catch (e) {
+      hilog.info(0x0000, 'ReplySheetDbg', 'meme shop fail %{public}s', (e as Error).message ?? '');
+    }
+    this.memeLoading = false;
+    this.memeLoaded = true;
+  }
+
+  /** 从图床 url 提取图片 hash（/pic/item/<md5>.jpg 里的 md5）——A2 直接引用已有图的 upload_img_info 拼接用。
+   *  优先 /pic/item/ /abpic/item/；回退从 url 末尾 <md5>.jpg 提取（缩略图 /forum/w%3D720.../<md5>.jpg 的末尾 md5
+   *  与原图同 hash，P4.30 本地收藏/预览器收藏的 url 常是缩略图格式，仅 /pic/item/ 会误判"不支持发送"）。 */
+  private extractPicHash(url: string): string {
+    const marker: string = '/pic/item/';
+    const altMarker: string = '/abpic/item/';
+    let start: number = url.indexOf(marker);
+    if (start >= 0) {
+      start += marker.length;
+    } else {
+      start = url.indexOf(altMarker);
+      if (start >= 0) {
+        start += altMarker.length;
+      }
+    }
+    if (start >= 0) {
+      let end: number = start;
+      while (end < url.length) {
+        const c: string = url.charAt(end);
+        if (c === '.' || c === '?' || c === '/') {
+          break;
+        }
+        end++;
+      }
+      const hash: string = url.substring(start, end);
+      if (hash.length >= 20 && hash.length <= 64) {
+        return hash;
+      }
+    }
+    // 回退：末尾 <md5>.ext（纯字符串扫描，ArkTS 不支持 RegExpMatchArray 结构化类型）
+    const lower: string = url.toLowerCase();
+    let extIdx: number = -1;
+    const exts: string[] = ['.jpg', '.jpeg', '.png', '.gif', '.webp'];
+    for (const ext of exts) {
+      const idx: number = lower.lastIndexOf(ext);
+      if (idx > extIdx) {
+        extIdx = idx;
+      }
+    }
+    if (extIdx >= 0) {
+      let s: number = extIdx;
+      while (s > 0) {
+        const c: string = url.charAt(s - 1);
+        if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+          s--;
+        } else {
+          break;
+        }
+      }
+      const hash: string = url.substring(s, extIdx);
+      if (hash.length >= 24 && hash.length <= 64) {
+        return hash;
+      }
+    }
+    return '';
+  }
+
+  /**
+   * 添加表情包图片（P4.6 图片通道）：点表情 = 添加一张"已有图床图"到已选列表，与相册选图共用 9 张上限。
+   * A2 直接引用：从 url 提取 hash 拼 imageInfo（"hash,w,h,false"）→ 发布时走 apubpost 不重新上传。
+   */
+  private addRemoteImage(url: string, thumb: string, w: number, h: number): void {
+    if (this.selectedImages.length >= 9) {
+      this.getUIContext().getPromptAction().showToast({ message: '最多 9 张图片' });
+      return;
+    }
+    const hash: string = this.extractPicHash(url);
+    if (hash.length === 0) {
+      hilog.info(0x0000, 'ReplySheetDbg', 'addRemoteImage hash fail url=%{public}s', url);
+      this.getUIContext().getPromptAction().showToast({ message: '该表情暂不支持发送' });
+      return;
+    }
+    const imageInfo: string = `${hash},${w},${h},false`;
+    const item: PicUploadResult = {
+      imageInfo: imageInfo,
+      imageBaseSrc: url,
+      remoteUrl: url,
+      thumbUrl: thumb,
+    } as PicUploadResult;
+    this.selectedImages = [...this.selectedImages, item];
+    this.thumbPixels = [...this.thumbPixels, undefined];
+    this.pendingReply = false;
+    this.applyOpenGeometry(true);
+    // P4.27 记入「最近表情」（表情包/本地/收藏的表情统一走这条）
+    this.recordRecentMeme(url, thumb, w, h);
+    hilog.info(0x0000, 'ReplySheetDbg', 'addRemoteImage info=%{public}s', imageInfo);
+  }
+
+  /** 收藏的表情包（package_ids 命中的） */
+  private collectedPackages(): MemePackage[] {
+    return this.memePackages.filter((p: MemePackage): boolean => this.collectedPkgIds.indexOf(p.pckId) >= 0);
+  }
+
+  /** 非收藏（商店兜底）的表情包 */
+  private restPackages(): MemePackage[] {
+    return this.memePackages.filter((p: MemePackage): boolean => this.collectedPkgIds.indexOf(p.pckId) < 0);
+  }
+
+  /** 表情包块：包名 + 张数（+已收藏标记）+ 表情网格（点图插入文本码） */
+  @Builder
+  MemePackageBlock(pkg: MemePackage, collected: boolean) {
+    Column({ space: 6 }) {
+      Row({ space: 6 }) {
+        Text(pkg.name.length > 0 ? pkg.name : '未命名表情包')
+          .fontSize(fs(13, this.fontScale))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Theme.textPrimary(this.isDark))
+        Text(`${pkg.count} 张`)
+          .fontSize(fs(11, this.fontScale))
+          .fontColor(Theme.textTertiary(this.isDark))
+        if (collected) {
+          Text('已收藏')
+            .fontSize(fs(10, this.fontScale))
+            .fontColor(Theme.brand())
+        }
+      }
+      .width('100%')
+      Flex({ wrap: FlexWrap.Wrap }) {
+        ForEach(pkg.pics, (pic: MemePic) => {
+          // 容器级 draggable(false)：Image 自身属性在 Flex 内会被系统长按拖拽绕过（本地 tab 有 GridItem 兜底才正常）
+          Column() {
+            Image(pic.thumbnail.length > 0 ? pic.thumbnail : pic.url)
+              .width(40)
+              .height(40)
+              .borderRadius(6)
+              .objectFit(ImageFit.Cover)
+              .onClick(() => { this.addRemoteImage(pic.url, pic.thumbnail, pic.width, pic.height); })
+              // P4.23 长按气泡放大预览（点仍是发送）
+              .gesture(LongPressGesture({ duration: 350 })
+                .onAction(() => { this.previewUrl = pic.url; })
+                .onActionEnd(() => { this.previewUrl = ''; }))
+              .bindPopup(this.previewUrl === pic.url && pic.url.length > 0, {
+                builder: () => { this.EmojiPreviewBubble(pic.thumbnail.length > 0 ? pic.thumbnail : pic.url, 96) },
+                placement: Placement.Top,
+                enableArrow: true,
+                popupColor: Color.White,
+                mask: false,
+                autoCancel: true,
+                onStateChange: (e: PopupStateChangeParam) => {
+                  if (!e.isVisible) {
+                    this.previewUrl = '';
+                  }
+                }
+              })
+          }
+          .draggable(false)
+          .margin({ right: 6, bottom: 6 })
+        }, (pic: MemePic) => `meme_${pkg.pckId}_${pic.picId}`)
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
   }
 
   /** 键盘区域监听（功能性）：取真实键盘顶 → 卡片按容器坐标自定位。
@@ -1554,6 +1839,14 @@ export struct ReplySheet {
                         .borderRadius(10)
                         .objectFit(ImageFit.Cover)
                         .hitTestBehavior(HitTestMode.None)
+                    } else if (item.thumbUrl !== undefined && item.thumbUrl.length > 0) {
+                      // 表情包图（P4.6）：用已有图床缩略图 url 渲染，无需本地 PixelMap
+                      Image(item.thumbUrl)
+                        .width(THUMB_H)
+                        .height(THUMB_H)
+                        .borderRadius(10)
+                        .objectFit(ImageFit.Cover)
+                        .hitTestBehavior(HitTestMode.None)
                     } else {
                       Column()
                         .width(THUMB_H)
@@ -1587,23 +1880,8 @@ export struct ReplySheet {
             .position({ x: CARD_PAD, y: this.imgRowY() })
           }
 
-          // 收藏行（空收藏隐藏；长按取消收藏；悬浮于延伸后的输入区上层）
-          if (this.favNames.length > 0) {
-            Scroll() {
-              Row({ space: 14 }) {
-                ForEach(this.favNames, (name: string) => {
-                  this.EmojiCell(name, this.emojiUrlOf(name), 34)
-                }, (name: string) => `fav_${name}`)
-              }
-              .padding({ left: 4, right: 4 })
-            }
-            .scrollable(ScrollDirection.Horizontal)
-            .scrollBar(BarState.Off)
-            .width(this.cardW - CARD_PAD * 2)
-            .height(FAV_H - CARD_PAD)
-            .align(Alignment.Center)
-            .position({ x: CARD_PAD, y: this.favY() })
-          }
+          // P4.22：移除 P2「收藏行」（长按黄豆收藏的表情悬浮在输入区，易被误解为异常；
+          // 常用走「最近」tab 自动记录，收藏走帖子长按 → 本地 tab，收藏行已冗余）
 
           // 😊 表情切换（同心圆摆位：40 触达圆圆心 = 卡片左下角弧心；扁平系统符号）
           Column() {
@@ -1705,34 +1983,308 @@ export struct ReplySheet {
         if (this.panelH > 0) {
           Stack({ alignContent: Alignment.TopStart }) {
             Column() {
-              // tab 行
-              Row({ space: 18 }) {
-                this.PanelTab(0, '黄豆')
-                this.PanelTab(1, '最近')
+              // tab 行（最近 | 黄豆 | 表情包 | 本地 + 右侧表情管理入口）
+              Row() {
+                Row({ space: 18 }) {
+                  this.PanelTab(0, '最近')
+                  this.PanelTab(1, '黄豆')
+                  this.PanelTab(2, '表情包')
+                  this.PanelTab(3, '本地')
+                }
+                .layoutWeight(1)
+                .padding({ left: 4 })
+                .alignItems(VerticalAlign.Center)
+
+                // 表情管理页入口（P4.20）：浅灰圆角小方块 + 齿轮图标
+                Button() {
+                  SymbolGlyph($r('sys.symbol.gearshape'))
+                    .fontSize(fs(15, this.fontScale))
+                    .fontColor([Theme.textSecondary(this.isDark)])
+                }
+                .width(26)
+                .height(26)
+                .borderRadius(Radius.sm)
+                .backgroundColor(this.isDark ? '#26FFFFFF' : '#0D000000')
+                .accessibilityText('表情管理')
+                .onClick(() => {
+                  this.getUIContext().getRouter().pushUrl({ url: 'pages/MemeManager' }).catch(() => {});
+                })
               }
               .width('100%')
               .height(26)
-              .padding({ left: 4 })
               .alignItems(VerticalAlign.Center)
 
-              if (this.emojiTab === 1 && this.recentNames.length === 0) {
-                Column() {
-                  Text('暂无最近使用的表情')
-                    .fontSize(fs(13, this.fontScale))
-                    .fontColor(Theme.textTertiary(this.isDark))
+              if (this.emojiTab === 2) {
+                // ===== 表情包 tab（P4 表情包 A 方案）：分包展示，点表情插入文本码 =====
+                if (this.memeLoading && this.memePackages.length === 0) {
+                  Column() {
+                    LoadingProgress()
+                      .width(28)
+                      .height(28)
+                      .color(Theme.brand())
+                  }
+                  .width('100%')
+                  .layoutWeight(1)
+                  .justifyContent(FlexAlign.Center)
+                } else if (this.memePackages.length === 0) {
+                  Column() {
+                    Text('表情包加载失败，请检查网络后重试')
+                      .fontSize(fs(13, this.fontScale))
+                      .fontColor(Theme.textTertiary(this.isDark))
+                  }
+                  .width('100%')
+                  .layoutWeight(1)
+                  .justifyContent(FlexAlign.Center)
+                } else {
+                  // 「我的收藏」分组优先，空收藏时只展示商店
+                  Scroll() {
+                    Column({ space: 14 }) {
+                      if (this.collectedPics.length > 0) {
+                        Text('收藏的表情')
+                          .fontSize(fs(13, this.fontScale))
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Theme.textSecondary(this.isDark))
+                          .width('100%')
+                        Flex({ wrap: FlexWrap.Wrap }) {
+                          ForEach(this.collectedPics, (pic: MemePic) => {
+                            Column() {
+                              Image(pic.thumbnail.length > 0 ? pic.thumbnail : pic.url)
+                                .width(40)
+                                .height(40)
+                                .borderRadius(6)
+                                .objectFit(ImageFit.Cover)
+                                .onClick(() => { this.addRemoteImage(pic.url, pic.thumbnail, pic.width, pic.height); })
+                                .gesture(LongPressGesture({ duration: 350 })
+                                  .onAction(() => { this.previewUrl = pic.url; })
+                                  .onActionEnd(() => { this.previewUrl = ''; }))
+                                .bindPopup(this.previewUrl === pic.url && pic.url.length > 0, {
+                                  builder: () => { this.EmojiPreviewBubble(pic.thumbnail.length > 0 ? pic.thumbnail : pic.url, 96) },
+                                  placement: Placement.Top,
+                                  enableArrow: true,
+                                  popupColor: Color.White,
+                                  mask: false,
+                                  autoCancel: true,
+                                  onStateChange: (e: PopupStateChangeParam) => {
+                                    if (!e.isVisible) {
+                                      this.previewUrl = '';
+                                    }
+                                  }
+                                })
+                            }
+                            .draggable(false)
+                            .margin({ right: 6, bottom: 6 })
+                          }, (pic: MemePic) => `mypic_${pic.picId}`)
+                        }
+                        .width('100%')
+                      }
+                      if (this.collectedPackages().length > 0) {
+                        Text('我的收藏')
+                          .fontSize(fs(13, this.fontScale))
+                          .fontWeight(FontWeight.Medium)
+                          .fontColor(Theme.textSecondary(this.isDark))
+                          .width('100%')
+                        ForEach(this.collectedPackages(), (pkg: MemePackage) => {
+                          this.MemePackageBlock(pkg, true)
+                        }, (pkg: MemePackage) => `collected_${pkg.pckId}`)
+                      }
+                      if (this.restPackages().length > 0) {
+                        if (this.collectedPackages().length > 0) {
+                          Text('商店')
+                            .fontSize(fs(13, this.fontScale))
+                            .fontWeight(FontWeight.Medium)
+                            .fontColor(Theme.textSecondary(this.isDark))
+                            .width('100%')
+                        }
+                        ForEach(this.restPackages(), (pkg: MemePackage) => {
+                          this.MemePackageBlock(pkg, false)
+                        }, (pkg: MemePackage) => `shop_${pkg.pckId}`)
+                      } else if (this.collectedPackages().length === 0) {
+                        Column({ space: 4 }) {
+                          Text('还没有收藏的表情包')
+                            .fontSize(fs(13, this.fontScale))
+                            .fontColor(Theme.textTertiary(this.isDark))
+                        }
+                        .width('100%')
+                      }
+                    }
+                    .width('100%')
+                    .alignItems(HorizontalAlign.Start)
+                    .padding({ bottom: 40 })
+                  }
+                  .width('100%')
+                  .layoutWeight(1)
+                  .scrollBar(BarState.Off)
+                  .align(Alignment.TopStart)
                 }
-                .width('100%')
-                .layoutWeight(1)
-                .justifyContent(FlexAlign.Center)
+              } else if (this.emojiTab === 3) {
+                // ===== 本地收藏 tab（P4.17）：长按帖子表情收藏，点发送（图片通道）=====
+                if (this.localMemeLoading && this.localMemes.length === 0) {
+                  Column() {
+                    LoadingProgress()
+                      .width(28)
+                      .height(28)
+                      .color(Theme.brand())
+                  }
+                  .width('100%')
+                  .layoutWeight(1)
+                  .justifyContent(FlexAlign.Center)
+                } else if (this.localMemes.length === 0) {
+                  Column({ space: 4 }) {
+                    Text('还没有本地收藏的表情')
+                      .fontSize(fs(13, this.fontScale))
+                      .fontColor(Theme.textTertiary(this.isDark))
+                    Text('长按帖子里的表情即可收藏')
+                      .fontSize(fs(11, this.fontScale))
+                      .fontColor(Theme.textTertiary(this.isDark))
+                  }
+                  .width('100%')
+                  .layoutWeight(1)
+                  .justifyContent(FlexAlign.Center)
+                } else {
+                  Grid() {
+                    ForEach(this.localMemes, (item: LocalMemeItem) => {
+                      GridItem() {
+                        Image(item.thumb.length > 0 ? item.thumb : item.url)
+                          .width(40)
+                          .height(40)
+                          .borderRadius(6)
+                          .objectFit(ImageFit.Cover)
+                          .draggable(false)
+                          .onClick(() => { this.addRemoteImage(item.url, item.thumb, item.width, item.height); })
+                          // P4.23 长按气泡放大预览（移除改走管理页多选）
+                          .gesture(LongPressGesture({ duration: 350 })
+                            .onAction(() => { this.previewUrl = item.url; })
+                            .onActionEnd(() => { this.previewUrl = ''; }))
+                          .bindPopup(this.previewUrl === item.url, {
+                            builder: () => { this.EmojiPreviewBubble(item.thumb.length > 0 ? item.thumb : item.url, 96) },
+                            placement: Placement.Top,
+                            enableArrow: true,
+                            popupColor: Color.White,
+                            mask: false,
+                            autoCancel: true,
+                            onStateChange: (e: PopupStateChangeParam) => {
+                              if (!e.isVisible) {
+                                this.previewUrl = '';
+                              }
+                            }
+                          })
+                      }
+                      // 禁用拖拽（同黄豆网格：长按拖拽 ghost 会卡住）
+                      .draggable(false)
+                    }, (item: LocalMemeItem) => `local_${item.url}`)
+                  }
+                  .columnsTemplate('1fr 1fr 1fr 1fr 1fr 1fr 1fr')
+                  .rowsGap(6)
+                  .columnsGap(6)
+                  .width('100%')
+                  .layoutWeight(1)
+                  .scrollBar(BarState.Off)
+                  .padding({ top: 2, bottom: 8 })
+                }
+              } else if (this.emojiTab === 0) {
+                // 最近 tab（P4.27）：分两区「最近黄豆」（上）「最近表情」（下）
+                if (this.recentNames.length === 0 && this.recentMemes.length === 0) {
+                  Column() {
+                    Text('暂无最近使用')
+                      .fontSize(fs(13, this.fontScale))
+                      .fontColor(Theme.textTertiary(this.isDark))
+                  }
+                  .width('100%')
+                  .layoutWeight(1)
+                  .justifyContent(FlexAlign.Center)
+                } else {
+                  Scroll() {
+                    Column({ space: 10 }) {
+                      if (this.recentNames.length > 0) {
+                        Text('最近黄豆')
+                          .fontSize(fs(12, this.fontScale))
+                          .fontColor(Theme.textTertiary(this.isDark))
+                          .width('100%')
+                          .height(18)
+                          .padding({ left: 4 })
+                        Grid() {
+                          ForEach(this.activeEmojiList(), (e: EmojiPanelEntry) => {
+                            GridItem() {
+                              this.EmojiCell(e.name, e.url, 40)
+                            }
+                            .draggable(false)
+                          }, (e: EmojiPanelEntry) => `recent_emoji_${e.name}`)
+                        }
+                        .columnsTemplate('1fr 1fr 1fr 1fr 1fr 1fr 1fr')
+                        .editMode(false)
+                        .rowsGap(6)
+                        .columnsGap(6)
+                        .width('100%')
+                        .height(this.emojiGridHeight(this.activeEmojiList().length, 7))
+                        .scrollBar(BarState.Off)
+                      }
+                      if (this.recentMemes.length > 0) {
+                        Text('最近表情')
+                          .fontSize(fs(12, this.fontScale))
+                          .fontColor(Theme.textTertiary(this.isDark))
+                          .width('100%')
+                          .height(18)
+                          .padding({ left: 4 })
+                        Grid() {
+                          ForEach(this.recentMemes, (m: MemePic) => {
+                            GridItem() {
+                              Image(m.thumbnail.length > 0 ? m.thumbnail : m.url)
+                                .width(40)
+                                .height(40)
+                                .borderRadius(6)
+                                .objectFit(ImageFit.Cover)
+                                .onClick(() => { this.addRemoteImage(m.url, m.thumbnail, m.width, m.height); })
+                                // 长按气泡放大预览（移除走管理页/最近无需移除）
+                                .gesture(LongPressGesture({ duration: 350 })
+                                  .onAction(() => { this.previewUrl = m.url; })
+                                  .onActionEnd(() => { this.previewUrl = ''; }))
+                                .bindPopup(this.previewUrl === m.url && m.url.length > 0, {
+                                  builder: () => { this.EmojiPreviewBubble(m.thumbnail.length > 0 ? m.thumbnail : m.url, 96) },
+                                  placement: Placement.Top,
+                                  enableArrow: true,
+                                  popupColor: Color.White,
+                                  mask: false,
+                                  autoCancel: true,
+                                  onStateChange: (e: PopupStateChangeParam) => {
+                                    if (!e.isVisible) {
+                                      this.previewUrl = '';
+                                    }
+                                  }
+                                })
+                            }
+                            .draggable(false)
+                          }, (m: MemePic) => `recent_meme_${m.url}`)
+                        }
+                        .columnsTemplate('1fr 1fr 1fr 1fr 1fr 1fr 1fr')
+                        .rowsGap(6)
+                        .columnsGap(6)
+                        .width('100%')
+                        .height(this.emojiGridHeight(this.recentMemes.length, 7))
+                        .scrollBar(BarState.Off)
+                      }
+                    }
+                    .width('100%')
+                    .alignItems(HorizontalAlign.Start)
+                    .padding({ top: 2, bottom: 8 })
+                  }
+                  .width('100%')
+                  .layoutWeight(1)
+                  .scrollBar(BarState.Off)
+                  .align(Alignment.TopStart)
+                }
               } else {
+                // 黄豆 tab（emojiTab === 1）
                 Grid() {
                   ForEach(this.activeEmojiList(), (e: EmojiPanelEntry) => {
                     GridItem() {
                       this.EmojiCell(e.name, e.url, 40)
                     }
+                    // 禁用拖拽：否则长按会触发 GridItem 隐式拖拽，拖拽预览 ghost 卡在输入框上方不消失
+                    .draggable(false)
                   }, (e: EmojiPanelEntry) => `grid_${this.emojiTab}_${e.name}`)
                 }
                 .columnsTemplate('1fr 1fr 1fr 1fr 1fr 1fr 1fr')
+                .editMode(false)
                 .rowsGap(6)
                 .columnsGap(6)
                 .width('100%')
@@ -1834,7 +2386,29 @@ export struct ReplySheet {
     .onClick(() => { this.insertMention(name); })
   }
 
-  /** 表情格：PixelMap 就绪显示图，否则占位中文短名；点击插入 / 长按收藏 */
+  /** 长按表情气泡放大预览内容（P4.23）：白气球 + 尖角由 bindPopup 提供，这里只放放大表情。
+   *  黄豆/最近走 EmojiLoader 的 PixelMap（CDN 防盗链，直连 URL 会空白）；表情包/本地直连图床 URL。
+   *  size：黄豆源图 90 用 56 已合适；表情包/本地图床大图用 96（P4.26 用户反馈前者偏小）。 */
+  @Builder
+  EmojiPreviewBubble(url: string, size: number) {
+    Column() {
+      if (EmojiLoader.has(url)) {
+        Image(EmojiLoader.get(url) as image.PixelMap)
+          .width(size)
+          .height(size)
+          .objectFit(ImageFit.Contain)
+      } else {
+        Image(url)
+          .width(size)
+          .height(size)
+          .objectFit(ImageFit.Contain)
+          .interpolation(ImageInterpolation.High)
+      }
+    }
+    .padding(6)
+  }
+
+  /** 表情格：PixelMap 就绪显示图，否则占位中文短名；点击插入 / 长按气泡放大预览 */
   @Builder
   EmojiCell(name: string, url: string, size: number) {
     Column() {
@@ -1857,9 +2431,30 @@ export struct ReplySheet {
     .width('100%')
     .height(size + 12)
     .justifyContent(FlexAlign.Center)
+    .draggable(false)
     .accessibilityText(`表情 ${name}`)
     .onClick(() => { this.insertEmoji(name); })
+    // P4.23 长按气泡放大预览（松手消失）；未就绪时触发下载，完成后重绘
     .gesture(LongPressGesture({ fingers: 1, repeat: false, duration: 350 })
-      .onAction(() => { this.toggleFav(name); }))
+      .onAction(() => {
+        this.previewUrl = url;
+        if (!this.isReady(url)) {
+          this.ensureEmoji(url);
+        }
+      })
+      .onActionEnd(() => { this.previewUrl = ''; }))
+    .bindPopup(this.previewUrl === url && url.length > 0, {
+      builder: () => { this.EmojiPreviewBubble(url, 56) },
+      placement: Placement.Top,
+      enableArrow: true,
+      popupColor: Color.White,
+      mask: false,
+      autoCancel: true,
+      onStateChange: (e: PopupStateChangeParam) => {
+        if (!e.isVisible) {
+          this.previewUrl = '';
+        }
+      }
+    })
   }
 }

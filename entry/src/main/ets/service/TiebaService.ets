@@ -271,6 +271,38 @@ interface AddPostResponseDecoded {
   newPid: string;
 }
 
+/** 表情包单张表情（P4 表情包：shop.pics[] / getAllMeme.pic_ids[] / detail.pic_info 结构） */
+export interface MemePic {
+  picId: string;
+  url: string;
+  thumbnail: string;
+  width: number;
+  height: number;
+  /** 官方文本码（getAllMeme.pic_ids[] 元素里的 sharp_text，发送直接用；无则空） */
+  sharpText?: string;
+}
+
+/** 我的表情包收藏数据（getAllMeme 解析结果） */
+export interface MyMemeData {
+  pics: MemePic[];
+  packageIds: string[];
+}
+
+/** 表情包（P4 表情包：shop.package_list[] 结构） */
+export interface MemePackage {
+  pckId: string;
+  name: string;
+  cover: string;
+  count: number;
+  pics: MemePic[];
+}
+
+/** 我的表情包收藏（getAllMeme）：单张表情 id 与表情包 id */
+export interface MyMemeIds {
+  picIds: string[];
+  packageIds: string[];
+}
+
 /** 图片上传结果（P4 cooluploadpic）：imageInfo 供 apubpost 的 upload_img_info，imageBaseSrc 供本地预览/热刷新 */
 export interface PicUploadResult {
   imageInfo: string;
@@ -279,6 +311,10 @@ export interface PicUploadResult {
   pendingBase64?: string;
   /** 未上传图片的原始字节（选图暂存，缩略图 PixelMap 生成用） */
   pendingBuffer?: ArrayBuffer;
+  /** 已有图床原图 url（P4.6 表情包发送：A2 直接引用，无需重新上传） */
+  remoteUrl?: string;
+  /** 已有图床缩略图 url（预览用） */
+  thumbUrl?: string;
 }
 
 /** 楼中楼发送请求超时（ms）：postProtoMultipart 在被拦截时会无限挂起，必须限时 */
@@ -353,9 +389,12 @@ const SEARCH_PC_SECRET: string = '36770b1f34c9bbf2e7d1a99d2b82fa9e';
 const SEARCH_SORT_THREAD: string = '5';
 
 /** v1.26（P1）点击即预热：首屏批张数上限（主楼正文图 + 前 3 层回帖图） */
-const DETAIL_WARM_HEAD_IMAGES: number = 18;
+// 2026-12-05 预热限量（治「快速滑详情页 → 退出 → 滑列表」掉帧）：
+// 真机实测每次进帖预热 40 头像 + 18/24 张宫格图，8 次进帖产生的任务在退出后 3 秒内落地，
+// ImageSource 487 次 / 最长帧 309ms。首屏真正需要的是主楼 + 前 3 层，故整体收紧。
+const DETAIL_WARM_HEAD_IMAGES: number = 12;
 /** v1.27（P1）点击即预热：滚动批张数上限（第 4~12 层回帖图，滚到即本地出） */
-const DETAIL_WARM_TAIL_IMAGES: number = 24;
+const DETAIL_WARM_TAIL_IMAGES: number = 12;   // 2026-12-05：24 → 12（见 HEAD 注释的限量理由）
 
 // ---- 「帖子极速开启」滑动让路（2026-09-20）：feed 预取在信息流滚动活跃期降载/挂起，重活收敛到停歇窗口 ----
 /** 判定「仍在滚动」的静默阈值：距最后一次滚动事件不足该值视为滚动余波，feed 预取不启动 */
@@ -452,7 +491,8 @@ interface UserInfoResult {
 export class TiebaService {
   private static readonly TAG: string = 'TiebaService';
   /** §Z3-lite：单次详情解析后最多预热多少个头像（楼层作者优先，其余给楼中楼预览） */
-  private static readonly AVATAR_PREHEAT_MAX: number = 40;
+  /** 楼层头像预热上限（2026-12-05：40 → 8 —— 只需覆盖首屏 3~5 层的作者，其余滚到再取） */
+  private static readonly AVATAR_PREHEAT_MAX: number = 8;
   /** §Z2：详情磁盘缓存每写几次才做一次全表 prune（节流掉淡入期的全表扫描） */
   private static readonly DETAIL_PRUNE_EVERY_WRITES: number = 4;
   /** §Z2：自上次 prune 以来的详情落盘次数 */
@@ -1901,9 +1941,9 @@ export class TiebaService {
     // mainOnly（feed 预取）：楼层图一律不预热 —— 显示侧 ThreadGridImage 直连 CDN 挂载即发，
     // 退回"原版秒加载"路线；回复区数据本身随回包已进缓存，分区上屏时直接用。
     if (!mainOnly) {
-      // 前 3 层进首屏批，第 4~12 层进滚动批
+      // 前 3 层进首屏批，第 4~6 层进滚动批（2026-12-05：原 4~12 层，收窄到一屏余量）
       const floors: FloorItem[] = result.floors ?? [];
-      for (let i = 0; i < floors.length && i < 12; i++) {
+      for (let i = 0; i < floors.length && i < 6; i++) {
         const bucket: string[] = i < 3 ? head : tail;
         const cap: number = i < 3 ? DETAIL_WARM_HEAD_IMAGES : DETAIL_WARM_TAIL_IMAGES;
         const imgs: string[] = floors[i].images ?? [];
@@ -2729,6 +2769,10 @@ export class TiebaService {
       TiebaService.logImagePick(pickedUrl, rawUrl, imgCands);
       const memePicUrl: string = this.normalizeUrl(item.memeInfo?.picUrl ?? item.memeInfo?.thumbnail ?? '');
       const memePackageUrl: string = this.resolveMemePackageUrl(item.memeInfo?.pckId, item.memeInfo?.picId);
+      const memePckId: number | undefined = item.memeInfo?.pckId;
+      const memePicId: number | undefined = item.memeInfo?.picId;
+      const memeWidth: number | undefined = item.memeInfo?.width;
+      const memeHeight: number | undefined = item.memeInfo?.height;
       const cFieldUrl: string = this.resolveCFieldEmojiUrl(item.c ?? '');
       // type 参考：https://github.com/Sorceresssis/TiebaArchiver tieba_data_notes.md
       // 0文本 9电话 18话题 27百科 40梗百科
@@ -2757,7 +2801,18 @@ export class TiebaService {
         if (resolvedEmojiUrl.length === 0) resolvedEmojiUrl = this.resolveTextEmojiUrl(rawText);
         if (resolvedEmojiUrl.length === 0) resolvedEmojiUrl = this.resolveTextEmojiUrl(cField);
         if (resolvedEmojiUrl.length > 0) {
-          fragments.push({ type: ContentFragmentType.EMOJI, text: emojiText, imageUrl: resolvedEmojiUrl });
+          // P4 表情包：EMOJI 片段带 meme pckId/picId（长按收藏用；黄豆表情无则不带）
+          const frag: ContentFragment = { type: ContentFragmentType.EMOJI, text: emojiText, imageUrl: resolvedEmojiUrl };
+          if (memePckId !== undefined && memePicId !== undefined && memePckId > 0 && memePicId > 0) {
+            frag.memePckId = memePckId;
+            frag.memePicId = memePicId;
+            frag.memeWidth = memeWidth;
+            frag.memeHeight = memeHeight;
+            // P4.10 收藏用：合法域名原图（memePicUrl = memeInfo.picUrl/thumbnail，tiebapic/imgsrc），
+            // 不能用 gsp0 拼的 imageUrl（pic2id 会 240123 域名不合法）
+            frag.memeOriginUrl = memePicUrl;
+          }
+          fragments.push(frag);
         } else if (emojiText.length > 0) {
           fragments.push({ type: ContentFragmentType.TEXT, text: emojiText });
         }
@@ -3635,6 +3690,11 @@ export class TiebaService {
       TiebaService.logImagePick(pickedUrl2, rawUrl2, imgCands2);
       const memePicUrl: string = this.normalizeUrl(item.meme_pic_url ?? '');
       const memePackageUrl: string = this.resolveMemePackageUrl(item.meme_pck_id, item.meme_pic_id);
+      const memePckId: number | undefined = item.meme_pck_id;
+      const memePicId: number | undefined = item.meme_pic_id;
+      // modern 缓存记录未带 meme 宽高 → undefined，独立渲染时按 aspectRatio 1:1 兜底
+      const memeWidth: number | undefined = undefined;
+      const memeHeight: number | undefined = undefined;
       const cFieldUrl: string = this.resolveCFieldEmojiUrl(item.c ?? '');
       // 同 buildFragmentsFromPbContent：0/9/18/27/40 文本，2/11 表情，3/20 图片，1/4/5/10/35/36/37 特殊文本，未知按表情+c字段兜底
       if (type === 0 || type === undefined || type === 9 || type === 18 || type === 27 || type === 40) {
@@ -3662,7 +3722,18 @@ export class TiebaService {
         if (resolvedEmojiUrl.length === 0) resolvedEmojiUrl = this.resolveTextEmojiUrl(rawText);
         if (resolvedEmojiUrl.length === 0) resolvedEmojiUrl = this.resolveTextEmojiUrl(cField);
         if (resolvedEmojiUrl.length > 0) {
-          fragments.push({ type: ContentFragmentType.EMOJI, text: emojiText, imageUrl: resolvedEmojiUrl });
+          // P4 表情包：EMOJI 片段带 meme pckId/picId（长按收藏用；黄豆表情无则不带）
+          const frag: ContentFragment = { type: ContentFragmentType.EMOJI, text: emojiText, imageUrl: resolvedEmojiUrl };
+          if (memePckId !== undefined && memePicId !== undefined && memePckId > 0 && memePicId > 0) {
+            frag.memePckId = memePckId;
+            frag.memePicId = memePicId;
+            frag.memeWidth = memeWidth;
+            frag.memeHeight = memeHeight;
+            // P4.10 收藏用：合法域名原图（memePicUrl = memeInfo.picUrl/thumbnail，tiebapic/imgsrc），
+            // 不能用 gsp0 拼的 imageUrl（pic2id 会 240123 域名不合法）
+            frag.memeOriginUrl = memePicUrl;
+          }
+          fragments.push(frag);
         } else if (emojiText.length > 0) {
           fragments.push({ type: ContentFragmentType.TEXT, text: emojiText });
         }
@@ -4673,6 +4744,231 @@ export class TiebaService {
       form.floor_num = floorNum.trim();
     }
     return this.submitWrite(`${TIEBA_BASE}/f/commit/post/add`, form, '回帖');
+  }
+
+  // ===== 表情包（P4 表情包 A 方案）：账号级收藏 + 商店数据，客户端签名通道 tiebac =====
+
+  /** 表情包接口统一 GET（客户端签名：公共参数 + MD5 sign；PC/真机探针均 error_code=0） */
+  private async memeGet(pathname: string, extra: Record<string, string>): Promise<Record<string, Object>> {
+    const bduss: string = AuthManager.getInstance().getBduss() ?? '';
+    if (bduss.length === 0) {
+      throw new Error('请先登录贴吧账号');
+    }
+    const cuid: string = await this.resolveClientCuid();
+    const base: Record<string, string> = {
+      'BDUSS': bduss,
+      '_client_type': '2',
+      '_client_version': '22.15.1.1',
+      'cuid': cuid,
+      'cuid_galaxy2': cuid,
+      'cuid_gid': '',
+      'from': 'tieba',
+      'model': 'HarmonyOS',
+      'net_type': '1',
+      'timestamp': TiebaService.clientTimestampSec(),
+    };
+    const form: Record<string, string> = base;
+    for (const k of Object.keys(extra)) {
+      form[k] = extra[k];
+    }
+    form['sign'] = await this.signTiebaForm(form);
+    const qs: string = Object.keys(form)
+      .map((k: string): string => `${encodeURIComponent(k)}=${encodeURIComponent(form[k])}`)
+      .join('&');
+    const resp: string = await this.withTimeout(
+      HttpClient.get(`https://tiebac.baidu.com${pathname}?${qs}`, {
+        'User-Agent': 'bdtb for Android 22.15.1.1',
+        'Accept': 'application/json',
+      }),
+      ADD_POST_TIMEOUT_MS,
+      'memeGet'
+    );
+    hilog.info(0x0000, 'TiebaService', 'meme %{public}s resp len=%{public}d head=%{public}s',
+      pathname, resp.length, resp.substring(0, Math.min(400, resp.length)));
+    const j: Record<string, Object> = JSON.parse(resp) as Record<string, Object>;
+    const code: string = `${j.error_code ?? ''}`;
+    if (code !== '0' && code.length > 0) {
+      throw new Error(this.humanizeError(Number(code), `${j.error_msg ?? ''}`));
+    }
+    return j;
+  }
+
+  /** 表情包商店列表（含每包全部表情的 thumbnail/原图/尺寸） */
+  async fetchMemeShop(): Promise<MemePackage[]> {
+    const j: Record<string, Object> = await this.memeGet('/c/e/meme/shop', {});
+    return this.parseMemePackages(j);
+  }
+
+  /** 我的表情包收藏（getAllMeme：收藏的单张表情 id + 收藏的表情包 id，逗号串） */
+  async fetchMyMemeIds(): Promise<MyMemeIds> {
+    const j: Record<string, Object> = await this.memeGet('/c/e/meme/getAllMeme', {});
+    const data: Record<string, Object> = (j.data ?? {}) as Record<string, Object>;
+    const picRaw: Array<Object> = (data.pic_ids ?? []) as Array<Object>;
+    const picIds: string[] = picRaw.map((v: Object): string => `${v}`);
+    const pkgRaw: string = `${data.package_ids ?? ''}`;
+    const packageIds: string[] = pkgRaw.length > 0
+      ? pkgRaw.split(',').filter((s: string): boolean => s.trim().length > 0)
+      : [];
+    return { picIds: picIds, packageIds: packageIds } as MyMemeIds;
+  }
+
+  /** 单张表情详情（收藏的单张表情补 url/宽高） */
+  async fetchMemeDetail(picId: string): Promise<MemePic | null> {
+    const j: Record<string, Object> = await this.memeGet('/c/e/meme/detail', { 'pic_id': picId });
+    const data: Record<string, Object> = (j.data ?? {}) as Record<string, Object>;
+    const info: Record<string, Object> | undefined = data.pic_info as Record<string, Object> | undefined;
+    if (info === undefined) {
+      return null;
+    }
+    return {
+      picId: `${info.pic_id ?? picId}`,
+      url: `${info.pic_url ?? ''}`,
+      thumbnail: `${info.thumbnail ?? info.pic_url ?? ''}`,
+      width: Number(info.width ?? 0),
+      height: Number(info.height ?? 0),
+    } as MemePic;
+  }
+
+  /**
+   * 我的表情包收藏数据（getAllMeme 一次解析）：pic_ids 是**对象数组**（真机日志实证），
+   * 每个元素自带 pic_id/pic_url/thumbnail/width/height/sharp_text —— 无需再调 detail。
+   */
+  async fetchMyMemeData(): Promise<MyMemeData> {
+    const j: Record<string, Object> = await this.memeGet('/c/e/meme/getAllMeme', {});
+    const data: Record<string, Object> = (j.data ?? {}) as Record<string, Object>;
+    const picRaw: Array<Record<string, Object>> = (data.pic_ids ?? []) as Array<Record<string, Object>>;
+    if (picRaw.length > 0) {
+      hilog.info(0x0000, 'TiebaService', 'getAllMeme pic0=%{public}s', JSON.stringify(picRaw[0]));
+    }
+    const pics: MemePic[] = [];
+    for (const p of picRaw) {
+      const picId: string = `${p.pic_id ?? ''}`;
+      if (picId.length === 0) {
+        continue;
+      }
+      pics.push({
+        picId: picId,
+        url: `${p.pic_url ?? ''}`,
+        thumbnail: `${p.thumbnail ?? p.pic_url ?? ''}`,
+        width: Number(p.width ?? 0),
+        height: Number(p.height ?? 0),
+        sharpText: `${p.sharp_text ?? ''}`,
+      } as MemePic);
+    }
+    const pkgRaw: string = `${data.package_ids ?? ''}`;
+    const packageIds: string[] = pkgRaw.length > 0
+      ? pkgRaw.split(',').filter((s: string): boolean => s.trim().length > 0)
+      : [];
+    return { pics: pics, packageIds: packageIds } as MyMemeData;
+  }
+
+  /**
+   * 图片 url → 表情信息（P4.10 收藏第一步）：GET c/e/meme/pic2id，参数 pic_url（**必须合法域名原图**，
+   * 如 tiebapic/imgsrc 的 /pic/item/<md5>.jpg；gsp0 CDN 会返回 240123 域名不合法）。
+   * 返回完整响应（含 pic_id/width/height/pic_url/thumbnail）。
+   */
+  private async pic2id(picUrl: string): Promise<Record<string, Object>> {
+    const j: Record<string, Object> = await this.memeGet('/c/e/meme/pic2id', { 'pic_url': picUrl });
+    const picId: string = `${j.pic_id ?? ''}`;
+    if (picId.length === 0) {
+      throw new Error('图片转表情失败：服务端未返回表情 id');
+    }
+    hilog.info(0x0000, 'TiebaService', 'pic2id → pic_id=%{public}s', picId);
+    return j;
+  }
+
+  /**
+   * 收藏图片/表情（P4.10 两步流程）：pic2id(原图 url) → 表情信息 → POST c/e/meme/collect（完整表情字段 + tbs）。
+   * 官方语义：「收藏表情」=「收藏图片」，先"转表情"再收藏（用户猜想 + pic2id 探针实证）。
+   * 入参 picUrl 必须是合法域名原图（tiebapic/imgsrc），普通图与表情包统一走这一条。
+   */
+  async collectMeme(picUrl: string): Promise<boolean> {
+    // 第一步：图片转表情 id + 完整信息
+    const pidInfo: Record<string, Object> = await this.pic2id(picUrl);
+    const picId: string = `${pidInfo.pic_id ?? ''}`;
+
+    const bduss: string = AuthManager.getInstance().getBduss() ?? '';
+    if (bduss.length === 0) {
+      throw new Error('请先登录贴吧账号');
+    }
+    const cuid: string = await this.resolveClientCuid();
+    let tbs: string = '';
+    try {
+      tbs = await this.fetchTbs();
+    } catch (e) {
+      throw new Error(`收藏失败：获取 tbs 失败（${(e as Error).message ?? '未知'}）`);
+    }
+    // host/collectEmotion JSBridge 原参数名 = emotions（native 转 HTTP 保留）；字段名未混淆（驼峰，
+    // 无 @SerializedName）→ Gson 序列化 key 驼峰；补 uid（收藏者，CollectEmotionData 字段）+ backup。
+    const uid: string = AuthManager.getInstance().getActiveUid();
+    const emotion: string = `{"pid":"${picId}","pkgId":"0","picUrl":"${pidInfo.pic_url ?? ''}","thumbnail":"${pidInfo.thumbnail ?? ''}","width":"${pidInfo.width ?? ''}","height":"${pidInfo.height ?? ''}","uid":"${uid}","backup":""}`;
+    const form: Record<string, string> = {
+      'BDUSS': bduss,
+      '_client_type': '2',
+      '_client_version': '22.15.1.1',
+      'cuid': cuid,
+      'cuid_galaxy2': cuid,
+      'cuid_gid': '',
+      'from': 'tieba',
+      'model': 'HarmonyOS',
+      'net_type': '1',
+      'timestamp': TiebaService.clientTimestampSec(),
+      'tbs': tbs,
+      'emotions': `[${emotion}]`,
+    };
+    form['sign'] = await this.signTiebaForm(form);
+    hilog.info(0x0000, 'TiebaService', 'collectMeme send picUrl=%{public}s picId=%{public}s emotions=%{public}s',
+      picUrl.substring(0, 60), picId, form['emotions']);
+    const body: string = Object.keys(form)
+      .map((k: string): string => `${encodeURIComponent(k)}=${encodeURIComponent(form[k])}`)
+      .join('&');
+    // cmd 是 URL 查询参数（HttpMessageTask.addProtobufSuffix 用 Uri.getQueryParameter("cmd") 读）；
+    // UserCollectModel 方法体明文 "UserCollect" 猜测为收藏动作的 cmd 值。
+    const resp: string = await this.withTimeout(
+      HttpClient.postEncoded('https://tiebac.baidu.com/c/e/meme/collect?cmd=UserCollect', body, {
+        'User-Agent': 'bdtb for Android 22.15.1.1',
+        'Cookie': `ka=open; CUID=${cuid}`,
+        'Accept': 'application/json',
+      }),
+      ADD_POST_TIMEOUT_MS,
+      'collectMeme'
+    );
+    hilog.info(0x0000, 'TiebaService', 'collectMeme resp len=%{public}d head=%{public}s',
+      resp.length, resp.substring(0, Math.min(200, resp.length)));
+    const j: Record<string, Object> = JSON.parse(resp) as Record<string, Object>;
+    const code: string = `${j.error_code ?? ''}`;
+    if (code === '0') {
+      return true;
+    }
+    throw new Error(this.humanizeError(Number(code), `${j.error_msg ?? ''}`));
+  }
+
+  /** shop 响应 → 表情包数组（package_list[].pics[]） */
+  private parseMemePackages(j: Record<string, Object>): MemePackage[] {
+    const data: Record<string, Object> = (j.data ?? {}) as Record<string, Object>;
+    const list: Array<Record<string, Object>> = (data.package_list ?? []) as Array<Record<string, Object>>;
+    const out: MemePackage[] = [];
+    for (const p of list) {
+      const pics: MemePic[] = [];
+      const rawPics: Array<Record<string, Object>> = (p.pics ?? []) as Array<Record<string, Object>>;
+      for (const pic of rawPics) {
+        pics.push({
+          picId: `${pic.id ?? ''}`,
+          url: `${pic.url ?? ''}`,
+          thumbnail: `${pic.thumbnail ?? pic.url ?? ''}`,
+          width: Number(pic.width ?? 0),
+          height: Number(pic.height ?? 0),
+        } as MemePic);
+      }
+      out.push({
+        pckId: `${p.id ?? ''}`,
+        name: `${p.name ?? ''}`,
+        cover: `${p.cover ?? ''}`,
+        count: Number(p.num ?? pics.length),
+        pics: pics,
+      } as MemePackage);
+    }
+    return out;
   }
 
   /**

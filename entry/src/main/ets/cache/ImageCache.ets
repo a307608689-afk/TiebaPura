@@ -82,17 +82,18 @@ let imagePreloadActive: number = 0;
  * 插到所有 priority=0 等待者之前、同级保持 FIFO——用户刚滚到的格子永远最先落地。
  */
 interface ImageGateWaiter {
-  resolve: () => void;
+  /** true = 拿到槽位（必须成对 release）；false = 排队期间被 cancelPendingImagePrefetch 取消（未占槽，不得 release） */
+  resolve: (granted: boolean) => void;
   priority: number;
 }
 
 const imagePreloadWaiters: ImageGateWaiter[] = [];
 
-export function acquireImagePreloadSlot(priority: number = 0): Promise<void> {
-  return new Promise<void>((resolve: () => void) => {
+export function acquireImagePreloadSlot(priority: number = 0): Promise<boolean> {
+  return new Promise<boolean>((resolve: (granted: boolean) => void) => {
     if (imagePreloadActive < IMAGE_PRELOAD_CONCURRENCY) {
       imagePreloadActive++;
-      resolve();
+      resolve(true);
     } else if (priority > 0) {
       // 插到队首段末尾：队首起连续的高优先级者先行，且同级不乱序
       let insertAt: number = 0;
@@ -109,9 +110,34 @@ export function acquireImagePreloadSlot(priority: number = 0): Promise<void> {
 export function releaseImagePreloadSlot(): void {
   const next: ImageGateWaiter | undefined = imagePreloadWaiters.shift();
   if (next !== undefined) {
-    next.resolve();
+    next.resolve(true);
   } else {
     imagePreloadActive--;
+  }
+}
+
+/**
+ * 2026-12-06（吧主页返回掉帧治理）：取消「排队中、尚未开始」的后台预取（priority=0）。
+ * 场景：上百楼帖深滑后退出——帖子图预取队列在退页后继续占用下载并发，与返回后吧主页滑动的
+ * 新可见图争抢（真机实证：返回后第 1s 75 次解码 + 37 个请求，出现 150ms 级巨帧）。
+ * 只清排队者（调用方拿到 false 即放弃且不 release）；in-flight 下载不动（取消浪费已发出的流量）。
+ * priority=1（视口插队）不取消：那些是用户正在看的内容。
+ */
+export function cancelPendingImagePrefetch(): void {
+  if (imagePreloadWaiters.length === 0) {
+    return;
+  }
+  let cancelled: number = 0;
+  for (let i: number = imagePreloadWaiters.length - 1; i >= 0; i--) {
+    const w: ImageGateWaiter | undefined = imagePreloadWaiters[i];
+    if (w !== undefined && w.priority === 0) {
+      imagePreloadWaiters.splice(i, 1);
+      w.resolve(false);
+      cancelled++;
+    }
+  }
+  if (cancelled > 0) {
+    console.info(`[IMGGATE] cancel-pending n=${cancelled}`);
   }
 }
 
@@ -254,7 +280,19 @@ export class ImageCache {
     if (hashMatch !== null) {
       return `${ns}img_${hashMatch[1].toLowerCase()}.${hashMatch[2].toLowerCase()}`;
     }
-    // 提取不到 HASH（头像 himg、表情等）→ 回退整 URL hash，行为与改前一致
+    // 2026-12-06（吧主页返回掉帧治理）：头像 URL 形态归一。
+    // himg.bdimg.com/sys/portraith/item/tb.1.xxx?t=<秒级时间戳>（及 tb.himg 的 portrait 变体）：
+    // ?t= 是服务端随列表/详情数据下发的临时签名，每次重新拉数据都会变——整 URL 做 key 时
+    // 同一头像必然 cache miss（真机实证：从帖子返回页时头像整批重新下载，峰值 27 张/秒）。
+    // 这里按头像 hash（tb.1.xxx 段）归一文件名；下载仍用带 t 的原 URL，签名合法性不受影响。
+    const portraitMatch: RegExpMatchArray | null = url.match(/\/portrait[h]?\/item\/([^?/]+)/i);
+    if (portraitMatch !== null) {
+      const ph: string = portraitMatch[1].toLowerCase().replace(/[^a-z0-9._-]/g, '');
+      if (ph.length >= 8) {
+        return `${ns}img_av_${ph}.jpg`;
+      }
+    }
+    // 提取不到 HASH（表情等）→ 回退整 URL hash，行为与改前一致
     let h: number = 5381;
     for (let i = 0; i < url.length; i++) {
       h = ((h << 5) + h + url.charCodeAt(i)) | 0;
@@ -651,7 +689,10 @@ export class ImageCache {
       }
       warmed++;
       (async (): Promise<void> => {
-        await acquireImagePreloadSlot(priority);
+        const granted: boolean = await acquireImagePreloadSlot(priority);
+        if (!granted) {
+          return; // 排队期间被取消（如帖子退页）：放弃，未占槽不 release
+        }
         try {
           await ImageCache.resolve(u);
         } catch (e) {

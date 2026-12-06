@@ -186,6 +186,8 @@ export interface CacheKeys {
   REPLY_EMOJI_FAVS: string;
   /** 回复面板「最近使用」表情：中文名 | 分隔、按时间倒序，上限 30（P2） */
   REPLY_EMOJI_RECENT: string;
+  /** 回复面板「最近使用的表情包/本地图」：url | 分隔、按时间倒序，上限 30（P4.27） */
+  REPLY_MEME_RECENT: string;
 }
 
 // 缓存键
@@ -239,6 +241,7 @@ export const CACHE_KEY: CacheKeys = {
   REPLY_NOTICE_OFF: 'tieba_reply_notice_off',
   REPLY_EMOJI_FAVS: 'tieba_reply_emoji_favs',
   REPLY_EMOJI_RECENT: 'tieba_reply_emoji_recent',
+  REPLY_MEME_RECENT: 'tieba_reply_meme_recent',
 };
 
 // 缓存过期时间接口

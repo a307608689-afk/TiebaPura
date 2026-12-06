@@ -19,6 +19,7 @@
 import { CacheManager } from '../cache/CacheManager';
 import { CACHE_KEY } from '../common/Constants';
 import { CategoryMapping, FavCategory, PinRecord } from '../model/DataModel';
+import { LocalMemeItem } from './LocalMemeStore';
 
 /** 内置「未分类」分类 ID */
 export const CATEGORY_DEFAULT_ID: string = 'default';
@@ -51,6 +52,8 @@ export interface BackupPayload {
   version: number;
   exportedAt: string;
   folders: BackupFolder[];
+  /** 本地收藏的表情（P4.38 新增，可选；旧备份无此字段 → 导入时跳过，向后兼容） */
+  localMemes?: LocalMemeItem[];
 }
 
 /** 备份导入增量合并汇总（§6 口径：X 新分类 + Y 同名合并 + Z 无效记录） */

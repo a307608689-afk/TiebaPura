@@ -106,6 +106,31 @@ class PerfTraceManager {
     this.lastScrollAt = Date.now();
   }
 
+  /**
+   * 距上次 onScroll 是否在 windowMs 内（2026-12-06：列表卡「滚动中挂载图片延迟」判定用）。
+   * 纯旁路只读——不写状态、不引定时器，与 noteScroll 同口径。
+   */
+  isScrollingRecent(windowMs: number): boolean {
+    return this.lastScrollAt > 0 && Date.now() - this.lastScrollAt <= windowMs;
+  }
+
+  /** 页面转场开始时刻（2026-12-06：转场保护窗判定，见 isPageTransitionRecent） */
+  private pageTransitionAt: number = 0;
+
+  /**
+   * 页面转场开始（ThreadList.onPageShow 首行调用）。
+   * 真机实证：pop 退场转场（系统默认 ~606ms）的 finalize 帧固定掉 100~220ms，
+   * 若用户在此窗口内滑动，窗口推进的新卡挂图/预载会让该帧冲到 150~220ms。
+   */
+  notePageTransition(): void {
+    this.pageTransitionAt = Date.now();
+  }
+
+  /** 距上次页面转场开始是否在 windowMs 内（转场保护窗判定，纯只读） */
+  isPageTransitionRecent(windowMs: number): boolean {
+    return this.pageTransitionAt > 0 && Date.now() - this.pageTransitionAt <= windowMs;
+  }
+
   /** 重活事件计数（窗口内累计，由 contextSummary 消费并清零） */
   mark(event: PerfEvent): void {
     if (!PERF_TRACE_ENABLED) {

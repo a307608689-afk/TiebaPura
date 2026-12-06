@@ -23,6 +23,7 @@ import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { HttpClient } from '../network/HttpClient';
 import { TiebaService, ThreadDetailResult } from '../service/TiebaService';
+import { LocalMemeStore, LocalMemeItem } from '../service/LocalMemeStore';
 import { FloorItem } from '../model/DataModel';
 import { ImageCache, acquireImagePreloadSlot, releaseImagePreloadSlot } from '../cache/ImageCache';
 import { Theme, Spacing, Radius, isDarkMode, MaterialManager, fs } from '../common/Theme';
@@ -101,6 +102,11 @@ export struct PreviewView {
   galleryEnabled: boolean = false;
   /** 点九宫格钮：宿主自行收起预览并打开图片墙（预览与图片墙同属宿主页内层） */
   onOpenGallery: () => void = (): void => {};
+  /**
+   * 收藏图片（P4.6）：点收藏钮 → 回传当前图 url + 表情包 id（普通图为 0/0）。
+   * 宿主据此弹确认弹窗并调 collect（官方语义：收藏表情 = 收藏图片，普通图与表情包统一）。
+   */
+  onCollectMeme: (currentUrl: string, pckId: number, picId: number) => void = (_url: string, _pckId: number, _picId: number): void => {};
 
   @State urls: string[] = [];
   @State currentIndex: number = 0;
@@ -500,6 +506,28 @@ export struct PreviewView {
               })
             }
 
+            // 收藏图片（P4.6）：位于图片墙与保存之间，所有图片都显示（官方「收藏表情=收藏图片」）。
+            // 点击回传当前图 url + 表情包 id（普通图为 0/0），宿主弹确认弹窗。
+            Stack() {
+              SymbolGlyph($r('sys.symbol.star'))
+                .fontSize(fs(20, this.fontScale))
+                .fontColor([Color.White])
+            }
+            .width(48)
+            .height(48)
+            .borderRadius(24)
+            .backgroundColor(Theme.glassControlSolid(true))
+            .border({ width: 0.5, color: Theme.glassControlLine(true) })
+            .shadow({ radius: 12, color: '#40000000', offsetY: 2 })
+            .accessibilityText('收藏图片')
+            .onClick(() => {
+              const url: string = this.urls.length > 0 ? this.urls[this.currentIndex] : '';
+              const params: Record<string, Object> | undefined = this.previewParams;
+              const pckId: number = params !== undefined && params['memePckId'] !== undefined ? Number(params['memePckId']) : 0;
+              const picId: number = params !== undefined && params['memePicId'] !== undefined ? Number(params['memePicId']) : 0;
+              this.onCollectMeme(url, pckId, picId);
+            })
+
             // 保存改用系统安全控件 SaveButton：点击即临时获得图库写入授权（约 10 秒），
             // 因此无需在 module.json5 声明 READ/WRITE_IMAGEVIDEO，也无需运行时弹权限申请。
             // 外观为 48×48 实底圆钮（与左侧关闭钮逐项一致：同色实底 + 0.5vp 白描边 + 同款阴影），
@@ -728,8 +756,9 @@ export struct PreviewView {
     if (!url.startsWith('http://') && !url.startsWith('https://')) {
       return;
     }
-    // ① 同步直出基础档：Z1 校验口径（≥阈值字节、非已知占位模板），与详情宫格首帧同一语义
-    const local: string | null = ImageCache.getVerifiedCachedPath(url);
+    // ① 同步直出基础档（2026-12-06 图片档位收敛）：查列表卡/详情宫格共用的 g_ 空间 360 档——
+    // 降档后默认空间已无列表缓存，不改则「帖子外打开图片」同步直出必 miss → 直连低清起步 + 转圈
+    const local: string | null = ImageCache.getVerifiedCachedPath(ImageCache.toThumbUrl(url), 'g_');
     if (local !== null) {
       this.setLocalSrc(url, local, false);
     }
@@ -744,11 +773,15 @@ export struct PreviewView {
     if (!this.kickedUrls.has(url)) {
       this.kickedUrls.add(url);
       (async (): Promise<void> => {
-        await acquireImagePreloadSlot(priority);
+        const granted: boolean = await acquireImagePreloadSlot(priority);
+        if (!granted) {
+          return; // 排队期间被取消（如帖子退页）：放弃，未占槽不 release
+        }
         try {
           if (local === null) {
             // ③ 基础档：in-flight 合流——宫格那条解析还在路上时这里直接等它，不排第二次队
-            const basic: string = await ImageCache.resolve(url);
+            // 2026-12-06 图片档位收敛：基础档用 g_ 空间 360 档（列表/帖内已看过的图零下载秒出）
+            const basic: string = await ImageCache.resolve(ImageCache.toThumbUrl(url), false, 'g_');
             if (basic.startsWith('file://')) {
               this.setLocalSrc(url, basic, false);
             }
@@ -781,7 +814,14 @@ export struct PreviewView {
     (async (): Promise<void> => {
       let done: boolean = false;
       try {
-        await acquireImagePreloadSlot(priority);
+        const granted: boolean = await acquireImagePreloadSlot(priority);
+        if (!granted) {
+          // 排队期间被取消（如帖子退页）：放弃本轮高清档（重试链后续兜底），未占槽不 release
+          if (onSettled !== null) {
+            onSettled();
+          }
+          return;
+        }
         try {
           const hd: string = await ImageCache.resolvePreview(url);
           if (hd.startsWith('file://')) {
@@ -1115,6 +1155,25 @@ struct ImagePreview {
     this.pageParams = this.getUIContext().getRouter().getParams() as Record<string, Object> | undefined;
   }
 
+  /** 路由页内收藏图片（P4.17：改本地收藏，不走账号级 collect 接口） */
+  private async doCollectInRoute(url: string, pckId: number, picId: number): Promise<void> {
+    try {
+      const store: LocalMemeStore = LocalMemeStore.getInstance();
+      await store.init(getContext(this) as common.Context);
+      const item: LocalMemeItem = {
+        url: url,
+        thumb: url,
+        width: 0,
+        height: 0,
+        addedAt: Date.now()
+      };
+      await store.add(item);
+      this.getUIContext().getPromptAction().showToast({ message: '已收藏到本地' });
+    } catch (e) {
+      this.getUIContext().getPromptAction().showToast({ message: '收藏失败，请重试' });
+    }
+  }
+
   build() {
     // @Entry build 根必须是容器：薄壳包一层全屏 Stack
     Stack() {
@@ -1122,6 +1181,9 @@ struct ImagePreview {
         previewParams: this.pageParams,
         onClose: (): void => {
           this.getUIContext().getRouter().back();
+        },
+        onCollectMeme: (url: string, pckId: number, picId: number): void => {
+          this.doCollectInRoute(url, pckId, picId);
         }
       })
     }

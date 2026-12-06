@@ -34,6 +34,16 @@ export interface ContentFragment {
   text: string;
   imageUrl?: string;
   link?: string;   // LINK 类型：真实跳转 URL
+  /** 表情包 id（P4 表情包：EMOJI 片段带 meme 包 id，长按收藏用） */
+  memePckId?: number;
+  /** 表情包单张 id（P4 表情包：EMOJI 片段带 meme 表情 id，长按收藏用） */
+  memePicId?: number;
+  /** 表情包原图宽（P4.6 独立渲染比例用） */
+  memeWidth?: number;
+  /** 表情包原图高（P4.6 独立渲染比例用） */
+  memeHeight?: number;
+  /** 表情包合法域名原图 url（P4.10 收藏用：pic2id 只认 tiebapic/imgsrc，gsp0 CDN 会 240123） */
+  memeOriginUrl?: string;
 }
 
 // buildFragments 返回结果

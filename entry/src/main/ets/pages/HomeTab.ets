@@ -132,9 +132,11 @@ const HOME_TOP_PAD: number = 98;
  * 与模糊/图片无关），故单列档已改走 WaterFlow（见 HOME_SINGLE_USE_WATERFLOW）；
  * 空白 = 等高占位估算偏差（errAvg 80~120vp）导致视口上方内容被推走，已由内容特征桶估算修复。
  * 打点只在「窗口化挂载」回退路径（HOME_SINGLE_USE_WATERFLOW=false）下才会触发。
- * 出口三个：SLIDE=窗口推进、GAP=可见区越出窗口（视口内有占位）、HEST=估算与实测卡高偏差。
+ * 出口四个：SLIDE=窗口推进、GAP=可见区越出窗口（视口内有占位）、HEST=估算与实测卡高偏差、
+ * HRST=已实测卡的高度修正（2026-12-05「滑动内容跳动」诊断：滚动中高度回写会让上方/下方
+ * 占位块在下次重组时高度瞬变，Scroll 锚定内容顶部 → 视口内容整体位移 = 跳动感）。
  */
-const HSLOT_DIAG: boolean = false;
+const HSLOT_DIAG: boolean = true;
 const HSLOT_TAG: string = 'HSLOT';
 
 /** 多列分桶滞回阈值（vp）：仅当某列比当前目标列矮超过该值才换列，防临界高度来回抖动（GoodCategoryPage 同款量级） */
@@ -290,8 +292,22 @@ export struct HomeTab {
   // 各 feed 浏览位置记忆：推荐流 / 关注动态 分别记录滚动偏移，切回时恢复
   private homeScrollY: number = 0;
   private recommendScrollY: number = 0;
-  // 首页 feed 左右滑动转场动画状态：首次挂载豁免（避免与整页 Tab 滑入叠加成双层动画）；切换动画期间锁（防重复触发）
-  private firstHomeMount: boolean = true;
+  // ===== 双 feed 常驻（2026-12-05「切页顿一下」治理 · 第 2 档）=====
+  // 两个 feed 视图一旦挂载就永久保留，切换只做互推位移、不再「销毁旧页 + 重建新页」。
+  // 收益：① 首帧整页构建成本不再压在滑动动画那一帧（顿感主因）；② 滚动位置随组件保留，
+  // 不再需要「切回后 80ms 无动画 scrollTo 跳位」（跳动主因）。
+  @State recFeedMounted: boolean = true;
+  @State folFeedMounted: boolean = false;
+  /** 正在退场的 feed（-1 无）：驱动 outOffset，与 Index.switchTab 的 prevTab 同构 */
+  @State prevHomeFeed: number = -1;
+  /** 进场 / 退场页横向位移（百分比，相对自身宽度） */
+  @State feedInOffset: number = 0;
+  @State feedOutOffset: number = 0;
+  /** 收口定时器：动画结束后释放退场页与位移 */
+  private feedSettleTimer: number = -1;
+  /** 后台预挂载另一个 feed 的延时器（空闲时挂上，让首次切换也不必重建） */
+  private otherFeedMountTimer: number = -1;
+  // 首页 feed 切换动画期间锁（防重复触发）
   private homeFeedSwitching: boolean = false;
   // 首页 feed 左右滑切的滑动锁：横向 PanGesture 起手即上锁、抬指延时解锁；锁住期间卡片各点按入口
   // 一律短路 —— 滑动手势收尾时手势仲裁仍可能给卡片派发 click，否则会出现「滑动切 feed 的同时打开帖子」
@@ -386,6 +402,9 @@ export struct HomeTab {
     if ((AppStorage.get<number>('homeBootRequest') ?? 0) > 0) {
       this.startBoot();
     }
+    // 双 feed 常驻（2026-12-05）：首屏稳定后把另一个 feed 视图也挂到树上（隐藏），
+    // 让会话内第一次切换也走纯位移路径（不重建整页）
+    this.scheduleOtherFeedMount();
   }
 
   aboutToDisappear(): void {
@@ -394,6 +413,15 @@ export struct HomeTab {
     if (this.feedSwipeLockTimer !== -1) {
       clearTimeout(this.feedSwipeLockTimer);
       this.feedSwipeLockTimer = -1;
+    }
+    // 双 feed 常驻的转场/预挂载定时器一并清理
+    if (this.feedSettleTimer !== -1) {
+      clearTimeout(this.feedSettleTimer);
+      this.feedSettleTimer = -1;
+    }
+    if (this.otherFeedMountTimer !== -1) {
+      clearTimeout(this.otherFeedMountTimer);
+      this.otherFeedMountTimer = -1;
     }
   }
 
@@ -1261,13 +1289,19 @@ export struct HomeTab {
     return h;
   }
 
-  /** 窗口外占位块高度 = 区间 [from, to) 内卡高之和（卡间 space 由 Column 的 space 承担） */
+  /**
+   * 窗口外占位块高度 = 区间 [from, to) 内卡高之和 + 内部卡间 space。
+   * 2026-12-05 修复「滑动内容跳动」：Column({space}) 里 N 张真卡换成一个占位块时，
+   * 真卡段视觉总高 = Σ卡高 + (N−1)×Spacing.md，原实现只给 Σ卡高 → 每次窗口收缩
+   * 上方内容瞬间缩短 (N−1)×12vp（实测一次 72vp），Scroll 锚顶 → 视口内容整体上窜 = 跳动感。
+   * 占位块与两侧相邻 item 的 space 仍由 Column 的 space 承担（与原真卡段首尾对称），只补内部。
+   */
   private slotRangeHeight(useFollow: boolean, from: number, to: number): number {
     const pre: number[] = this.slotPrefixSums(useFollow);
     const last: number = pre.length - 1;
     const a: number = from >= 0 && from <= last ? pre[from] : 0;
     const b: number = to >= 0 && to <= last ? pre[to] : pre[last];
-    return Math.max(0, b - a);
+    return Math.max(0, b - a + Math.max(0, to - from - 1) * Spacing.md);
   }
 
   /**
@@ -1344,6 +1378,11 @@ export struct HomeTab {
     const tid: string = item.tid;
     const prev: number | undefined = this.slotHeightMap.get(tid);
     if (prev !== h) {
+      if (HSLOT_DIAG && prev !== undefined && Math.abs(h - prev) > 8) {
+        // HRST：已实测卡的高度被改写（图片降级/自愈/文字展开等）——占位块将随下次重组瞬变，跳动候选根因
+        hilog.info(0x0000, HSLOT_TAG,
+          'HRST tid=%{public}s prev=%{public}d real=%{public}d d=%{public}d', tid, Math.round(prev), Math.round(h), Math.round(h - prev));
+      }
       if (HSLOT_DIAG && prev === undefined) {
         // 首次实测：与「占位实际使用的估算值」（桶均值/结构公式）比对，量化占位高 ≠ 真卡高
         const est: number = this.estimateCardHeight(item);
@@ -2005,27 +2044,16 @@ export struct HomeTab {
     }
   }
 
-  /** v1.17 首页推荐/关注动态左右滑动转场（同收藏页分类 Tab 范式）：dir=-1 左侧页（推荐），dir=1 右侧页（关注动态）。
-   *  进出都从/向本侧平移，切换时旧视图滑出 + 新视图滑入，效果等同底部 Tab 的"推开"。
-   *  不加透明度，避免两页交错时透出背景显得生硬；两页互推更贴近原生分段切换。 */
-  private feedTabTransition(dir: number): TransitionEffect {
-    const x: string = dir < 0 ? '-100%' : '100%';
-    return TransitionEffect.asymmetric(
-      // 出现：从本侧滑入
-      TransitionEffect.translate({ x: x })
-        .animation({ duration: 300, curve: Curve.EaseOut }),
-      // 消失：向本侧滑出
-      TransitionEffect.translate({ x: x })
-        .animation({ duration: 280, curve: Curve.EaseInOut })
-    );
-  }
-
   private selectHomeFeed(feed: HomeFeed): void {
-    // 切走前记录当前 feed 浏览位置（数据各自常驻，无需另存内容）
+    // 切走前记录当前 feed 浏览位置（双视图常驻后位置本就在组件上，这里只作兜底记录）
     if (this.homeFeed === HomeFeed.Following) {
       this.folScrollY = this.homeScrollY;
     } else if (this.homeFeed === HomeFeed.Recommended) {
       this.recommendScrollY = this.homeScrollY;
+    }
+    // 转场动画期间忽略新切换（快速连点/连滑不再叠动画）
+    if (this.homeFeedSwitching) {
+      return;
     }
     const targetState: LoadState = feed === HomeFeed.Following ? this.folState : this.loadState;
     if (this.homeFeed === feed && targetState !== LoadState.Error) {
@@ -2035,31 +2063,119 @@ export struct HomeTab {
       this.openLogin();
       return;
     }
-    // 左右滑动转场：置位切换动画状态（旧视图滑出 / 新视图滑入），动画期间锁防重复触发
+    // 目标视图是否已在树上：未挂载（会话内首次进入该 feed）→ 只能瞬时切换。
+    // 因为"挂载"本身要建整页（列表 + 卡片），播滑入动画必然在首帧掉帧；
+    // 而此刻该 feed 还没有浏览记录（视图从未存在过），不存在位置恢复问题。
+    const targetMounted: boolean = feed === HomeFeed.Following ? this.folFeedMounted : this.recFeedMounted;
+    const justMount: boolean = !targetMounted;
+    const dir: number = feed === this.homeFeed ? 1 : (feed > this.homeFeed ? 1 : -1);
+    // 收口上一次未播完的转场（快速连切时不会叠两条动画）
+    this.clearFeedSettle();
     this.homeFeedSwitching = true;
-    this.firstHomeMount = false;
+    if (justMount) {
+      if (feed === HomeFeed.Following) {
+        this.folFeedMounted = true;
+      } else {
+        this.recFeedMounted = true;
+      }
+    } else {
+      // 已挂载：旧页原地待退场，新页从 dir 侧屏外进场（与 Index.switchTab 逐项同款）
+      this.prevHomeFeed = this.homeFeed;
+      this.feedInOffset = dir * 100;
+      this.feedOutOffset = 0;
+    }
     this.homeFeed = feed;
     this.errorMsg = '';
-    // 切 feed：沉浸判定基线随目标 feed 重置（恢复滚动位置的 scrollTo 由跳变保护兜底，不会误判方向）
+    // 切 feed：沉浸判定基线随目标 feed 重置
     this.recImmersiveSensor.resetBaseline();
     this.folImmersiveSensor.resetBaseline();
     if (feed === HomeFeed.Recommended) {
       if (this.recommendLoaded) {
-        // 已加载过：不重新拉取，直接恢复常驻内容与上次浏览位置（与关注动态一致）
-        this.restoreHomeScroll();
+        // 已加载过：双视图常驻 → 内容与滚动位置都在树上，直接可见，无需恢复定位
+        if (justMount) {
+          this.restoreHomeScroll();
+        }
       } else {
         // 首次进入或数据源已失效（换号/「仅关注吧」开关变化）：加载第一页（缓存秒开）
         this.loadHomeThreads();
       }
     } else if (this.folFeedLoaded) {
-      // 已加载过：不重新拉取，直接恢复常驻内容与浏览位置（关注动态内容随会话保留）
-      this.restoreHomeScroll();
+      // 已加载过：同上，常驻视图自带位置
+      if (justMount) {
+        this.restoreHomeScroll();
+      }
     } else {
       // 冷启动首次进入：自动加载
       this.loadFollowingThreads();
     }
-    // 外层滑动转场结束后复位切换锁（时长取转场 300ms 上限 + 余量）
-    setTimeout(() => { this.homeFeedSwitching = false; }, 400);
+    if (justMount) {
+      // 瞬时切换：不播位移动画（首帧构建成本不暴露），收口延长一帧等布局落定后解锁
+      this.scheduleFeedSettle(80);
+    } else {
+      this.getUIContext().animateTo(
+        { duration: 320, curve: curves.springMotion(0.72, 0.86) },
+        () => {
+          this.feedInOffset = 0;
+          this.feedOutOffset = -dir * 100;
+        }
+      );
+      // 动画收口：卸载退场页（改为隐藏）+ 复位位移（时长取动画的约 1.3 倍）
+      this.scheduleFeedSettle(420);
+    }
+  }
+
+  /** 转场收口：复位位移与退场页（快速连切时被下一次切换先行清掉） */
+  private clearFeedSettle(): void {
+    if (this.feedSettleTimer !== -1) {
+      clearTimeout(this.feedSettleTimer);
+      this.feedSettleTimer = -1;
+    }
+    this.prevHomeFeed = -1;
+    this.feedInOffset = 0;
+    this.feedOutOffset = 0;
+  }
+
+  /** 注册转场收口定时器（animateTo 无结束回调，与 Index.switchTab 同款用定时器兜底） */
+  private scheduleFeedSettle(delayMs: number): void {
+    if (this.feedSettleTimer !== -1) {
+      clearTimeout(this.feedSettleTimer);
+    }
+    this.feedSettleTimer = setTimeout(() => {
+      this.feedSettleTimer = -1;
+      this.prevHomeFeed = -1;
+      this.feedInOffset = 0;
+      this.feedOutOffset = 0;
+      this.homeFeedSwitching = false;
+    }, delayMs);
+  }
+
+  /** feed 视图可见性：当前页 + 正在退场的上一页可见，其余隐藏（Hidden 不绘制但保留状态与滚动位置） */
+  private feedVisibleOf(feed: number): Visibility {
+    return (this.homeFeed === feed || this.prevHomeFeed === feed) ? Visibility.Visible : Visibility.Hidden;
+  }
+
+  /** feed 视图横向位移百分比：当前页用 inOffset，退场页用 outOffset */
+  private feedOffsetOf(feed: number): number {
+    return this.homeFeed === feed ? this.feedInOffset : this.feedOutOffset;
+  }
+
+  /**
+   * 后台预挂载另一个 feed（2026-12-05）：首屏稳定后把另一个视图也挂到树上（隐藏），
+   * 让"会话内第一次切换"也能走纯位移路径。只在已登录时预挂关注流（未登录切过去会先弹登录）。
+   * 延时 1200ms：避开首屏加载/图片落地高峰，构建成本落在空闲窗口。
+   */
+  private scheduleOtherFeedMount(): void {
+    if (this.otherFeedMountTimer !== -1) {
+      clearTimeout(this.otherFeedMountTimer);
+    }
+    this.otherFeedMountTimer = setTimeout(() => {
+      this.otherFeedMountTimer = -1;
+      if (this.homeFeed === HomeFeed.Recommended && !this.folFeedMounted && this.loggedIn) {
+        this.folFeedMounted = true;
+      } else if (this.homeFeed === HomeFeed.Following && !this.recFeedMounted) {
+        this.recFeedMounted = true;
+      }
+    }, 1200);
   }
 
   /** 切回已加载 feed 时恢复上次浏览位置（内容渲染完成后再定位） */
@@ -2580,6 +2696,11 @@ export struct HomeTab {
    * 回查失败（数据已被刷新换血）宁可不跳转，也不能开成别的帖子。
    */
   private openThreadByTid(tid: string): void {
+    // 图片预览打开/飞行中（2026-12-06）：下层点击穿透兜底（关闭飞回期间飞行层纯视觉），
+    // 预览在场时列表卡片点击一律短路不开帖
+    if (this.previewBlocking) {
+      return;
+    }
     const t: string = tid.trim();
     if (t.length === 0) {
       this.getUIContext().getPromptAction().showToast({ message: '帖子信息暂不可用' });
@@ -3071,6 +3192,9 @@ export struct HomeTab {
         ]
       })
       .hitTestBehavior(HitTestMode.None)
+      // 2026-12-05 回归修复：双 feed 常驻给内容层加了 zIndex(1)，渐显带默认 0 会被盖住。
+      // 显式提到 10：高于 feed 内容(1)、低于悬浮顶栏按钮(15)。
+      .zIndex(10)
   }
 
   @Builder
@@ -3214,22 +3338,29 @@ export struct HomeTab {
   @Builder
   HomeFeedContent() {
     Stack({ alignContent: Alignment.TopStart }) {
-      // 推荐页 / 关注动态：两个独立视图按 homeFeed 条件渲染，TransitionEffect 驱动左右滑动转场
-      // （同收藏页"吧分类/自定义分类"切换范式：旧视图滑出 + 新视图滑入，互推效果）
-      if (this.homeFeed === HomeFeed.Recommended) {
+      // 推荐页 / 关注动态：**两个视图常驻**（一旦挂载就不再销毁），切换只做互推位移 ——
+      // 不再有「旧页销毁 + 新页首次构建」压在滑动首帧的问题（2026-12-05 切页无感）。
+      // 位移 / 层级 / 可见性口径与底部 Tab 切换（Index.switchTab）完全一致：
+      // 可见 = 当前页或正在退场的上一页；退场页保留到收口定时器到点（Hidden 保留状态与滚动位置）。
+      if (this.recFeedMounted) {
         Column() {
           this.RecommendedFeed()
         }
         .width('100%')
         .height('100%')
-        .transition(this.firstHomeMount ? TransitionEffect.IDENTITY : this.feedTabTransition(-1))
-      } else {
+        .translate({ x: `${this.feedOffsetOf(HomeFeed.Recommended)}%` })
+        .zIndex(this.homeFeed === HomeFeed.Recommended ? 1 : 0)
+        .visibility(this.feedVisibleOf(HomeFeed.Recommended))
+      }
+      if (this.folFeedMounted) {
         Column() {
           this.FollowingFeed()
         }
         .width('100%')
         .height('100%')
-        .transition(this.firstHomeMount ? TransitionEffect.IDENTITY : this.feedTabTransition(1))
+        .translate({ x: `${this.feedOffsetOf(HomeFeed.Following)}%` })
+        .zIndex(this.homeFeed === HomeFeed.Following ? 1 : 0)
+        .visibility(this.feedVisibleOf(HomeFeed.Following))
       }
 
       // 顶部满宽渐显带（进吧页 ForumsTab.TopFadeBand 同款照搬，2026-09-29）：

@@ -20,7 +20,7 @@ import { bundleManager, common, Want } from '@kit.AbilityKit';
 import { systemShare } from '@kit.ShareKit';
 import { uniformTypeDescriptor as utd } from '@kit.ArkData';
 import { pasteboard, BusinessError, deviceInfo } from '@kit.BasicServicesKit';
-import { display, curves, componentSnapshot, LengthMetrics } from '@kit.ArkUI';
+import { display, curves, componentSnapshot, LengthMetrics, UIContext } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
 import { TiebaService, ThreadDetailResult, HOT_RANK_PAGES } from '../service/TiebaService';
 import { ForumSignStore } from '../service/ForumSignStore';
@@ -121,7 +121,8 @@ const TIEBA_MARKET_URL: string = 'https://appgallery.huawei.com/app/detail?id=co
  */
 const SORT_ANIM_DURATION: number = 320;     // 对向平移时长（ms）：与首页 Tab 切换同值
 const SORT_ANIM_SETTLE: number = 420;       // 动画收口时刻（≈时长的 1.3 倍）：卸载旧页快照 + 复位位移
-const SORT_SKELETON_FADE: number = 150;     // 未命中缓存时骨架屏淡入时长（ms，不与滑入叠加）
+/** 起滑延后（ms，两帧）：先让退场快照层上屏（位图上传留余量），下一帧再换表 + 起滑 */
+const SORT_ANIM_KICK_DELAY: number = 32;
 /** Scroll 首项「顶栏让位」高度 vp：也即吧头块在 Scroll 内容坐标里的顶边。
  *  渲染层首个占位项必须与本值同源；旧页快照的裁剪边界（= 本值 + 吧头块实测高 − 当前滚动偏移）由它推出。 */
 const THREAD_LIST_HEADER_TOP_SPACE: number = 90;
@@ -265,7 +266,7 @@ interface SortDisplay {
   threads: ThreadItem[];
   page: number;
   hasMore: boolean;
-  /** Success / Empty = 直接上屏播入场；Loading = 未命中缓存，落骨架屏等网络 */
+  /** Success / Empty = 直接上屏播入场；Loading = 未命中缓存，旧页原地冻结等网络（不落骨架屏） */
   state: LoadState;
 }
 
@@ -669,8 +670,10 @@ struct ThreadList {
   private searchAutoTimer: number = -1;
   private lastScrollY: number = 0;
   @StorageLink('fontScale') fontScale: number = 1.0;
-  /** 页面可见时自增，强制组件重建使字号实时生效 */
+  /** 页面可见时自增，强制组件重建使字号实时生效（仅字号真变才自增，见 onPageShow） */
   @State fontSizeTick: number = 0;
+  /** 上次已应用的字号快照：onPageShow 比较用（2026-12-06 返回掉帧治理） */
+  private lastFontScaleApplied: number = 0;
   // 「列数调整」档位广播（2026-09-18，个性化 → 列数调整）：@Watch 回写本地档位 → 列数函数按新档返回并强制回到列表顶部
   // （离屏期间 @StorageLink 同步不重绘，故用 tick + 本地 @State 兜底，同 fontTick 范式）
   @StorageLink('columnModeTick') @Watch('onColumnModeTick') columnModeTick: number = 0;
@@ -714,9 +717,23 @@ struct ThreadList {
   private pushingToGoodPage: boolean = false;
 
   onPageShow(): void {
+    // P0-2 归因打点（2026-12-06）：返回本页时复位帧统计页面上下文——此前缺这一行，从帖子返回后的
+    // 吧主页帧统计全被错归到 ThreadDetail 头上（真机日志 ThreadDetail 152 条 / ThreadList 仅 3 条）。
+    PerfTrace.setPage('ThreadList');
     // 从精选分类页等二级页返回本页：复位 push 目标标记（本页 onPageShow 只在回栈可见时触发）
     this.pushingToGoodPage = false;
-    this.fontSizeTick++;
+    // 2026-12-06（返回掉帧治理）：仅字号真正变化时才自增强制重建。
+    // 原无条件 ++ = 每次从帖子返回都整页 build 重跑，与「返回后立刻滑动」的滚动帧竞争
+    //（真机实证：上百楼帖深滑后退出，返回后第 1s 75 次图片解码 + 37 个请求，出现 150ms 级巨帧）。
+    if (this.fontScale !== this.lastFontScaleApplied) {
+      this.lastFontScaleApplied = this.fontScale;
+      this.fontSizeTick++;
+    }
+    // 2026-12-06（转场保护窗）：pop 退场转场（系统默认 ~606ms）的 finalize 帧固定掉 100~220ms
+    //（真机实测所有大帧都精确落在「finish out page transition」时刻，差 1~5ms）。
+    // 此窗口内冻结窗口推进 + 暂缓整卡预载，让用户「退出后立刻滑」的帧预算不与转场叠加。
+    PerfTrace.notePageTransition();
+    this.armTransitionGuard();
   }
 
   /** 退页清理尾部提示延时器：避免定时回调落到已销毁组件（@State 写入告警 / 空引用） */
@@ -739,6 +756,10 @@ struct ThreadList {
       clearTimeout(this.sortSettleTimer);
       this.sortSettleTimer = -1;
     }
+    if (this.sortKickTimer !== -1) {
+      clearTimeout(this.sortKickTimer);
+      this.sortKickTimer = -1;
+    }
     if (this.goodPressTimer !== -1) {
       clearTimeout(this.goodPressTimer);
       this.goodPressTimer = -1;
@@ -750,6 +771,11 @@ struct ThreadList {
     if (this.listPrefetchTimer !== -1) {
       clearTimeout(this.listPrefetchTimer);
       this.listPrefetchTimer = -1;
+    }
+    // 转场保护窗补推进定时器
+    if (this.transitionGuardTimer !== -1) {
+      clearTimeout(this.transitionGuardTimer);
+      this.transitionGuardTimer = -1;
     }
     this.cancelSearchTimers();
   }
@@ -787,6 +813,29 @@ struct ThreadList {
   private sortAnimUntil: number = 0;
   // 过场收口定时器：动画结束后卸载旧页快照并复位位移（快速连切时先清掉上一个）
   private sortSettleTimer: number = -1;
+  // 起滑延后定时器（2026-12-05）：换表后延一帧再 animateTo，让首帧构建不与动画抢帧
+  private sortKickTimer: number = -1;
+  /**
+   * 冷加载等待态（2026-12-05）：目标档没缓存时，旧列表与旧页快照原地冻结等网络，数据到达再走双页过场。
+   * true 期间旧页层不渲染（屏上就是同一份旧列表，双层叠着会在卡片缝隙里透出重影），
+   * 触底追加 / 下拉刷新一律短路（此刻 page 仍停在 1）。
+   */
+  @State private sortLoading: boolean = false;
+  /**
+   * 旧页快照的取材方式（2026-12-05）：true = 已用 `region` 裁成列表区（渲染时直接摆位）；
+   * false = 整屏快照（含吧头，渲染时由裁剪容器切掉顶部 exitClipTop）。
+   * 两条路都能得到同一份"列表区旧页"，区别只在是否依赖 region 的坐标校验。
+   */
+  @State private exitSnapshotCropped: boolean = false;
+  /** 旧页快照的像素尺寸换算成 vp（2026-12-05）：按 1:1 摆位，杜绝 Cover 拉伸带来的 t=0 跳动 */
+  @State private exitSnapshotW: number = 0;
+  @State private exitSnapshotH: number = 0;
+  /**
+   * 起滑前的「列表渲染规则冻结档」（2026-12-05）：-1 = 跟随 selectedSort。
+   * 点击那一刻 selectedSort 立即变（tab 高亮要跟手），但列表内容要等到 kick 帧才换；
+   * 中间这 1~2 帧若按新档规则重排（精选档不分置顶块），旧列表会先自己跳一下再起滑 —— 正是要消除的闪。
+   */
+  private sortRuleSort: number = -1;
   // tab 按压回弹：点击瞬间缩一下再弹回，增强切换按键手感
   @State pressedTab: number = -1;
   private pulseTimer: number = -1;
@@ -1048,6 +1097,9 @@ struct ThreadList {
     this.captureExitSnapshot();
     // ③ 方向：目标 tab 在右侧（索引增大）→ 新页自右侧进入、旧页向左滑出，反向则相反
     this.enterDir = sort > this.selectedSort ? 1 : -1;
+    // 列表渲染规则冻结为旧档：selectedSort 立刻变（tab 高亮跟手），列表内容要到 kick 帧才换；
+    // 中间 1~2 帧若按新档规则重排（精选档不分置顶块），旧列表会先自己跳一下再起滑。
+    this.sortRuleSort = this.selectedSort;
     this.selectedSort = sort;
     this.page = 1;
     this.hasMore = true;
@@ -1140,6 +1192,8 @@ struct ThreadList {
   aboutToAppear(): void {
     // P0-2 归因打点：吧主页是本轮报告里覆盖设备数最多的一页，进入即登记页面上下文
     PerfTrace.setPage('ThreadList');
+    // 首次渲染已按当前字号完成，记录快照供 onPageShow 比较（避免首帧多一次强制重建）
+    this.lastFontScaleApplied = this.fontScale;
     this.initLatestSortModeThenLoad();
   }
 
@@ -1214,6 +1268,11 @@ struct ThreadList {
   private openThread(tid: string): void {
     // 左右滑切排序期间锁点按：滑动抬指时手势仲裁仍可能给卡片派发 click，这里直接短路防误开帖
     if (this.swipeLock) {
+      return;
+    }
+    // 图片预览打开/飞行中（2026-12-06）：下层点击穿透兜底（关闭飞回期间飞行层纯视觉），
+    // 预览在场时列表卡片点击一律短路不开帖
+    if (this.feedPreviewCtl.isBlocking()) {
       return;
     }
     if (tid.length === 0) {
@@ -1836,6 +1895,14 @@ struct ThreadList {
     return this.selectedSort === 1 ? this.latestSortMode : this.selectedSort;
   }
 
+  /**
+   * 列表「渲染规则」采用的排序档（置顶块是否拆分等）：起滑前冻结为旧档（见 sortRuleSort），
+   * 其余时刻跟随 selectedSort。数据侧（请求 / 缓存 key）仍用 selectedSort，二者不能混。
+   */
+  private sortRule(): number {
+    return this.sortRuleSort >= 0 ? this.sortRuleSort : this.selectedSort;
+  }
+
   /** 「最新」档子排序标签（顶栏钮无障碍描述 / toast 共用） */
   private latestSortLabel(): string {
     return this.latestSortMode === 0 ? '按回复时间排序' : '按发帖时间排序';
@@ -1903,7 +1970,7 @@ struct ThreadList {
    * 置顶卡作为瀑布流的**普通格子**渲染（不拉伸，自然高度）。
    */
   private waterFlowThreads(): ThreadItem[] {
-    if (this.selectedSort === 2) {
+    if (this.sortRule() === 2) {
       return this.threads;
     }
     // 复用置顶 / 普通拆分缓存（语义等价：isTop===true 全量后接 isTop!==true 全量），
@@ -2098,18 +2165,77 @@ struct ThreadList {
   }
 
   /**
-   * 收口排序过场：清掉收口定时器 → 位移归零 → 释放旧页快照。
-   * 快速连切时先调用（上一次动画可能正跑到一半），复位后再由 `applySortDisplay` 摆新起点。
+   * 只停掉上一轮未播完 / 未起滑的过场定时器，**不动旧页快照与位移**。
+   * 冷加载等待态要用它：既不能让上一轮的 animateTo 迟到生效，又必须把旧页快照留给第二段过场。
    */
-  private clearSortSettle(): void {
+  private clearSortTimers(): void {
     if (this.sortSettleTimer !== -1) {
       clearTimeout(this.sortSettleTimer);
       this.sortSettleTimer = -1;
     }
+    // 起滑延后定时器一并清掉（连切时不能让上一轮的 animateTo 迟到生效）
+    if (this.sortKickTimer !== -1) {
+      clearTimeout(this.sortKickTimer);
+      this.sortKickTimer = -1;
+    }
+  }
+
+  /**
+   * 收口排序过场：清掉定时器 → 位移归零 → 释放旧页快照。
+   * 快速连切时先调用（上一次动画可能正跑到一半），复位后再由 `applySortDisplay` 摆新起点。
+   */
+  private clearSortSettle(): void {
+    this.clearSortTimers();
     this.inOffset = 0;
     this.outOffset = 0;
     this.exitSnapshot = null;
     this.exitClipTop = 0;
+    this.sortLoading = false;
+    // 冻结的渲染规则一并放开：此时 selectedSort 已是目标档，内容与规则同步跟随它
+    this.sortRuleSort = -1;
+  }
+
+  /**
+   * 起滑（延后一帧，2026-12-05 两轮治理）：
+   * ① 「切页顿一下」：整表换血的首帧构建成本很高，若与 animateTo 同帧，动画第一帧就被构建吃满；
+   * ② 「切页闪一下」（本轮）：换表若发生在点击那一帧，退场快照层是**同一帧**才创建的新节点，
+   *    `Image(PixelMap)` 的位图上传赶不上，屏幕会先空 1~2 帧（只有底色）再开始滑。
+   * 故 **换表 + 回顶 + 摆起点 + 起滑整体挪进这一帧**：
+   * 点击那一帧只挂快照（屏上内容与快照像素一致，用户看不出任何变化），
+   * 下一帧再一次性完成换表与起滑，快照必定已经在屏上。
+   */
+  private kickSortAnimation(dir: number, d: SortDisplay): void {
+    if (this.sortKickTimer !== -1) {
+      clearTimeout(this.sortKickTimer);
+    }
+    this.sortKickTimer = setTimeout(() => {
+      this.sortKickTimer = -1;
+      // ① 新页先无动画推到对侧整屏外 —— 放在任何可能引发可见变化的操作之前，
+      //    中途即便插进来一帧，也只会看到「列表已出屏 + 旧页层在位」。
+      this.inOffset = dir * 100;
+      this.outOffset = 0;
+      // ② 回顶：此刻列表不可见（新页在屏外、旧页层盖着旧画面）
+      this.listScroller.scrollTo({ xOffset: 0, yOffset: 0 });
+      // ③ 换表：冻结的渲染规则同步放开，新内容与新档规则在同一帧生效
+      this.sortRuleSort = -1;
+      this.threads = d.threads;
+      this.loadState = d.state;
+      // ④ 起滑：起点（±100）与本调用同处一个任务，animateTo 以此为起点
+      this.getUIContext().animateTo(
+        { duration: SORT_ANIM_DURATION, curve: curves.springMotion(0.72, 0.86) },
+        () => {
+          this.inOffset = 0;
+          this.outOffset = -dir * 100;
+          this.skeletonOpacity = 0;
+        }
+      );
+      // 短列表兜底补页：换表被推迟到本帧，loadThreads 尾部的 autoLoadMore 看到的还是旧列表，这里补一次
+      if (this.hasMore && this.threads.length > 0 && this.threads.length < 8) {
+        this.autoLoadMore();
+      }
+      // 动画收口：卸载旧页快照 + 复位位移（快速连切时会被下一次切换先行清掉）
+      this.scheduleSortSettle();
+    }, SORT_ANIM_KICK_DELAY);
   }
 
   /**
@@ -2137,18 +2263,20 @@ struct ThreadList {
    * 旧页会在动画中途才冒出来（闪一下，比不做更糟）。同步截图取的是上一帧已渲染的成品，
    * 不触发重新布局、不改动任何几何，耗时在点击这一帧内消化。
    *
-   * 裁剪（2026-09-12）：位移只作用于列表区、吧头是静止的，若旧页快照仍带着吧头，旧页滑出时吧头会跟着滑。
-   * 故按 `SnapshotOptions.region` 把吧头顶部裁掉 —— 边界 y = 「顶栏让位 + 吧头块高 − 当前滚动偏移」，
-   * 即吧头块底边在 Scroll 视口里的位置；快照层再按同一个值下移，正好落在列表区上（见旧页 Image 层）。
-   * 该值 ≤ 0（吧头已滚出屏幕上方）或吧头高尚未测到 → 不裁，整屏即列表内容，与调整前行为一致。
-   * region 的四个值单位是 **px**（vp2px），且取值必须落在组件矩形内，故对宽高做了保护。
+   * 裁剪（2026-09-12 / 2026-12-05 两版）：位移只作用于列表区、吧头是静止的，旧页快照若带着吧头，
+   * 旧页滑出时吧头会跟着滑 —— 必须把快照顶部裁到列表区顶边（边界 y = 吧头块底边在 Scroll 视口里的位置）。
    *
-   * 失败（组件未就绪 / 平台不支持）时静默降级为 null —— 过场退化成"只有新页滑入"，功能不受影响。
+   * **2026-12-05 修正「旧页从来没出现过」**：原实现只有 region 一条路，而 region 四边必须是 px 且
+   * **严格落在组件矩形内**（SDK 文档：取值 [0, 组件宽/高]，越界直接抛 401 参数校验失败），
+   * `vp2px()` 又是四舍五入 —— 只要多出 1px 就整条失败、旧页快照恒为 null（只剩新页单边滑入）。
+   * 现改为两级取材：
+   *   ① region 版：数值全部内缩 1px，成功则快照本身即列表区（渲染层直接摆位）；
+   *   ② 兜底整屏版：不带 region 再截一次（绕开唯一会抛 401 的坐标校验），吧头由渲染层的
+   *      裁剪容器切掉（几何见 ThreadListContent 的旧页层）。
+   * 两条都失败时静默降级为 null —— 过场退化成"只有新页滑入"，动画本身不消失。
    */
   private captureExitSnapshot(): void {
     // 裁剪边界：吧头块底边在滚动视口里的 y（vp）。吧头高未测到时不裁，避免旧页内容整体错位。
-    // 单列 / 多列同款：多列档的吧头由「等量反向位移」抵消（见吧头 FlowItem），转场中同样静止，
-    // 故旧页快照同样要裁掉吧头 —— 否则旧页滑出时吧头会跟着滑，与静止的新页吧头重叠。
     // 下拉刷新（2026-09-22）后：容器在 Refresh 内、拖移 90vp 到页 90，内容让位由 margin 承担 →
     // 容器局部坐标里首项即吧头，裁剪边界 = 「吧头块底边 − 滚动偏移」
     const listTop: number = this.headerBlockH
@@ -2156,33 +2284,88 @@ struct ThreadList {
     const clipTop: number = (this.headerBlockH > 0 && this.viewportH > 0)
       ? Math.max(0, Math.min(listTop, this.viewportH)) : 0;
     this.exitClipTop = clipTop;
-    try {
-      if (clipTop > 0 && this.viewportW > 0) {
-        const ui = this.getUIContext();
-        // region 四边均为 px，且必须落在 [0, 组件宽/高] 区间内（否则截图报错）
+    this.exitSnapshot = null;
+    this.exitSnapshotCropped = false;
+    this.exitSnapshotW = 0;
+    this.exitSnapshotH = 0;
+    const ui = this.getUIContext();
+    // ① region 版：坐标一律 floor 后再内缩 1px，保证严格落在组件矩形内
+    if (clipTop > 0 && this.viewportW > 0 && this.viewportH > 0) {
+      const right: number = Math.max(1, Math.floor(ui.vp2px(this.viewportW)) - 1);
+      const bottom: number = Math.max(1, Math.floor(ui.vp2px(this.viewportH)) - 1);
+      const top: number = Math.min(bottom - 1, Math.max(0, Math.floor(ui.vp2px(clipTop))));
+      if (top < bottom - 1 && right > 0) {
         const region: componentSnapshot.SnapshotRegion = {
-          left: 0,
-          top: ui.vp2px(clipTop),
-          right: ui.vp2px(this.viewportW),
-          bottom: ui.vp2px(this.viewportH)
+          left: 0, top: top, right: right, bottom: bottom
         };
-        const options: componentSnapshot.SnapshotOptions = { region: region };
-        this.exitSnapshot = componentSnapshot.getSync(THREAD_SCROLL_SNAPSHOT_ID, options);
-        console.info(`[SORT] exit snapshot captured clipTop=${clipTop} headerH=${this.headerBlockH}`);
-      } else {
-        // 吧头不在屏内（或尚未测到）：整屏都是列表内容，无需裁剪
-        this.exitSnapshot = componentSnapshot.getSync(THREAD_SCROLL_SNAPSHOT_ID);
-        console.info(`[SORT] exit snapshot captured (full) clipTop=${clipTop} headerH=${this.headerBlockH}`);
+        const cropped: image.PixelMap | null = this.snapshotOnce(ui, { region: region });
+        if (cropped !== null) {
+          this.exitSnapshot = cropped;
+          this.exitSnapshotCropped = true;
+          this.noteExitSnapshotSize(ui, cropped);
+          console.info(`[SORT] exit snapshot region ok clipTop=${clipTop} headerH=${this.headerBlockH}`);
+        }
       }
-    } catch (e) {
-      // 截图不可用（组件未就绪 / 平台限制）：降级为"只有新页滑入"，并在日志里留下线索
-      this.exitSnapshot = null;
-      console.warn(`[SORT] exit snapshot failed: ${(e as BusinessError).message ?? e}`);
+    }
+    // ② 兜底整屏版：不带 region（避开 401 坐标校验），顶部吧头交给渲染层裁
+    if (this.exitSnapshot === null) {
+      const full: image.PixelMap | null = this.snapshotOnce(ui);
+      if (full !== null) {
+        this.exitSnapshot = full;
+        this.exitSnapshotCropped = false;
+        this.noteExitSnapshotSize(ui, full);
+        console.info(`[SORT] exit snapshot full ok clipTop=${clipTop} headerH=${this.headerBlockH}`);
+      } else {
+        console.warn('[SORT] exit snapshot unavailable -> 单边滑入（无退场页）');
+      }
     }
   }
 
   /**
-   * 排序数据上屏（唯一入口）：**同一帧**完成「替换数据 + 回顶 + 双页对向起滑」。
+   * 记下旧页快照的显示尺寸（px → vp）。
+   * 渲染层按这个尺寸 1:1 摆位（`ImageFit.Fill` + 原生尺寸），不再用 Cover 拉伸到 viewportH ——
+   * 整屏兜底那条路位图可能带上 expandSafeArea 的额外高度，Cover 会缩放/裁剪，t=0 就会出现
+   * "旧页跳一下"的闪感。取不到信息时置 0，渲染层回落旧口径（Cover + 计算高度）。
+   */
+  private noteExitSnapshotSize(ui: UIContext, snap: image.PixelMap): void {
+    try {
+      const info: image.ImageInfo = snap.getImageInfoSync();
+      this.exitSnapshotW = ui.px2vp(info.size.width);
+      this.exitSnapshotH = ui.px2vp(info.size.height);
+    } catch (e) {
+      this.exitSnapshotW = 0;
+      this.exitSnapshotH = 0;
+    }
+  }
+
+  /**
+   * 取一次组件快照，两种取法依次尝试、都不抛：
+   *   ① `UIContext.getComponentSnapshot()`（官方推荐：全局 API 存在「UI 上下文不明确」的问题，
+   *      本页在 Navigation 内、又有多条路由，正是该问题的典型场景）；
+   *   ② 全局 `componentSnapshot`（个别版本 UIContext 实例未就绪时的退路）。
+   * 返回 null = 两条都失败，由调用方降级为单边滑入。
+   */
+  private snapshotOnce(ui: UIContext, options?: componentSnapshot.SnapshotOptions): image.PixelMap | null {
+    try {
+      const cs = ui.getComponentSnapshot();
+      return options !== undefined
+        ? cs.getSync(THREAD_SCROLL_SNAPSHOT_ID, options)
+        : cs.getSync(THREAD_SCROLL_SNAPSHOT_ID);
+    } catch (e) {
+      console.warn(`[SORT] snapshot(uicontext) failed: ${(e as BusinessError).message ?? e}`);
+    }
+    try {
+      return options !== undefined
+        ? componentSnapshot.getSync(THREAD_SCROLL_SNAPSHOT_ID, options)
+        : componentSnapshot.getSync(THREAD_SCROLL_SNAPSHOT_ID);
+    } catch (e) {
+      console.warn(`[SORT] snapshot(global) failed: ${(e as BusinessError).message ?? e}`);
+    }
+    return null;
+  }
+
+  /**
+   * 排序数据上屏（唯一入口）：分两帧完成「挂旧页 → 替换数据 + 回顶 + 双页对向起滑」。
    *
    * 与首页 `switchTab` 逐项同款：新页先无动画摆到对侧（`inOffset = dir * 100`）、旧页快照摆在
    * 原位（`outOffset = 0`），紧接着在同一个调用栈里 `animateTo` —— 新页归零、旧页跑到反侧，
@@ -2190,9 +2373,13 @@ struct ThreadList {
    * 位移只作用在「列表区」这一层（吧头、顶栏、底栏静止），旧页来自 `captureExitSnapshot`
    * （点击那一刻的列表区），所以它的内容与滚动位置天然正确。
    *
-   * 未命中缓存（`state = Loading`）时改落骨架屏：不走双页过场（半透明骨架块与旧页叠映反而脏），
-   * 直接收口过场 + 骨架屏轻淡入，等网络返回再走双页过场。
-   * 换排序 = 换内容集，列表同步无动画回顶（保留旧偏移对新排序没有意义）。
+   * **本帧不换表**（2026-12-05 第二轮）：只让旧页层上屏，换表/回顶/起滑由 `kickSortAnimation`
+   * 在下一帧统一执行 —— 否则快照层与换表落在同一帧，位图上传赶不上会出现 1~2 帧空白（"闪一下刷新"）。
+   *
+   * 未命中缓存（`state = Loading`）时**不落骨架屏、也不放掉旧页**：旧列表与旧页快照原地冻结等网络，
+   * 数据到达时按到达那一刻重截一次快照，再走双页过场（2026-12-05：原实现会 clearSortSettle() 丢掉快照，
+   * 导致网络返回后只剩新页滑入 —— 正是「新页进场、旧页没退场」）。
+   * 换排序 = 换内容集，列表无动画回顶（回顶在 kick 里做，此刻列表不可见）。
    */
   private applySortDisplay(d: SortDisplay): void {
     // 竞态：数据归属键已不是当前档（快速连点 / 最新档内子档切换 / 热门↔按回复时间切换），丢弃
@@ -2202,33 +2389,31 @@ struct ThreadList {
     this.page = d.page;
     this.hasMore = d.hasMore;
     if (d.state === LoadState.Loading) {
-      // 未命中缓存：收口过场（旧页不再需要）+ 骨架屏轻淡入，等网络返回再对向平移
-      this.clearSortSettle();
-      this.threads = [];
-      this.loadState = LoadState.Loading;
-      this.contentOpacity = 0;
-      this.getUIContext().animateTo({ duration: SORT_SKELETON_FADE, curve: Curve.EaseOut }, () => {
-        this.skeletonOpacity = 1;
-      });
+      // 冷加载：**旧列表与旧页快照原地冻结**，只停上一轮定时器并把位移归零。
+      // 不能在这里 clearSortSettle()（那会把快照一起丢掉，网络返回后的第二段就只剩新页滑入），
+      // 也不落骨架屏（那会盖掉旧页，用户看到的是"旧页没了"）。加载期间旧页层不渲染，避免双份重影。
+      this.clearSortTimers();
+      this.inOffset = 0;
+      this.outOffset = 0;
+      this.sortLoading = true;
+      console.info(`[SORT] cold load: keep exit page (snapshot=${this.exitSnapshot !== null})`);
       return;
     }
     const dir: number = this.enterDir !== 0 ? this.enterDir : 1;
     this.enterDir = 0;
-    this.threads = d.threads;
-    this.loadState = d.state;
-    this.listScroller.scrollTo({ xOffset: 0, yOffset: 0 });
-    // 起点态（无动画赋值）：新页在对侧整屏外、旧页快照留原位待退场 —— 与首页 switchTab 写法一致
-    this.inOffset = dir * 100;
+    // 冷加载等到数据：旧列表还在屏上 → 按「现在」重截一次（等待期间可能滚动过 / 静默刷新换过内容）
+    if (this.sortLoading) {
+      this.sortLoading = false;
+      this.captureExitSnapshot();
+    }
+    // 这一帧只让退场快照层先上屏（屏上内容与快照像素一致，观感零变化）；
+    // 「换表 + 回顶 + 摆起点 + 起滑」整体推到下一帧，见 kickSortAnimation（消除换表帧的空白闪）。
+    // **不因"快照缺失"而跳过位移**：旧页没有时仍走单边滑入（新页进、旧页不存在），
+    // 动画绝不会只剩淡入（2026-12-05 教训：给缺失态加"原地淡入"兜底会让整个过场直接消失）。
     this.outOffset = 0;
     this.contentOpacity = 1;
-    this.sortAnimUntil = Date.now() + SORT_ANIM_SETTLE;
-    this.getUIContext().animateTo({ duration: SORT_ANIM_DURATION, curve: curves.springMotion(0.72, 0.86) }, () => {
-      this.inOffset = 0;
-      this.outOffset = -dir * 100;
-      this.skeletonOpacity = 0;
-    });
-    // 动画收口：卸载旧页快照 + 复位位移（快速连切时会被下一次切换先行清掉）
-    this.scheduleSortSettle();
+    this.sortAnimUntil = Date.now() + SORT_ANIM_SETTLE + SORT_ANIM_KICK_DELAY;
+    this.kickSortAnimation(dir, d);
   }
 
   /**
@@ -2299,7 +2484,7 @@ struct ThreadList {
       }
     }
     if (this.enterDir !== 0) {
-      // 排序切换未命中缓存：落骨架屏（轻淡入）等网络返回，返回后由 applySortDisplay 滑入
+      // 排序切换未命中缓存：**旧页原地冻结**等网络（不落骨架屏，见 applySortDisplay 注释），返回后滑入
       this.applySortDisplay({
         key: myKey, threads: [], page: this.page, hasMore: true, state: LoadState.Loading,
       });
@@ -2309,6 +2494,7 @@ struct ThreadList {
       this.inOffset = 0;
       this.outOffset = 0;
       this.exitSnapshot = null;
+      this.sortLoading = false;
       // 每次加载重置过渡透明度：骨架屏覆盖、内容透明，等待淡入
       this.contentOpacity = 0.0;
       this.skeletonOpacity = 1.0;
@@ -2535,7 +2721,9 @@ struct ThreadList {
    *               立即浮出 loading，失败给出可点重试。
    */
   async loadMore(silent: boolean = false): Promise<void> {
-    if (this.loadingMore || !this.hasMore) {
+    // 冷加载等待态：page 仍停在 1、hasMore 已被本次切换置 true，此刻追加会把「新档第 2 页」
+    // 串到旧列表上（等第 1 页到达再整表替换时会丢失），直接短路。
+    if (this.sortLoading || this.loadingMore || !this.hasMore) {
       return;
     }
     this.loadingMore = true;
@@ -2671,6 +2859,17 @@ struct ThreadList {
   private readonly SLOT_KEEP: number = 15;
   /** 首屏初始挂载数 */
   private readonly SLOT_INITIAL: number = 12;
+  /** 滚动期间窗口到达推进条件但被转场保护窗冻结：置位后由停歇防抖点/保护窗定时器补推进 */
+  private pendingSlotAdvance: boolean = false;
+  /**
+   * 2026-12-06（转场保护窗）：页面转场（系统默认 ~606ms）期间冻结窗口推进。
+   * 保护窗时长取 650ms（606 + 余量）；窗内用户滑 1~2 卡由旧窗口 ±SLOT_BUFFER 缓冲兜住。
+   */
+  private readonly PAGE_GUARD_MS: number = 650;
+  /** 保护窗截止时刻（0 = 无保护）；见 armTransitionGuard */
+  private transitionGuardUntil: number = 0;
+  /** 保护窗结束补推进的定时器句柄 */
+  private transitionGuardTimer: number = -1;
   /** 窗口起始/结束索引（含端点）。@State：仅窗口移动时触发重建，重建范围被 key 稳定性摊薄 */
   @State private slotStart: number = 0;
   @State private slotEnd: number = 11;
@@ -2826,6 +3025,11 @@ struct ThreadList {
    *  v3（2026-09-30 与首页同口径）：贴边后一次扩到 ±SLOT_EXTEND 给足余量（否则退化成每帧推进），
    *  越过 ±SLOT_KEEP 才收缩（卸载滞后，回滑路径上刚看过的卡零重建）。 */
   private slotUpdateWindow(atY: number): void {
+    // 2026-12-06（转场保护窗）：转场期间冻结推进——窗口创建/挂图/预载不得与转场 finalize 帧
+    //（实测 100~220ms）叠加；保护窗结束时 armTransitionGuard 的定时器会按最新位置补一次推进。
+    if (Date.now() < this.transitionGuardUntil) {
+      return;
+    }
     const list: ThreadItem[] = this.slotList();
     const n: number = list.length;
     if (n === 0 || this.viewportH <= 0) {
@@ -2885,6 +3089,26 @@ struct ThreadList {
     this.slotEnd = this.SLOT_INITIAL - 1;
   }
 
+  /**
+   * 2026-12-06（转场保护窗）：onPageShow 起开启保护窗并挂一个结束定时器。
+   * 窗内 slotUpdateWindow 冻结（见该函数首行）；结束时按最新滚动位置补一次推进，
+   * 把「5 张新卡创建 + 挂图 + 预载」整体挪到转场 finalize 帧之后。
+   */
+  private armTransitionGuard(): void {
+    this.transitionGuardUntil = Date.now() + this.PAGE_GUARD_MS;
+    if (this.transitionGuardTimer !== -1) {
+      clearTimeout(this.transitionGuardTimer);
+    }
+    this.transitionGuardTimer = setTimeout(() => {
+      this.transitionGuardTimer = -1;
+      this.transitionGuardUntil = 0;
+      // 单列档才走窗口推进；多列档列分桶全量渲染无需补
+      if (this.threadColumns() === 1) {
+        this.slotUpdateWindow(PrefetchGate.absoluteY(this.listScroller));
+      }
+    }, this.PAGE_GUARD_MS);
+  }
+
   /** 卡片进入/离开视野登记（WaterFlow 与单列 Scroll 两分支的 ThreadCard 均挂） */
   private onCardListVisible(tid: string, isVisible: boolean): void {
     const idx: number = this.visibleTids.indexOf(tid);
@@ -2924,6 +3148,14 @@ struct ThreadList {
     }
     this.listSwipeTimer = setTimeout(() => {
       this.listSwipeTimer = -1;
+      // 2026-12-06（顿挫治理）：停歇即补窗口推进（滚动活跃期被冻结的那次）。
+      // 手指已停 300ms，重建不打断手感；转场保护窗内（slotUpdateWindow 首行）仍会二次冻结。
+      if (this.pendingSlotAdvance) {
+        this.pendingSlotAdvance = false;
+        if (this.threadColumns() === 1) {
+          this.slotUpdateWindow(PrefetchGate.absoluteY(this.listScroller));
+        }
+      }
       // 方案二（2026-09-28 停歇预取降档）：量化发现每次停歇预取 3 帖 = [TD] 解码 400-700ms×3
       // + 一串 [ENRICH] profile 网络回调，与用户继续滑动抢主线程，深层表现为约每 10s 一次
       // 150-320ms 停顿。列表超过 100 条后降为只预取最近 1 帖（浅层维持 3 不变，极速开启语义不变）。
@@ -2953,10 +3185,26 @@ struct ThreadList {
     }, 800);
   }
 
+  /** 2026-12-06（顿挫定位）：滚动帧序列上一帧的时刻/位置，用于检测帧间停顿 */
+  private lastScrollFrameAt: number = 0;
+  private lastScrollFrameY: number = 0;
+
   private onListScroll(_x: number, _y: number): void {
     // P0-2 归因打点：只记时间戳，供 FSTAT 判定「本窗口是否在滚动」
     PerfTrace.noteScroll();
     const atY: number = PrefetchGate.absoluteY(this.listScroller);
+    // 2026-12-06（顿挫定位）：连续两帧 onScroll 间隔 > 60ms = 滚动被卡住一次（fling 中回调由滚动驱动，
+    // 间隔拉大即该段时间内主线程没在推进滚动）。打出当时的窗口/沉浸/保护窗状态，与其它打点对齐归因。
+    const nowMs: number = Date.now();
+    // 60~500ms 才算「同一段滚动内的停顿」；> 500ms 视为用户停顿后重新起滑，不报
+    if (this.lastScrollFrameAt > 0 && nowMs - this.lastScrollFrameAt > 60 && nowMs - this.lastScrollFrameAt < 500) {
+      console.info(`[TLSTALL] gap=${nowMs - this.lastScrollFrameAt} dY=${Math.round(atY - this.lastScrollFrameY)}`
+        + ` atY=${Math.round(atY)} imm=${this.immersiveHidden ? 1 : 0}`
+        + ` guard=${nowMs < this.transitionGuardUntil ? 1 : 0} pend=${this.pendingSlotAdvance ? 1 : 0}`
+        + ` win=${this.slotStart}..${this.slotEnd} n=${this.normalThreads().length}`);
+    }
+    this.lastScrollFrameAt = nowMs;
+    this.lastScrollFrameY = atY;
     this.lastScrollY = atY;
     // 图片直开预览（2026-12-04）：飞回跟随——关闭/打断 morph 期间滚动时，飞行图贴住格子一起走
     this.feedPreviewCtl.notifyScroll(atY);
@@ -3014,6 +3262,8 @@ struct ThreadList {
     }
     this.immersiveHidden = hidden;
     this.listImmersiveSensor.setHidden(hidden);
+    // 2026-12-06（顿挫定位）：沉浸翻转 = 整页 build 重跑 + 180ms 动画，滚动中触发即为一次「卡一下」候选
+    console.info(`[TLIMM] hidden=${hidden ? 1 : 0} atY=${Math.round(this.lastScrollY)}`);
   }
 
   /** 复位沉浸判定（进出搜索态等）：清基线 + 恢复显示 */
@@ -3402,20 +3652,41 @@ struct ThreadList {
     Stack({ alignContent: Alignment.TopStart }) {
       // 排序切换过场·旧页层（对应首页 switchTab 的"退场页"）：点击那一刻同步截下的**列表区**内容，
       // 在新页滑入的同时向反侧整屏滑出 —— 两页相接移动，即"两个界面仿佛连着"的来源。
-      // 快照已按吧头底边裁过（见 captureExitSnapshot），故这里下移 exitClipTop、高度收到列表区，
-      // 与同样只含列表区的新页严格对齐；吧头在这层上方静止不动。
-      // 收口（SORT_ANIM_SETTLE）后卸载；首次加载、未命中缓存、搜索态或截图失败时该层不存在（自动降级）。
-      if (this.exitSnapshot !== null) {
-        Image(this.exitSnapshot)
+      // 两种取材各有一套几何（见 captureExitSnapshot）：
+      //   ① region 版：快照本身就是列表区 → 直接摆到「列表区顶边」；
+      //   ② 整屏版：快照含吧头 → 用裁剪容器切掉顶部 exitClipTop，图再整体上移同量对齐。
+      // 两条路最终落在同一块矩形上，与只含列表区的新页严格对齐；吧头在这层上方静止不动。
+      // 收口（SORT_ANIM_SETTLE）后卸载；首次加载、搜索态、冷加载等待期（sortLoading）或截图失败时该层不存在。
+      if (this.exitSnapshot !== null && !this.sortLoading) {
+        if (this.exitSnapshotCropped) {
+          Image(this.exitSnapshot)
+            // 按快照真实像素尺寸 1:1 摆（px2vp 换算；取不到时回落原口径），不做任何缩放 ——
+            // 只要在 t=0 与原画面有一点缩放/错位，都会读成"切页闪一下"
+            .width(this.exitSnapshotW > 0 ? this.exitSnapshotW : this.viewportW)
+            .height(this.exitSnapshotH > 0
+              ? this.exitSnapshotH : Math.max(0, this.viewportH - this.exitClipTop))
+            .objectFit(ImageFit.Fill)
+            // y 落到列表区顶边（水平位移才是过场：百分比相对自身宽 = 屏宽）；
+            // + 让位量：列表容器本体已被 Refresh 的 margin 下移到页 90
+            .translate({ x: `${this.outOffset}%`, y: THREAD_LIST_HEADER_TOP_SPACE + this.exitClipTop })
+            .hitTestBehavior(HitTestMode.None)
+        } else {
+          // 整屏版：同样 1:1 摆放（位图可能比视口高，含 expandSafeArea 的扩展区，用真实高度不错切）
+          Column() {
+            Image(this.exitSnapshot)
+              .width(this.exitSnapshotW > 0 ? this.exitSnapshotW : this.viewportW)
+              .height(this.exitSnapshotH > 0 ? this.exitSnapshotH : Math.max(0, this.viewportH))
+              .objectFit(ImageFit.Fill)
+              // 图整体上移 exitClipTop：容器顶边之上（吧头那一段）被裁掉
+              .translate({ x: `${this.outOffset}%`, y: -this.exitClipTop })
+              .hitTestBehavior(HitTestMode.None)
+          }
           .width('100%')
-          // 高 = 视口高 − 裁剪量（未裁时即整屏高），与快照像素 1:1
           .height(Math.max(0, this.viewportH - this.exitClipTop))
-          // 截图与展示区同尺寸，Cover 在此等价 1:1 铺满，不会变形
-          .objectFit(ImageFit.Cover)
-          // y 落到列表区顶边（水平位移才是过场：百分比相对自身宽 = 屏宽）；
-          // + 让位量：列表容器本体已被 Refresh 的 margin 下移到页 90
-          .translate({ x: `${this.outOffset}%`, y: THREAD_LIST_HEADER_TOP_SPACE + this.exitClipTop })
+          .clip(true)
+          .translate({ y: THREAD_LIST_HEADER_TOP_SPACE + this.exitClipTop })
           .hitTestBehavior(HitTestMode.None)
+        }
       }
       // 新页（当前内容）：位移与旧页层对向，见 Scroll 链上的 translate
       // 仅多列档走本分支；单列档与搜索态走下方 Scroll + Column 全量分支——
@@ -3457,7 +3728,7 @@ struct ThreadList {
                   Column({ space: Spacing.md }) {
                     ForEach(b.items, (item: ThreadItem) => {
                       Column() {
-                        if (item.isTop === true && this.selectedSort !== 2) {
+                        if (item.isTop === true && this.sortRule() !== 2) {
                           // 置顶卡 = 瀑布流的普通格子：自然高度、不拉伸，独立卡面（与普通帖同款圆角/底色）
                           Column() {
                             PinnedThreadItem({
@@ -3601,7 +3872,7 @@ struct ThreadList {
               LazyForEach(this.listDataSource, (item: ThreadItem) => {
                 FlowItem() {
                   Column() {
-                    if (item.isTop === true && this.selectedSort !== 2) {
+                    if (item.isTop === true && this.sortRule() !== 2) {
                       if (item.tid === this.firstPinnedTid()) {
                         // 置顶合并块：与改造前逐像素同款（「置顶」标签 + 多条同在一个 bgCard 容器）
                         Column({ space: 0 }) {
@@ -5134,31 +5405,34 @@ struct ThreadList {
   private pinnedThreads(): ThreadItem[] {
     // 派生缓存（2026-09-19，零风险自失效）：键 = threads 引用 + 排序档；
     // threads 全程整体赋值 ⇒ 引用变即内容变。返回值仅被读取（.length / threadRows / ForEach），无调用方 mutate。
-    if (this.pinnedCacheSrc === this.threads && this.pinnedCacheSort === this.selectedSort) {
+    // 2026-12-05：排序档取 sortRule()（起滑前冻结为旧档），否则切到/切出「精选」时旧列表会先跳一下。
+    const rule: number = this.sortRule();
+    if (this.pinnedCacheSrc === this.threads && this.pinnedCacheSort === rule) {
       return this.pinnedCacheValue;
     }
     // On "精选" tab (sort=2), don't separate - show everything as ThreadCard for easy browsing
-    const result: ThreadItem[] = this.selectedSort === 2
+    const result: ThreadItem[] = rule === 2
       ? []
       : this.threads.filter((t: ThreadItem) => t.isTop === true);
     this.pinnedCacheSrc = this.threads;
-    this.pinnedCacheSort = this.selectedSort;
+    this.pinnedCacheSort = rule;
     this.pinnedCacheValue = result;
     return result;
   }
 
   private normalThreads(): ThreadItem[] {
     // 派生缓存（2026-09-19，零风险自失效）：同 pinnedThreads
-    if (this.normalCacheSrc === this.threads && this.normalCacheSort === this.selectedSort) {
+    const rule: number = this.sortRule();
+    if (this.normalCacheSrc === this.threads && this.normalCacheSort === rule) {
       return this.normalCacheValue;
     }
     // On "精选" tab (sort=2), show ALL threads as normal cards
     // On other tabs: show non-置顶 threads as normal cards (精品 threads included)
-    const result: ThreadItem[] = this.selectedSort === 2
+    const result: ThreadItem[] = rule === 2
       ? this.threads
       : this.threads.filter((t: ThreadItem) => t.isTop !== true);
     this.normalCacheSrc = this.threads;
-    this.normalCacheSort = this.selectedSort;
+    this.normalCacheSort = rule;
     this.normalCacheValue = result;
     return result;
   }
@@ -5391,6 +5665,12 @@ struct ThreadList {
   private async handleRefresh(fromPull: boolean = false): Promise<void> {
     if (this.refreshing) {
       console.info(`[REFRESH] skip (busy) sort=${this.selectedSort}`);
+      return;
+    }
+    // 排序切换的冷加载等待期：本次切换的 page 1 还在路上，此刻刷新会把同一档的内容先顶上来，
+    // 与随后到达的切换结果互相覆盖（还会把 sortLoading 卡住）。等一个 RTT 再让用户刷。
+    if (this.sortLoading) {
+      console.info(`[REFRESH] skip (sort switch pending) sort=${this.selectedSort}`);
       return;
     }
     this.refreshing = true;

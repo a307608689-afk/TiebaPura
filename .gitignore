@@ -48,3 +48,10 @@ Thumbs.db
 desktop.ini
 *.swp
 *~
+
+# ===== 编辑器备份 / 本机日志（会话编辑产物，绝不入库）=====
+*.bak
+*.bak2
+*.bak3
+/build_log.txt
+/logs/

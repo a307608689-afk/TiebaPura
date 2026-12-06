@@ -286,6 +286,19 @@ export class HttpClient {
     return HttpClient.request(url, 'POST', body, headers);
   }
 
+  /** JSON body POST（application/json）——客户端写接口（如收藏表情）实测走 JSON，非表单 */
+  static async postJson(url: string, jsonBody: string, extraHeaders?: Record<string, string>): Promise<string> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json; charset=UTF-8',
+    };
+    if (extraHeaders) {
+      Object.keys(extraHeaders).forEach((key: string) => {
+        headers[key] = extraHeaders[key];
+      });
+    }
+    return HttpClient.request(url, 'POST', jsonBody, headers);
+  }
+
   static async md5(value: string): Promise<string> {
     const md = cryptoFramework.createMd('MD5');
     const encoder = new util.TextEncoder();

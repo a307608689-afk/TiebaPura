@@ -59,8 +59,13 @@ export struct FeedImagePreviewHost {
   onBlockingChanged: (blocking: boolean) => void = (_blocking: boolean) => {};
 
   // ===== 预览（同 ThreadDetail 口径）=====
-  /** @Watch 驱动 onBlockingChanged（页面 chrome 显隐） */
-  @State @Watch('emitBlocking') previewShow: boolean = false;
+  /** @Watch 驱动 onBlockingChanged（页面 chrome 显隐）+ 撤打开方向触摸屏障 */
+  @State @Watch('onPreviewShowChange') previewShow: boolean = false;
+  /** 打开方向触摸屏障（2026-12-06）：openPreview 点击 → 解码空窗/飞行层期间下层页面完全可交互
+   *  （飞行层 hitTest None 纯视觉），快速连点第二击落到列表卡会误进帖。全屏透明屏障
+   *  hitTest Default 拦截（命中与透明度无关）；previewShow=true 即撤（预览根黑底自身命中接管）。
+   *  关闭飞回方向不挂屏障（保留滚动跟随特性），该方向穿透由页面入口门控兜底。 */
+  @State shieldShow: boolean = false;
   /** 关闭请求（PreviewView @Watch 复位缩放后回调 finishClosePreview） */
   @State previewClosing: boolean = false;
   @State previewParams: Record<string, Object> = {};
@@ -111,6 +116,12 @@ export struct FeedImagePreviewHost {
     this.onBlockingChanged(this.previewShow || this.openingMorph || this.morphOverlayShow);
   }
 
+  /** previewShow 变化（@Watch）：预览已挂载/已收起，撤打开方向触摸屏障并广播阻塞态 */
+  private onPreviewShowChange(): void {
+    this.shieldShow = false;
+    this.emitBlocking();
+  }
+
   // ===== 关闭/打断飞回的滚动跟随（照搬 ThreadDetail morphFollowY v2.3，2026-12-04）=====
   /** 飞行容器滚动补偿量（vp）：飞回期间内容滚动的反向值，让飞行图贴住目标格子一起走 */
   @State morphFollowY: number = 0;
@@ -141,6 +152,8 @@ export struct FeedImagePreviewHost {
     }
     this.previewParams = { 'urls': info.urls, 'index': info.index } as Record<string, Object>;
     this.previewClosing = false;
+    // 打开方向触摸屏障：从这一帧起拦住下层列表所有点击，直到预览挂载（@Watch 撤）
+    this.shieldShow = true;
     this.openCellNodeId = info.cellId;
     this.openStartRect = null;
     this.openingMorph = true;
@@ -275,6 +288,10 @@ export struct FeedImagePreviewHost {
    * 打断打开 morph（返回键在飞行途中触发）：反向 animateTo 从当前实时位置接续飞回格子。
    */
   private interruptOpenMorph(): void {
+    // 打断/作废链路必须撤打开方向触摸屏障（2026-12-06 回归修复）：屏障的常规撤销点只有
+    // previewShow=true 的 @Watch，打断路径（解码在途作废/飞行层反向飞回）到不了那里，
+    // 屏障滞留会把整页点击/滑动全部挡死
+    this.shieldShow = false;
     this.openingMorph = false;
     if (!this.morphOverlayShow) {
       this.morphEpoch++;
@@ -426,6 +443,15 @@ export struct FeedImagePreviewHost {
 
   build() {
     Stack() {
+      // ===== 打开方向触摸屏障（2026-12-06）：openPreview 到预览挂载之间的全屏透明拦截层 =====
+      // 透明层默认命中（Default），拦住解码空窗/飞行期落在下层列表的快速连点；
+      // 飞行层（hitTest None）叠在其上不受影响。previewShow=true 后由 @Watch 撤除。
+      if (this.shieldShow) {
+        Column()
+          .width('100%')
+          .height('100%')
+          .hitTestBehavior(HitTestMode.Default)
+      }
       // ===== 预览（页内同树挂载，时序与飞行层完全受控）=====
       if (this.previewShow) {
         PreviewView({
