@@ -1,6 +1,7 @@
 {
   "src": [
     "pages/Index",
+    "pages/Onboarding",
     "pages/Search",
     "pages/ThreadList",
     "pages/ThreadDetail",

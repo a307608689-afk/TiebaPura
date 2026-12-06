@@ -188,8 +188,21 @@ export default class EntryAbility extends UIAbility {
     // $r('sys.color.font_primary') / $r('sys.color.icon_primary') 等系统反色资源）才会自动翻档。
     // 必须写在 loadContent 之前——页面 aboutToAppear 里就可能读取它。
     AppStorage.setOrCreate<common.UIAbilityContext>('abilityContext', this.context);
-    // 生产入口：Index.ets（五 Tab 宿主壳，首页/进吧/收藏/消息/我的）
-    windowStage.loadContent('pages/Index', async (err) => {
+    // 冷启动分流：未完成新手引导 → 首页改载 Onboarding（引导页走完/跳过写 ONBOARDING_DONE
+    // 后 replaceUrl 进 Index；设置-更多「新手指引」重放走 pushUrl/back，不经本分流）。
+    // CacheManager 全异步，冷启动等不了 → 直接 getPreferencesSync 同步读（启动遮罩深色同款先例）。
+    // 读失败按「已引导」处理走 Index（fail-open）：Index 内 privacyPhase 闸门仍兜住隐私合规语义。
+    let startPage: string = 'pages/Index';
+    try {
+      const bootPrefs: preferences.Preferences = preferences.getPreferencesSync(this.context, { name: STORE_NAME });
+      if (bootPrefs.getSync(CACHE_KEY.ONBOARDING_DONE, '0') !== '1') {
+        startPage = 'pages/Onboarding';
+      }
+    } catch (routeError) {
+      hilog.error(0x0000, TAG, 'Onboarding route check failed: %{public}s', JSON.stringify(routeError));
+    }
+    // 生产入口：Index.ets（五 Tab 宿主壳，首页/进吧/收藏/消息/我的）；首启未引导 → Onboarding
+    windowStage.loadContent(startPage, async (err) => {
       if (err.code) {
         hilog.error(0x0000, TAG, 'Failed to load content: %{public}s', JSON.stringify(err));
         return;

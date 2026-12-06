@@ -148,6 +148,12 @@ export interface CacheKeys {
   /** 已同意的隐私政策版本号：与 PRIVACY_POLICY_VERSION 比对，版本不一致需重新征得同意 */
   PRIVACY_AGREED: string;
   /**
+   * 新手引导完成标记（'1' = 已完成/跳过）。冷启动 EntryAbility 同步读本键：
+   * 未写 → loadContent 进 pages/Onboarding 引导页（走完/跳过写键后 replaceUrl 进 Index）；
+   * 已写 → 照旧进 pages/Index。唯一例外路径：设置-更多「新手指引」pushUrl 重放，不走本键。
+   */
+  ONBOARDING_DONE: string;
+  /**
    * 「列数调整」档位（'0' = 默认自动适配 / '1' = 竖二横三 / '2' = 竖三横四）。
    * 仅在大屏形态（平板 / 2in1 / 阔直屏展开 / 大折叠展开 / Pura X Max 展开）生效；
    * 缺省 null → 默认档，老用户升级逐像素零回归。
@@ -255,6 +261,7 @@ export const CACHE_KEY: CacheKeys = {
   AUTO_SIGN_USE_OFFICIAL: 'auto_sign_use_official',
   FORUM_SIGN_STATE: 'tieba_forum_sign_state',
   PRIVACY_AGREED: 'tieba_privacy_agreed',
+  ONBOARDING_DONE: 'tieba_onboarding_done',
   COLUMN_MODE: 'tieba_column_mode',
   IMMERSIVE_READ: 'tieba_immersive_read',
   IMMERSIVE_READ_EXTRA: 'tieba_immersive_read_extra',

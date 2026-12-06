@@ -138,6 +138,13 @@ struct Index {
    */
   @State privacyPhase: number = 0;
 
+  /**
+   * 引导完成入场接力（一次性）：引导页写 AppStorage 'onboardingJustDone' → 本页 aboutToAppear
+   * 消费并清零 → 根 Stack 挂载时播一次浮层三件套（scale 0.97→1 + opacity 0→1，220ms EaseOut），
+   * 与引导页 220ms 离场衔接成「收走 → 展开」。平时冷启动不播，零回归。
+   */
+  @State introEnter: boolean = false;
+
   // 延迟初始化：aboutToAppear生命周期阶段UIContext就绪后赋值，避免类字段初始化期获取null
   private context?: common.UIAbilityContext;
 
@@ -162,6 +169,11 @@ struct Index {
   }
 
   async aboutToAppear(): Promise<void> {
+    // 引导完成入场接力：消费一次性标记（读后即清，防残留导致下次冷启动误播）
+    if (AppStorage.get<boolean>('onboardingJustDone') === true) {
+      AppStorage.setOrCreate<boolean>('onboardingJustDone', false);
+      this.introEnter = true;
+    }
     // 生命周期阶段UIContext已就绪，安全初始化context缓存
     this.context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     // 「沉浸式阅读补全」：初始化当前 Tab 真源与底栏显隐态（防残留 / 驱动页闸门失效）
@@ -682,6 +694,13 @@ struct Index {
     .height('100%')
     .backgroundColor(Theme.bg(this.isDark))
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+    // 引导完成入场接力（一次性）：仅 introEnter 为真时挂载播一次；用 transition 而非 .animation，
+    // 不波及深色切换 / 旋转等其它属性变化
+    .transition(this.introEnter
+      ? TransitionEffect.OPACITY
+        .combine(TransitionEffect.scale({ x: 0.97, y: 0.97 }))
+        .animation({ duration: 220, curve: Curve.EaseOut })
+      : TransitionEffect.IDENTITY)
     .onAreaChange((oldValue: Area, newValue: Area) => {
       const width = newValue.width as number;
       const height = newValue.height as number;
