@@ -299,6 +299,49 @@ export class HttpClient {
     return HttpClient.request(url, 'POST', jsonBody, headers);
   }
 
+  /**
+   * 非贴吧协议统一请求入口（收藏分类坚果云 WebDAV 同步专用，方案 docs/收藏分类坚果云同步方案.md §4.2）。
+   * 与 request() 的三点差异：
+   * 1. **不注入贴吧默认头**——Cookie/Referer/UA 由调用方全权决定。WebDAV 绝不能带贴吧登录态，
+   *    否则 BDUSS 会随请求发往第三方云盘（凭据泄漏面）。
+   * 2. method 任意（PROPFIND/PUT/MKCOL/DELETE 直传 rcp.Request），body 任意方法可挂
+   *    （request() 仅 POST 挂载；此处放开但限定本入口，不触碰贴吧核心链路，零回归）。
+   * 3. 错误极简：非 2xx（含 207 之外的 4xx/5xx）抛 BizError(status)，由 WebDavClient 按
+   *    auth/network/server/notfound 分类；网络异常原样上抛。
+   */
+  static async requestCustom(url: string, method: string, body: string | ArrayBuffer | undefined,
+    headers?: Record<string, string>, outEtag?: string[]): Promise<string> {
+    const request = new rcp.Request(url, method);
+    if (headers) {
+      request.headers = headers;
+    }
+    if (body !== undefined) {
+      request.content = body;
+    }
+    const response = await HttpClient.getSession().fetch(request);
+    const status = response.statusCode;
+    // ETag 提取（304 增量优化）：响应头下标读取（探针实证坚果云 GET 返回 etag、rcp 下标可用）。
+    // 探针阶段的多路日志收敛为单条 info。
+    try {
+      const rec = response.headers as Record<string, string>;
+      const etag: string = rec['etag'] ?? rec['ETag'] ?? rec['Etag'] ?? '';
+      if (etag.length > 0) {
+        hilog.info(0x0000, 'WebDavProbe', '%{public}s %{public}s etag=%{public}s', method, url, etag);
+      }
+      if (outEtag) {
+        outEtag.push(etag);
+      }
+    } catch (e) {
+      hilog.error(0x0000, 'WebDavProbe', 'etag extract fail: %{public}s', JSON.stringify(e));
+    }
+    if (status >= 200 && status < 300) {
+      return await response.toString() ?? '';
+    }
+    // 非 2xx 状态日志（304/401/404 等诊断用：304 验证 If-None-Match 行为、401/404 验证凭据与路径）
+    hilog.info(0x0000, 'WebDavProbe', 'non-2xx status=%{public}d method=%{public}s url=%{public}s', status, method, url);
+    throw new BizError(status, `HTTP ${status}`);
+  }
+
   static async md5(value: string): Promise<string> {
     const md = cryptoFramework.createMd('MD5');
     const encoder = new util.TextEncoder();

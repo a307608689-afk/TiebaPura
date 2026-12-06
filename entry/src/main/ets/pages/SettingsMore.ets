@@ -16,23 +16,16 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { common } from '@kit.AbilityKit';
-import { UsageHabitsManager } from '../service/UsageHabitsManager';
 import { Theme, Spacing, Radius, isDarkMode, ImmBlur, ImmMaterial, MaterialManager, fs, tabletTopFadeStop } from '../common/Theme';
-import { BRAND_BLUE } from '../common/Constants';
 
 /**
- * 设置 - 更多（2026-09-20 新建，此前"更多"为"即将开放"占位）：
- * 「帖子极速开启」开关——feed 首屏前 3 卡详情+图片预取，点开首屏卡即内存缓存直出真秒开。
- * 默认关闭（用户拍板）；真源 AppStorage 'threadFastOpen'，manager 负责冷启动恢复与落盘。
- * Toggle 按 97056668 纪律用「纯显示 + 外层 Row onClick」：isOn 绑定的 AppStorage 会被
- * manager 写入（init 恢复），编程性变化不得触发开关副作用。
+ * 设置 - 更多（2026-09-20 新建）：占位空页。
+ * 原「帖子极速开启」开关已于 2026-12-06 随该功能整体移除（feed 预取链路一并删除），
+ * 页面保留作将来新增设置的容器。
  */
 @Entry
 @Component
 struct SettingsMorePage {
-  @StorageLink('threadFastOpen') threadFastOpen: boolean = false;
-  @StorageLink('threadFastWifi') threadFastWifi: boolean = true;
   @State isDark: boolean = isDarkMode();
   @StorageLink('fontScale') fontScale: number = 1.0;
   /** 页面可见时自增，强制组件重建使字号实时生效 */
@@ -45,7 +38,6 @@ struct SettingsMorePage {
   aboutToAppear(): void {
     MaterialManager.init();
     this.isDark = isDarkMode();
-    UsageHabitsManager.getInstance().init(this.getUIContext().getHostContext() as common.UIAbilityContext);
   }
 
   build() {
@@ -58,68 +50,15 @@ struct SettingsMorePage {
             .width('100%')
             .height(90)
 
-          // 帖子极速开启（纯显示 Toggle + 外层 Row onClick，见 97056668 纪律）
-          Row({ space: Spacing.md }) {
-            SymbolGlyph($r('sys.symbol.bolt'))
-              .fontColor([Theme.brand()])
-              .fontSize(fs(22, this.fontScale))
-
-            Column({ space: 2 }) {
-              Text('帖子极速开启')
-                .fontSize(fs(16, this.fontScale))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(Theme.textPrimary(this.isDark))
-              Text('主动预加载部分内容，实现更快加载，但流量消耗会上升，同时性能内存占用也会提高。')
-                .fontSize(fs(13, this.fontScale))
-                .fontColor(Theme.textSecondary(this.isDark))
-            }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start)
-
-            Toggle({ type: ToggleType.Switch, isOn: this.threadFastOpen })
-              .selectedColor(BRAND_BLUE)
-              .hitTestBehavior(HitTestMode.None)
+          // 2026-12-06：「帖子极速开启」开关已随 feed 预取功能整体移除，页面暂无设置项
+          Column({ space: Spacing.md }) {
+            Text('暂无更多设置')
+              .fontSize(fs(15, this.fontScale))
+              .fontColor(Theme.textSecondary(this.isDark))
           }
           .width('100%')
-          .padding({ left: Spacing.lg, right: Spacing.lg, top: Spacing.md, bottom: Spacing.md })
-          .backgroundColor(Theme.bgCard(this.isDark))
-          .borderRadius(Radius.lg)
-          .margin({ top: Spacing.sm })
-          .onClick(() => {
-            UsageHabitsManager.getInstance().setThreadFastOpen(!this.threadFastOpen);
-          })
-
-          // 仅 WiFi 启用（仅主开关开启时显示；默认开启）：非 WiFi 环境不执行预加载
-          if (this.threadFastOpen) {
-            Row({ space: Spacing.md }) {
-              SymbolGlyph($r('sys.symbol.wifi'))
-                .fontColor([Theme.brand()])
-                .fontSize(fs(20, this.fontScale))
-
-              Column({ space: 2 }) {
-                Text('仅 WiFi 启用')
-                  .fontSize(fs(15, this.fontScale))
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(Theme.textPrimary(this.isDark))
-                Text('移动数据环境下不执行预加载')
-                  .fontSize(fs(13, this.fontScale))
-                  .fontColor(Theme.textSecondary(this.isDark))
-              }
-              .layoutWeight(1)
-              .alignItems(HorizontalAlign.Start)
-
-              Toggle({ type: ToggleType.Switch, isOn: this.threadFastWifi })
-                .selectedColor(BRAND_BLUE)
-                .hitTestBehavior(HitTestMode.None)
-            }
-            .width('100%')
-            .padding({ left: Spacing.lg, right: Spacing.lg, top: Spacing.md, bottom: Spacing.md })
-            .backgroundColor(Theme.bgCard(this.isDark))
-            .borderRadius(Radius.lg)
-            .onClick(() => {
-              UsageHabitsManager.getInstance().setThreadFastWifi(!this.threadFastWifi);
-            })
-          }
+          .alignItems(HorizontalAlign.Center)
+          .margin({ top: 120 })
         }
         .width('100%')
         .padding({ left: Spacing.lg, right: Spacing.lg, bottom: Spacing.xl })

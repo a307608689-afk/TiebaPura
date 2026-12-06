@@ -23,6 +23,8 @@ import { LocalMemeItem } from './LocalMemeStore';
 
 /** 内置「未分类」分类 ID */
 export const CATEGORY_DEFAULT_ID: string = 'default';
+/** 内置「全部」伪分类 ID（纯 UI 档位：= 全量收藏贴，不落库、不可改名/删除/拖拽，不作为移入目标） */
+export const CATEGORY_ALL_ID: string = '__all__';
 
 /** 删除分类的返回结果 */
 export interface CategoryRemovalResult {
@@ -195,6 +197,7 @@ export class FavoriteStore {
       sortOrder: list.length + 1,
       createdAt: Date.now(),
       cover: '',
+      u: Date.now(),  // 同步 LWW 时间戳（仅同步层读）
     });
     await this.saveCategories(accountId, list);
     return list;
@@ -212,6 +215,7 @@ export class FavoriteStore {
         sortOrder: cur.sortOrder,
         createdAt: cur.createdAt,
         cover: cur.cover,
+        u: Date.now(),  // 同步 LWW 时间戳（仅同步层读）
       };
       await this.saveCategories(accountId, list);
     }
@@ -223,6 +227,8 @@ export class FavoriteStore {
     if (accountId.length === 0) {
       return ordered;
     }
+    // 重排 = 所有条目的 sortOrder 同时变化 → 全部条目 u 刷新（同步时本端排序意图覆盖远端）
+    const now: number = Date.now();
     const next: FavCategory[] = ordered.map((c: FavCategory, i: number): FavCategory => ({
       id: c.id,
       name: c.name,
@@ -230,6 +236,7 @@ export class FavoriteStore {
       sortOrder: i + 1,
       createdAt: c.createdAt,
       cover: c.cover,
+      u: now,
     }));
     await this.saveCategories(accountId, next);
     return next;
@@ -247,6 +254,7 @@ export class FavoriteStore {
         sortOrder: list[idx].sortOrder,
         createdAt: list[idx].createdAt,
         cover: cover,
+        u: Date.now(),  // 同步 LWW 时间戳（仅同步层读）
       };
       await this.saveCategories(accountId, list);
     }
@@ -306,7 +314,7 @@ export class FavoriteStore {
         continue;
       }
       seen.add(id);
-      next.push({ tid, categoryId: id, forumName, addedAt: Date.now() });
+      next.push({ tid, categoryId: id, forumName, addedAt: Date.now(), u: Date.now() });
     }
     await this.saveMappings(accountId, next);
     return next;
@@ -340,6 +348,8 @@ export class FavoriteStore {
       return;
     }
     await CacheManager.getInstance().put(`${CACHE_KEY.FAVORITE_SORT_MODE}_${accountId}`, String(mode));
+    // 同步伴随时间戳（仅坚果云同步 sortMode LWW 比较，UI 不读；无 accountId 维度的调用直接跳过）
+    await CacheManager.getInstance().put(`${CACHE_KEY.SYNC_SORT_TS}_${accountId}`, String(Date.now()));
   }
 
   /** 读取收藏时间映射 {tid: ms}（v1.11「添加时间」本地增量记录，threadstore 无 collect_time，见交付说明 §11） */
@@ -409,6 +419,34 @@ export class FavoriteStore {
     const map = await this.loadThreadOrders(accountId);
     map[categoryId] = tids;
     await CacheManager.getInstance().put(`${CACHE_KEY.FAVORITE_CUSTOM_THREAD_ORDER}_${accountId}`, JSON.stringify(map));
+    // 同步伴随时间戳（仅坚果云同步 threadOrders 逐键 LWW 比较，UI 不读）
+    const tsMap = await this.loadSyncOrderTs(accountId);
+    tsMap[categoryId] = Date.now();
+    await CacheManager.getInstance().put(`${CACHE_KEY.SYNC_ORDER_TS}_${accountId}`, JSON.stringify(tsMap));
+  }
+
+  /** 同步伴随：读取分类内帖子顺序的逐键变更时间戳（{categoryId: ms}；无记录 → 空对象，同步层按 0 兜底） */
+  async loadSyncOrderTs(accountId: string): Promise<Record<string, number>> {
+    const raw = await CacheManager.getInstance().get(`${CACHE_KEY.SYNC_ORDER_TS}_${accountId}`);
+    if (!raw) {
+      return {};
+    }
+    try {
+      const parsed = JSON.parse(raw) as Record<string, number>;
+      return (typeof parsed === 'object' && parsed !== null) ? parsed : {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  /** 同步伴随：读取排序偏好变更时间戳（ms；无记录 → 0，同步层按 0 兜底） */
+  async loadSyncSortTs(accountId: string): Promise<number> {
+    const raw = await CacheManager.getInstance().get(`${CACHE_KEY.SYNC_SORT_TS}_${accountId}`);
+    if (!raw) {
+      return 0;
+    }
+    const n: number = parseInt(raw, 10);
+    return Number.isNaN(n) ? 0 : n;
   }
 
   // ===== 备份导出 / 导入（第七批 · P2-a，schema §2.5）=====

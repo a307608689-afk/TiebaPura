@@ -77,12 +77,6 @@ export class UsageHabitsManager {
       // 「沉浸式阅读补全」（独立开关项，不与主开关联挂）：缺省 null → 关闭，老用户升级零行为变化
       const savedImmersiveExtra = await cache.get(CACHE_KEY.IMMERSIVE_READ_EXTRA);
       AppStorage.setOrCreate('immersiveReadExtra', savedImmersiveExtra === '1');
-      // 「帖子极速开启」：缺省 null → 关闭（用户拍板默认关闭），仅显式开启过的用户保持开
-      const savedFastOpen = await cache.get(CACHE_KEY.THREAD_FEED_PREFETCH);
-      AppStorage.setOrCreate('threadFastOpen', savedFastOpen === '1');
-      // 「仅 WiFi 启用」：缺省 null → 开启（用户拍板默认开启），主开关开启时生效
-      const savedFastWifi = await cache.get(CACHE_KEY.THREAD_FAST_WIFI);
-      AppStorage.setOrCreate('threadFastWifi', savedFastWifi !== '0');
       // 「吧主页默认进入界面」：缺省 null → 0（热门，用户拍板默认档），老用户升级零回归
       const savedForumSort = await cache.get(CACHE_KEY.FORUM_DEFAULT_SORT);
       AppStorage.setOrCreate('forumDefaultSort', savedForumSort === '1' ? 1 : 0);
@@ -97,8 +91,6 @@ export class UsageHabitsManager {
       AppStorage.setOrCreate('columnMode', 0);
       AppStorage.setOrCreate('immersiveReading', false);
       AppStorage.setOrCreate('immersiveReadExtra', false);
-      AppStorage.setOrCreate('threadFastOpen', false);
-      AppStorage.setOrCreate('threadFastWifi', true);
       AppStorage.setOrCreate('forumDefaultSort', 0);
     }
   }
@@ -232,59 +224,6 @@ export class UsageHabitsManager {
     AppStorage.setOrCreate('immersiveReadExtra', enabled);
     this.persistImmersiveReadExtra(enabled).catch(() => {
     });
-  }
-
-  /**
-   * 当前是否开启「帖子极速开启」（feed 首屏前 3 卡详情+图片预取）。默认 false（关闭），用户拍板。
-   * 真源为 AppStorage（服务层预取入口直接读），manager 只负责冷启动恢复与落盘。
-   */
-  isThreadFastOpen(): boolean {
-    return AppStorage.get<boolean>('threadFastOpen') ?? false;
-  }
-
-  /** 设置「帖子极速开启」：立即更新 AppStorage 并落盘。 */
-  async setThreadFastOpen(enabled: boolean): Promise<void> {
-    AppStorage.setOrCreate('threadFastOpen', enabled);
-    this.persistThreadFastOpen(enabled).catch(() => {
-    });
-  }
-
-  private async persistThreadFastOpen(enabled: boolean): Promise<void> {
-    if (!this.context) {
-      return;
-    }
-    try {
-      const cache = CacheManager.getInstance();
-      await cache.init(this.context);
-      await cache.put(CACHE_KEY.THREAD_FEED_PREFETCH, enabled ? '1' : '0');
-    } catch (e) {
-      // 忽略持久化错误
-    }
-  }
-
-  /** 当前是否「仅 WiFi 启用」极速预取。默认 true（开启）。 */
-  isThreadFastWifi(): boolean {
-    return AppStorage.get<boolean>('threadFastWifi') ?? true;
-  }
-
-  /** 设置「仅 WiFi 启用」：立即更新 AppStorage 并落盘。 */
-  async setThreadFastWifi(enabled: boolean): Promise<void> {
-    AppStorage.setOrCreate('threadFastWifi', enabled);
-    this.persistThreadFastWifi(enabled).catch(() => {
-    });
-  }
-
-  private async persistThreadFastWifi(enabled: boolean): Promise<void> {
-    if (!this.context) {
-      return;
-    }
-    try {
-      const cache = CacheManager.getInstance();
-      await cache.init(this.context);
-      await cache.put(CACHE_KEY.THREAD_FAST_WIFI, enabled ? '1' : '0');
-    } catch (e) {
-      // 忽略持久化错误
-    }
   }
 
   /**

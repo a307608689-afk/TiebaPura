@@ -50,11 +50,6 @@ interface FollowSets {
  * WaterFlow 数据源（§4.2 决策 12）：包装 @State 数组，通过 @Watch 自动同步。
  * reload() 用于全量替换（下拉刷新 / 切换 feed），notifyAdd() 用于尾部追加（加载更多）。
  */
-/** 「帖子极速开启」滑动停歇预取的候选（按几何距离排序用） */
-interface ScoredThread {
-  it: ThreadItem;
-  d: number;
-}
 
 class ThreadDataSource implements IDataSource {
   private listeners: DataChangeListener[] = [];
@@ -1120,31 +1115,8 @@ export struct HomeTab {
    *   收集阶段同时排除会话级 shownTids（已看过的不再进列表，刷新出来的全是真新内容），
    *   返回 page 为最后实际请求到的页码（供加载更多续接）。
    */
-  /** 「帖子极速开启」feed 首屏预取调度：800ms 防抖（避开 feed 请求与首屏渲染），前 3 卡去重预取（开关关闭时服务层短路） */
-  private feedPrefetchTimer: number = -1;
-  private scheduleFeedPrefetch(): void {
-    if (this.feedPrefetchTimer >= 0) {
-      clearTimeout(this.feedPrefetchTimer);
-    }
-    this.feedPrefetchTimer = setTimeout(() => {
-      this.feedPrefetchTimer = -1;
-      TiebaService.getInstance().prefetchFeedTopThreads(this.currentFeedThreads());
-    }, 800);
-  }
+  /** 「帖子极速开启」feed 首屏预取调度已随该功能整体移除（2026-12-06，feed 预取链路删除） */
 
-  /** 「帖子极速开启」滑动停歇预取：最近可见区间（onScrollIndex）与手指按下 y（onTouch Down） */
-  private lastVisStart: number = 0;
-  private lastVisEnd: number = 0;
-  private lastPausePressY: number = -1;
-  private lastVisFollow: boolean = false;
-  private swipePrefetchTimer: number = -1;
-
-  /** 记录可见 item 区间（WaterFlow 的 onScrollIndex 回调通用；单列 Scroll 档由 slotUpdateWindow 写入） */
-  private onFeedVisibleRange(useFollow: boolean, start: number, end: number): void {
-    this.lastVisFollow = useFollow;
-    this.lastVisStart = start;
-    this.lastVisEnd = end;
-  }
 
   // ===== 单列档窗口化挂载 v2（2026-09-29「首页顶部卡片整层消失」根治）=====
   // 与 docs/floor-vanish-viewport-fix.md 同源问题：List 虚拟容器的视口剔除窗口与
@@ -1341,33 +1313,6 @@ export struct HomeTab {
     return out;
   }
 
-  /**
-   * 多列档可见区间近似（Scroll 无 onScrollIndex，喂滑动停歇预取）：
-   * 按单列口径前缀和放大 n 倍映射回索引（瀑布 n 列的纵向总高 ≈ 全量单列高 / n）。
-   */
-  private slotVisibleIndexRange(useFollow: boolean, atY: number, n: number): void {
-    const list: ThreadItem[] = this.slotList(useFollow);
-    if (list.length === 0 || n <= 1) {
-      return;
-    }
-    const vh: number = useFollow ? this.folViewportH : this.homeViewportH;
-    if (vh <= 0) {
-      return;
-    }
-    const pre: number[] = this.slotPrefixSums(useFollow);
-    const lo: number = atY * n;
-    const hi: number = (atY + vh) * n;
-    let s: number = 0;
-    while (s < list.length - 1 && pre[s + 1] <= lo) {
-      s++;
-    }
-    let e: number = s;
-    while (e < list.length - 1 && pre[e] < hi) {
-      e++;
-    }
-    this.onFeedVisibleRange(useFollow, s, e);
-  }
-
   /** 卡高采集（持续更新）。仅窗口内真卡挂回调 → 观察者 O(窗口)。
    *  不锁首测：图片失败降级 ↔ 自愈会改变卡高，占位必须跟上，否则回滑时错位。
    *  同时把实测值回灌「同特征桶」（EMA），供未实测卡做占位高。 */
@@ -1445,8 +1390,7 @@ export struct HomeTab {
   /** 滚动中推进窗口（onScroll 每帧调用）：①双向滞回——只有可见区贴住「必须挂载边界」才扩展、
    *  越过「保留边界」才收缩（卸载滞后），单次推进量上限 = 2×(SLOT_KEEP − SLOT_BUFFER)，
    *  把原本一次 50~75ms 的冻结帧拆成几帧小重建（真机 FSTAT 实测归因，2026-09-30）；
-   *  ②前缀和走缓存，滚动帧零 O(N) 计算。同时把可见区间写入 lastVis*（停歇预取沿用，
-   *  替代 List.onScrollIndex 的可见区间来源）。 */
+   *  ②前缀和走缓存，滚动帧零 O(N) 计算。 */
   private slotUpdateWindow(useFollow: boolean, atY: number): void {
     const list: ThreadItem[] = this.slotList(useFollow);
     const n: number = list.length;
@@ -1466,9 +1410,6 @@ export struct HomeTab {
     while (ve < n - 1 && pre[ve + 1] <= bottom) {
       ve++;
     }
-    this.lastVisFollow = useFollow;
-    this.lastVisStart = vs;
-    this.lastVisEnd = ve;
     const s: number = useFollow ? this.folSlotStart : this.recSlotStart;
     const e: number = useFollow ? this.folSlotEnd : this.recSlotEnd;
     // 必须挂载边界（可见区 ± SLOT_BUFFER）：视口内不得出现占位
@@ -1569,81 +1510,6 @@ export struct HomeTab {
       const scroller: Scroller = useFollow ? this.folScroller : this.homeScroller;
       this.slotUpdateWindow(useFollow, PrefetchGate.absoluteY(scroller));
     }
-  }
-
-  /** 记录手指按下 y（按下让滑动暂停时，预取"最接近按下位置"的卡） */
-  private onFeedTouchRecord(event: TouchEvent): void {
-    if (event.type === TouchType.Down) {
-      this.lastPausePressY = event.touches[0].y;
-    }
-  }
-
-  /** 滚动重新开始时取消待发的停歇预取（用户继续滑就不该预取旧停点），并上报服务层「滚动活跃」 */
-  private onFeedScrollStart(): void {
-    if (this.swipePrefetchTimer >= 0) {
-      clearTimeout(this.swipePrefetchTimer);
-      this.swipePrefetchTimer = -1;
-    }
-    TiebaService.getInstance().notifyFeedScrolling(true);
-  }
-
-  /**
-   * 滑动停歇（onScrollStop：按下暂停滑动 / 惯性结束 / 松手无惯性）后 600ms 防抖，
-   * 取可见区间内「最接近手指按下位置」的 3 卡预取（开关关闭时服务层 prefetchFeedTopThreads
-   * 入口直接短路；getItemRect 不支持该容器时回退为"可见区中段优先"的兜底距离）。
-   * 2026-09-20 滑动让路：停止即上报服务层，600ms 防抖 ≥ 服务层 500ms 静默阈值 ——
-   * 预取真正启动时必然已过滚动余波窗口；滚动恢复由 onScrollStart 取消并置活跃标记。
-   */
-  private onFeedScrollStop(useFollow: boolean): void {
-    TiebaService.getInstance().notifyFeedScrolling(false);
-    if (this.swipePrefetchTimer >= 0) {
-      clearTimeout(this.swipePrefetchTimer);
-    }
-    this.swipePrefetchTimer = setTimeout(() => {
-      this.swipePrefetchTimer = -1;
-      const list: ThreadItem[] = useFollow ? this.folThreads : this.threads;
-      if (list.length === 0) {
-        return;
-      }
-      const start: number = Math.max(0, this.lastVisStart);
-      const end: number = Math.min(list.length - 1, this.lastVisEnd);
-      if (end < start) {
-        return;
-      }
-      const pressY: number = this.lastPausePressY;
-      const scroller: Scroller = useFollow ? this.folScroller : this.homeScroller;
-      const cands: ThreadItem[] = [];
-      for (let i: number = start; i <= end && i < list.length && cands.length < 3; i++) {
-        cands.push(list[i]);
-      }
-      if (pressY >= 0) {
-        // 单列档（Scroll+窗口化挂载）：getItemRect 对 Scroll 不可靠，用前缀和精确算卡中心视口 y
-        // （pressY 为视口本地 y，卡中心视口 y = pre[i] + h/2 − atY）
-        // 多列档（Scroll+列分桶）getItemRect 同样不可用 → catch 走「可见区中段优先」兜底
-        const single: boolean = this.homeColumns() === 1;
-        const pre: number[] = single ? this.slotPrefixSums(useFollow) : [];
-        const atY: number = this.homeScrollY;
-        const scored: ScoredThread[] = [];
-        for (let i: number = start; i <= end && i < list.length; i++) {
-          let d: number = Math.abs(i - (start + end) / 2) * 1000;
-          if (single) {
-            d = Math.abs((pre[i] + this.slotHeightOf(list[i]) / 2) - (atY + pressY));
-          } else {
-            try {
-              const rect: RectResult = scroller.getItemRect(i);
-              d = Math.abs((rect.y + rect.height / 2) - pressY);
-            } catch (e) {
-              // getItemRect 不支持该容器时用"可见区中段优先"兜底距离
-            }
-          }
-          scored.push({ it: list[i], d: d });
-        }
-        scored.sort((a: ScoredThread, b: ScoredThread): number => a.d - b.d);
-        TiebaService.getInstance().prefetchFeedTopThreads(scored.map((s: ScoredThread): ThreadItem => s.it));
-        return;
-      }
-      TiebaService.getInstance().prefetchFeedTopThreads(cands);
-    }, 600);
   }
 
   private async fetchHomePage(page: number): Promise<PagedResult<ThreadItem>> {
@@ -1761,7 +1627,6 @@ export struct HomeTab {
           this.threads = cached.data;
           this.loadState = LoadState.Success;
           this.recommendLoaded = true;
-          this.scheduleFeedPrefetch();
           this.homeRefreshing = false;
           if (this.shouldOnlyFollow()) {
             this.followFeed.markConsumed(cached.data);
@@ -1796,7 +1661,6 @@ export struct HomeTab {
       // ⑤ 渲染前兜底去重 + 去重登记（池补齐已合并进 list，统一在此收口）
       this.threads = this.dedupeByTid(list);
       this.rememberShown(this.threads);
-      this.scheduleFeedPrefetch();
       if (this.shouldOnlyFollow()) {
         this.followFeed.markConsumed(this.threads);
       }
@@ -1852,7 +1716,6 @@ export struct HomeTab {
       this.homePage = result.page;
       this.threads = this.dedupeByTid(list);
       this.rememberShown(this.threads);
-      this.scheduleFeedPrefetch();
       if (this.shouldOnlyFollow()) {
         this.followFeed.markConsumed(this.threads);
       }
@@ -2423,11 +2286,9 @@ export struct HomeTab {
     }
     // 沉浸式阅读补全：方向判定（先于预取的 early-return，保证任何滚动都参与判定）
     this.feedImmersiveScroll(atY);
-    // 单列档窗口化挂载推进；多列档（Scroll+列分桶）做可见区间近似喂停歇预取
+    // 单列档窗口化挂载推进
     if (this.homeColumns() === 1) {
       this.slotUpdateWindow(this.homeFeed === HomeFeed.Following, atY);
-    } else {
-      this.slotVisibleIndexRange(this.homeFeed === HomeFeed.Following, atY, this.homeColumns());
     }
     if (this.homeFeed === HomeFeed.Following) {
       this.folScrollY = atY;
@@ -2793,7 +2654,7 @@ export struct HomeTab {
             // ===== 多列分桶 Scroll（2026-12-04）：WaterFlow 虚拟容器在沉浸布局下有视口剔除
             //（卡片滚入顶栏区整层消失，真机实证与 docs/楼层整层消失维护文档同源），
             // 改 Scroll + 列分桶全量渲染（GoodCategoryPage 已验收范式），瀑布观感不变。
-            // 分桶机制见 bucketFeedColumns；可见区间近似喂停歇预取见 slotVisibleIndexRange。
+            // 分桶机制见 bucketFeedColumns。
             Scroll(this.homeScroller) {
               Column({ space: Spacing.md }) {
                 Row({ space: Spacing.md }) {
@@ -2852,9 +2713,6 @@ export struct HomeTab {
             .edgeEffect(EdgeEffect.Spring)
             .onAreaChange((oldValue: Area, newValue: Area) => this.onHomeViewportAreaChange(oldValue, newValue))
             .onScroll((xOffset: number, yOffset: number) => this.onHomeScroll(xOffset, yOffset))
-            .onTouch((event: TouchEvent) => this.onFeedTouchRecord(event))
-            .onScrollStart(() => this.onFeedScrollStart())
-            .onScrollStop(() => this.onFeedScrollStop(false))
             .onReachEnd(() => {
               if (this.loadState === LoadState.Success && !this.homeLoadingMore) {
                 this.loadMoreHomeThreads();
@@ -2945,9 +2803,6 @@ export struct HomeTab {
           .edgeEffect(EdgeEffect.Spring)
           .onAreaChange((oldValue: Area, newValue: Area) => this.onHomeViewportAreaChange(oldValue, newValue))
           .onScroll((xOffset: number, yOffset: number) => this.onHomeScroll(xOffset, yOffset))
-          .onTouch((event: TouchEvent) => this.onFeedTouchRecord(event))
-          .onScrollStart(() => this.onFeedScrollStart())
-          .onScrollStop(() => this.onFeedScrollStop(false))
           .onReachEnd(() => {
             if (this.loadState === LoadState.Success && !this.homeLoadingMore) {
               this.loadMoreHomeThreads();
@@ -3054,9 +2909,6 @@ export struct HomeTab {
             .edgeEffect(EdgeEffect.Spring)
             .onAreaChange((oldValue: Area, newValue: Area) => this.onHomeViewportAreaChange(oldValue, newValue))
             .onScroll((xOffset: number, yOffset: number) => this.onHomeScroll(xOffset, yOffset))
-            .onTouch((event: TouchEvent) => this.onFeedTouchRecord(event))
-            .onScrollStart(() => this.onFeedScrollStart())
-            .onScrollStop(() => this.onFeedScrollStop(true))
             .onReachEnd(() => {
               if (this.folState === LoadState.Success && !this.folLoadingMore) {
                 this.loadMoreFollowingThreads();
@@ -3146,9 +2998,6 @@ export struct HomeTab {
           .edgeEffect(EdgeEffect.Spring)
           .onAreaChange((oldValue: Area, newValue: Area) => this.onHomeViewportAreaChange(oldValue, newValue))
           .onScroll((xOffset: number, yOffset: number) => this.onHomeScroll(xOffset, yOffset))
-          .onTouch((event: TouchEvent) => this.onFeedTouchRecord(event))
-          .onScrollStart(() => this.onFeedScrollStart())
-          .onScrollStop(() => this.onFeedScrollStop(true))
           .onReachEnd(() => {
             if (this.folState === LoadState.Success && !this.folLoadingMore) {
               this.loadMoreFollowingThreads();

@@ -318,6 +318,12 @@ struct Settings {
   SettingsList() {
     Column({ space: Spacing.sm }) {
       this.SettingItem(
+        $r('sys.symbol.folder_fill'),
+        '数据同步',
+        'WebDAV 云盘备份收藏分类与本地表情',
+        () => { this.getUIContext().getRouter().pushUrl({ url: 'pages/SyncSettings' }).catch(() => {}); }
+      )
+      this.SettingItem(
         $r('sys.symbol.lock'),
         '屏蔽设置',
         '眼不见心不烦',
@@ -386,5 +392,5 @@ struct Settings {
     .borderRadius(Radius.lg)
     .onClick(() => action())
   }
-}
 
+}

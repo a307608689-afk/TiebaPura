@@ -21,6 +21,7 @@
     "pages/AutoSignSettings",
     "pages/SettingsMore",
     "pages/AccountManager",
-    "pages/MemeManager"
+    "pages/MemeManager",
+    "pages/SyncSettings"
   ]
 }

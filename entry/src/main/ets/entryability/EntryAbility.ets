@@ -27,6 +27,8 @@ import { UsageHabitsManager } from '../service/UsageHabitsManager';
 import { CacheManager, STORE_NAME } from '../cache/CacheManager';
 import { ImageCache } from '../cache/ImageCache';
 import { FollowFeedStore } from '../service/FollowFeedStore';
+import { FavSyncManager } from '../service/FavSyncManager';
+import { LocalMemeStore } from '../service/LocalMemeStore';
 import { CACHE_KEY } from '../common/Constants';
 import { PerfTrace } from '../common/PerfTrace';
 
@@ -244,6 +246,12 @@ export default class EntryAbility extends UIAbility {
         // 注意：Configuration 的 setColorMode 已在 onCreate fire-and-forget 里做了，
         // 这里不再调 setColorMode，避免 setColorMode 异步窗口与 onConfigurationUpdate 竞态。
         await UsageHabitsManager.getInstance().init(this.context);
+        // 收藏与表情同步：冷启动恢复配置（写 AppStorage 供设置页 @StorageLink 绑定）+
+        // 注册数据变更观察 + 启动延迟触发一轮（已启用时，15s 后、受门禁/冷却约束）
+        await FavSyncManager.getInstance().init();
+        // 本地表情库：启动即初始化（独立 preferences store）——否则用户从未打开表情面板/
+        // 管理页就直接触发同步时抛「LocalMemeStore 未初始化」整轮失败
+        await LocalMemeStore.getInstance().init(this.context);
         const followSys: boolean = UsageHabitsManager.getInstance().isFollowSystemDark();
         const sysDark: boolean =
           this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
@@ -403,6 +411,8 @@ export default class EntryAbility extends UIAbility {
     hilog.info(0x0000, TAG, 'Ability onBackground');
     // §FLUSHQ：退后台时把防抖窗口内未落盘的缓存写入强制刷盘（300ms 内的写入不丢）
     CacheManager.getInstance().flushNow();
+    // 收藏与表情同步：有待执行的变更防抖 → 立即同步一次（fire-and-forget，受门禁/冷却约束）
+    FavSyncManager.getInstance().onBackground();
     // §P0-2：把 FSTAT 环形缓冲落盘（filesDir/perf_trace.log），解决 hilog 窗口期太短
     // 抓不全滚动期日志的问题；同时打印一次回捞命令，用户可直接 hdc file recv 取回。
     PerfTrace.logPullHint(this.context);

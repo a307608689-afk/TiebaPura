@@ -24,9 +24,7 @@ import { TiebaProtoDecoder } from '../network/TiebaProtoDecoder';
 import { ProtoReader, ProtoWriter } from '../network/ProtobufCodec';
 import { ErrorMessage } from '../model/TiebaProtoSchema';
 import { decodePbPageTask, decodeFrsPageTask, decodePbFloorTask } from '../network/DetailDecodeTask';
-import { connection } from '@kit.NetworkKit';
 import { AuthManager } from './AuthManager';
-import { UsageHabitsManager } from './UsageHabitsManager';
 import { CacheManager } from '../cache/CacheManager';
 import { ImageCache } from '../cache/ImageCache';
 import { PerfTrace } from '../common/PerfTrace';
@@ -395,19 +393,6 @@ const SEARCH_SORT_THREAD: string = '5';
 const DETAIL_WARM_HEAD_IMAGES: number = 12;
 /** v1.27（P1）点击即预热：滚动批张数上限（第 4~12 层回帖图，滚到即本地出） */
 const DETAIL_WARM_TAIL_IMAGES: number = 12;   // 2026-12-05：24 → 12（见 HEAD 注释的限量理由）
-
-// ---- 「帖子极速开启」滑动让路（2026-09-20）：feed 预取在信息流滚动活跃期降载/挂起，重活收敛到停歇窗口 ----
-/** 判定「仍在滚动」的静默阈值：距最后一次滚动事件不足该值视为滚动余波，feed 预取不启动 */
-const FEED_SCROLL_QUIET_MS: number = 500;
-/** feed 预取逐卡错峰间隔（原 150ms 拉大，进一步摊平网络与解码占用） */
-const FEED_PREFETCH_STAGGER_MS: number = 400;
-/** mainOnly 模式（feed 预取）图片预热封顶：只 warm 主楼正文图，楼层图一律不预热（显示侧直连 CDN 兜底） */
-const FEED_WARM_MAIN_CAP: number = 6;
-/** 滚动活跃时图片预热挂起重试：最大次数与间隔（超时后无条件执行，封顶 ~4s，防永久挂起） */
-const FEED_WARM_DEFER_MAX_ATTEMPTS: number = 10;
-const FEED_WARM_DEFER_INTERVAL_MS: number = 400;
-/** feed 预取「已尝试」会话级去重封顶（FIFO）：弱网失败帖不再被每次停歇重发请求+磁盘检查 */
-const PREFETCH_ATTEMPTED_CAP: number = 500;
 
 /**
  * 帖子详情族端点（pb/page?cmd=302001 / pb/floor?cmd=302002）专用客户端版本号（2026-09-20）：
@@ -1777,39 +1762,7 @@ export class TiebaService {
   // 成功 resolve 结果、失败 resolve undefined（页面回落自行请求），预取语义与改造前一致。
   private pendingThreadDetailPrefetch: Map<string, Promise<ThreadDetailResult | undefined>> = new Map();
 
-  // ---- 「帖子极速开启」滑动让路状态（HomeTab onScrollStart/Stop 上报；feed 预取据此降载/挂起） ----
-  private feedScrollActive: boolean = false;
-  private lastFeedScrollAt: number = 0;
-  /** 会话级「预取已尝试」：发过的 tid 本会话不再重试（磁盘检查一并跳过）；点开成功后移除允许重新预取 */
-  private prefetchAttemptedTids: Set<string> = new Set<string>();
-
-  /** 信息流滚动状态上报：HomeTab 在 onScrollStart/Stop 调用（服务层带静默窗口判定） */
-  notifyFeedScrolling(active: boolean): void {
-    this.feedScrollActive = active;
-    this.lastFeedScrollAt = Date.now();
-  }
-
-  /** 是否处于滚动活跃/余波窗口（active 标记 或 距上次滚动事件不足静默阈值） */
-  private isFeedScrollBusy(): boolean {
-    if (this.feedScrollActive) {
-      return true;
-    }
-    return Date.now() - this.lastFeedScrollAt < FEED_SCROLL_QUIET_MS;
-  }
-
-  /** 登记「已尝试预取」（FIFO 封顶）：feed 预取发过的 tid 会话内不再重复发 */
-  private rememberPrefetchAttempted(tid: string): void {
-    this.prefetchAttemptedTids.delete(tid);
-    this.prefetchAttemptedTids.add(tid);
-    if (this.prefetchAttemptedTids.size > PREFETCH_ATTEMPTED_CAP) {
-      const oldest: string | undefined = this.prefetchAttemptedTids.values().next().value;
-      if (oldest !== undefined) {
-        this.prefetchAttemptedTids.delete(oldest);
-      }
-    }
-  }
-
-  prefetchThreadDetail(tid: string, forumId: string = '', mainOnlyImages: boolean = false): void {
+  prefetchThreadDetail(tid: string, forumId: string = ''): void {
     const normalizedTid: string = tid.trim();
     if (normalizedTid.length === 0) {
       return;
@@ -1830,9 +1783,7 @@ export class TiebaService {
         this.putThreadDetailCache(key, result, true);
         // v1.26（P1）：数据一到立刻预热首屏宫格图 —— 图片下载与路由转场动画并行，
         // 页面渲染时 getVerifiedCachedPath 已命中 → 图片从本地 file:// 秒出（不再等网络）。
-        // 2026-09-20：feed 预取（mainOnlyImages=true）在滚动活跃期挂起预热，等停歇窗口再执行；
-        // 按压预取（默认 false）保持立即全量预热 —— 用户即将进帖，转场动画期就该吃图。
-        this.warmDetailPreviewImagesDeferred(result, mainOnlyImages);
+        this.warmDetailPreviewImages(result);
         return this.saveThreadDetailToDisk(result, normalizedTid, 0, false)
           .then((): ThreadDetailResult | undefined => result);
       })
@@ -1854,74 +1805,7 @@ export class TiebaService {
    * 张数封顶 IMAGE_WARM_MAX_IMAGES，防一次点按拉起上百张图。
    * 下载走全局图片并发闸门（ImageCache.warmImages）+ 图片专用 Session，不与接口请求争抢。
    */
-  /**
-   * 2026-09-20「帖子极速开启」（设置-更多开关，默认关闭）：feed 首屏前 3 卡详情+图片预取。
-   * 用户点开首屏卡时命中内存缓存 → 同步直出真秒开（预取成功自动跑首屏图预热，既有链路复用）。护栏：
-   * - 开关关闭（UsageHabitsManager.isThreadFastOpen()=false）整体短路；
-   * - 逐卡去重：内存缓存命中（touch=false 存在性检查）或磁盘缓存命中（stale 也算有）→ 跳过；
-   * - 会话级「已尝试」去重：发过的 tid 本会话不重试（弱网失败帖不每次停歇重发）；
-   * - 滑动让路：滚动活跃/静默窗口内整轮放弃（isFeedScrollBusy），图片预热挂起到停歇窗口；
-   * - mainOnly：只 warm 主楼正文图（封顶 6 张），楼层图走显示侧直连 CDN 兜底；
-   * - 卡间 400ms 错峰；预取失败静默（prefetchThreadDetail 内部自会处理），不影响任何显示路径。
-   */
-  /** 当前默认网络是否 WiFi（NetworkKit bearerTypes 判定；异常按非 WiFi 处理——保守不预取，不偷跑流量） */
-  private async isOnWifi(): Promise<boolean> {
-    try {
-      const net: connection.NetHandle = await connection.getDefaultNet();
-      if (!net || net.netId === 0) {
-        return false;
-      }
-      const caps: connection.NetCapabilities = await connection.getNetCapabilities(net);
-      return caps.bearerTypes.indexOf(connection.NetBearType.BEARER_WIFI) >= 0;
-    } catch (e) {
-      return false;
-    }
-  }
-
-  async prefetchFeedTopThreads(items: ThreadItem[]): Promise<void> {
-    if (!UsageHabitsManager.getInstance().isThreadFastOpen()) {
-      return;
-    }
-    // 「仅 WiFi 启用」子开关（默认开）：开启时非 WiFi 环境（移动数据/无网络/判定失败）整体短路
-    if (UsageHabitsManager.getInstance().isThreadFastWifi() && !(await this.isOnWifi())) {
-      return;
-    }
-    const top: ThreadItem[] = items.slice(0, 3);
-    for (const it of top) {
-      // 滚动活跃/余波窗口：放弃本轮剩余候选（下次停歇自然重新触发），重活全部让路给滚动
-      if (this.isFeedScrollBusy()) {
-        return;
-      }
-      const tid: string = it.tid.trim();
-      if (tid.length === 0) {
-        continue;
-      }
-      // 会话级去重：发过的 tid 不再重复走磁盘检查与请求（弱网失败帖不无限重发）
-      if (this.prefetchAttemptedTids.has(tid)) {
-        continue;
-      }
-      const key: string = `${tid}_0_0`;
-      if (this.getThreadDetailCache(key, false) !== undefined) {
-        this.rememberPrefetchAttempted(tid);
-        continue;
-      }
-      try {
-        const disk = await this.getThreadDetailFromDisk(tid, 0, false);
-        if (disk) {
-          this.rememberPrefetchAttempted(tid);
-          continue;
-        }
-      } catch (e) {
-        // 缓存检查失败按未命中处理，照常预取
-      }
-      this.rememberPrefetchAttempted(tid);
-      // mainOnlyImages=true：feed 预取只 warm 主楼正文图（封顶 6 张），楼层图走显示侧直连 CDN
-      this.prefetchThreadDetail(tid, it.forumId ?? '', true);
-      await new Promise<void>((resolve: () => void) => setTimeout(resolve, FEED_PREFETCH_STAGGER_MS));
-    }
-  }
-
-  private warmDetailPreviewImages(result: ThreadDetailResult, mainOnly: boolean = false): void {
+  private warmDetailPreviewImages(result: ThreadDetailResult): void {
     const head: string[] = [];   // 首屏批：主楼正文图 + 前 3 层（优先入队）
     const tail: string[] = [];   // 滚动批：第 4~12 层（闸门 FIFO 天然排在首屏之后，滚到即本地出）
     const pushUrl = (u: string, bucket: string[], cap: number): void => {
@@ -1933,23 +1817,19 @@ export class TiebaService {
         bucket.push(thumb);
       }
     };
-    // 主楼正文图（首屏第一眼看到的就是它）；mainOnly 时封顶 6 张
+    // 主楼正文图（首屏第一眼看到的就是它）
     const mainImages: string[] = result.detail?.images ?? [];
     for (const u of mainImages) {
-      pushUrl(u, head, mainOnly ? FEED_WARM_MAIN_CAP : DETAIL_WARM_HEAD_IMAGES);
+      pushUrl(u, head, DETAIL_WARM_HEAD_IMAGES);
     }
-    // mainOnly（feed 预取）：楼层图一律不预热 —— 显示侧 ThreadGridImage 直连 CDN 挂载即发，
-    // 退回"原版秒加载"路线；回复区数据本身随回包已进缓存，分区上屏时直接用。
-    if (!mainOnly) {
-      // 前 3 层进首屏批，第 4~6 层进滚动批（2026-12-05：原 4~12 层，收窄到一屏余量）
-      const floors: FloorItem[] = result.floors ?? [];
-      for (let i = 0; i < floors.length && i < 6; i++) {
-        const bucket: string[] = i < 3 ? head : tail;
-        const cap: number = i < 3 ? DETAIL_WARM_HEAD_IMAGES : DETAIL_WARM_TAIL_IMAGES;
-        const imgs: string[] = floors[i].images ?? [];
-        for (const u of imgs) {
-          pushUrl(u, bucket, cap);
-        }
+    // 前 3 层进首屏批，第 4~6 层进滚动批（2026-12-05：原 4~12 层，收窄到一屏余量）
+    const floors: FloorItem[] = result.floors ?? [];
+    for (let i = 0; i < floors.length && i < 6; i++) {
+      const bucket: string[] = i < 3 ? head : tail;
+      const cap: number = i < 3 ? DETAIL_WARM_HEAD_IMAGES : DETAIL_WARM_TAIL_IMAGES;
+      const imgs: string[] = floors[i].images ?? [];
+      for (const u of imgs) {
+        pushUrl(u, bucket, cap);
       }
     }
     // 先 head 后 tail：闸门是 FIFO，首屏天然排在滚动预热之前
@@ -1959,21 +1839,6 @@ export class TiebaService {
     if (tail.length > 0) {
       ImageCache.warmImages(tail, DETAIL_WARM_TAIL_IMAGES);
     }
-  }
-
-  /**
-   * 2026-09-20 滑动让路：feed 预取（mainOnly=true）在滚动活跃期挂起图片预热，
-   * 每 400ms 复查一次滚动状态，停歇（或封顶 ~4s 超时）后才真正 warm；
-   * 按压预取（mainOnly=false）不挂起 —— 用户即将进帖，转场动画期就该吃图。
-   */
-  private warmDetailPreviewImagesDeferred(result: ThreadDetailResult, mainOnly: boolean, attempt: number = 0): void {
-    if (!mainOnly || !this.isFeedScrollBusy() || attempt >= FEED_WARM_DEFER_MAX_ATTEMPTS) {
-      this.warmDetailPreviewImages(result, mainOnly);
-      return;
-    }
-    setTimeout((): void => {
-      this.warmDetailPreviewImagesDeferred(result, mainOnly, attempt + 1);
-    }, FEED_WARM_DEFER_INTERVAL_MS);
   }
 
   /**
@@ -1988,8 +1853,6 @@ export class TiebaService {
     onIdentityHydrated?: (result: ThreadDetailResult) => void): Promise<ThreadDetailResult> {
     const normalizedTid: string = tid.trim();
     if (page === 1 && sortType === 0 && !seeLz && parentPid.trim().length === 0) {
-      // 真实打开：移出会话级「预取已尝试」集（此刻内存缓存已兜底；此后 feed 预取可对其重新生效）
-      this.prefetchAttemptedTids.delete(normalizedTid);
       const pending: Promise<ThreadDetailResult | undefined> | undefined =
         this.pendingThreadDetailPrefetch.get(`${normalizedTid}_0_0`);
       if (pending !== undefined) {

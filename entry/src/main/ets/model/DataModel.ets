@@ -290,6 +290,8 @@ export interface FavCategory {
   sortOrder: number;   // 排序（内置 default 恒为 0）
   createdAt: number;   // 创建时间戳（ms）
   cover: string;       // 封面图沙箱路径（空串 = 无封面，走 icon/首字兜底；v1.8 新增）
+  /** 条目级更新时间（ms；仅坚果云同步 LWW 比较用，UI 不读。旧 JSON 缺字段 → 同步层用 createdAt 兜底） */
+  u?: number;
 }
 
 // 收藏模块 - 帖↔分类映射（一帖可同时在多个自定义分类，§4.2；"未分类"无映射记录，由 UI 推导）
@@ -298,6 +300,8 @@ export interface CategoryMapping {
   categoryId: string;
   forumName: string;
   addedAt: number;     // 移入时间戳（ms）
+  /** 条目级更新时间（ms；仅坚果云同步 LWW 比较用，UI 不读。旧 JSON 缺字段 → 同步层用 addedAt 兜底） */
+  u?: number;
 }
 
 // 黑名单模块 - 拉黑用户条目（接口字段待批 A 抓包确认；blackTime 无字段时为 0）

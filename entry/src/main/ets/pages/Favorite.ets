@@ -28,7 +28,7 @@ import { CACHE_KEY } from '../common/Constants';
 import { CategoryMapping, FavCategory, FolderItem, PostCardItem, PersonalContentItem, PinRecord } from '../model/DataModel';
 import { TiebaService } from '../service/TiebaService';
 import { AuthManager } from '../service/AuthManager';
-import { FavoriteStore, CATEGORY_DEFAULT_ID, BackupFolder, BackupImportSummary, BackupPayload } from '../service/FavoriteStore';
+import { FavoriteStore, CATEGORY_DEFAULT_ID, CATEGORY_ALL_ID, BackupFolder, BackupImportSummary, BackupPayload } from '../service/FavoriteStore';
 import { LocalMemeStore, LocalMemeItem } from '../service/LocalMemeStore';
 import { Theme, Spacing, Radius, isDarkMode, ImmBlur, ImmMaterial, MaterialManager, fs, isWideBarDevice, isLargeFoldDevice, isWideFormDevice as detectWideFormDevice, readColumnMode, overrideColumns, isLargeScreenForm, isWideBarFullscreen } from '../common/Theme';
 import { LoadingView, EmptyView, ErrorView, ThreadSharePayload } from '../components/CommonComponents';
@@ -1254,8 +1254,8 @@ export struct FavoriteTab {
   // （cacheDir/avatar_cache 显示 + filesDir/avatar_cache 备份，文件名由吧名哈希推导，文件系统即真相），
   // 本键仅供一次性迁移读取后删除。
   private static readonly AVATAR_CACHE_KEY: string = 'fav_avatar_map';
-  // v1.8 拖拽排序：自定义分类 List 前置固定项数（占位 + 新建卡 + 未分类卡），拖拽索引转换用
-  private static readonly CAT_LIST_PREPEND: number = 3;
+  // v1.8 拖拽排序：自定义分类 List 前置固定项数（占位 + 新建卡 + 全部卡 + 未分类卡），拖拽索引转换用
+  private static readonly CAT_LIST_PREPEND: number = 4;
   // v1.15 拖拽体验：分类卡固定高度（封面48 + 上下padding 16*2）与手动避让步长（卡高 + List间距12）
   private static readonly CATEGORY_CARD_HEIGHT: number = 80;
   private static readonly CATEGORY_CARD_STEP: number = 92;
@@ -2440,6 +2440,9 @@ export struct FavoriteTab {
   }
 
   private selectedCategoryName(): string {
+    if (this.selectedCategoryId === CATEGORY_ALL_ID) {
+      return '全部';
+    }
     return this.categories.find((c: FavCategory): boolean => c.id === this.selectedCategoryId)?.name ?? '未分类';
   }
 
@@ -2463,6 +2466,10 @@ export struct FavoriteTab {
 
   // ===== 自定义分类（第三批：CRUD + 移入/移出 + 一帖多分类）=====
   private categoryCountOf(categoryId: string): number {
+    if (categoryId === CATEGORY_ALL_ID) {
+      // 全部 = 全量收藏贴数（与分类 count 同源口径：都基于 allThreads）
+      return this.allThreads.length;
+    }
     if (categoryId === CATEGORY_DEFAULT_ID) {
       // 未分类 = 没有任何自定义分类映射的帖子数（一帖多分类下不能简单用"总数-映射数"）
       const mappedTids: Set<string> = new Set<string>();
@@ -2490,6 +2497,10 @@ export struct FavoriteTab {
 
   /** 当前分类下的帖子（本地过滤，映射 tid → allThreads；未分类 = 无自定义映射） */
   private categoryThreads(): PostCardItem[] {
+    if (this.selectedCategoryId === CATEGORY_ALL_ID) {
+      // 全部 = 全量收藏贴：置顶恒顶 + 收藏时间序（toPostCards），刻意不走 reorderByCustom（全部不支持自定义排序）
+      return this.toPostCards(this.allThreads);
+    }
     const tidSet: Set<string> = new Set<string>();
     if (this.selectedCategoryId === CATEGORY_DEFAULT_ID) {
       for (const m of this.mappings) {
@@ -4081,6 +4092,14 @@ export struct FavoriteTab {
             .margin({ bottom: Spacing.md })
             ListItem() {
               this.CategoryCard(
+                { id: CATEGORY_ALL_ID, name: '全部', icon: '🗂', sortOrder: 0, createdAt: 0, cover: '' },
+                this.categoryCountOf(CATEGORY_ALL_ID),
+                false,
+                false)
+            }
+            .margin({ bottom: Spacing.md })
+            ListItem() {
+              this.CategoryCard(
                 { id: CATEGORY_DEFAULT_ID, name: '未分类', icon: '📂', sortOrder: 0, createdAt: 0, cover: '' },
                 this.categoryCountOf(CATEGORY_DEFAULT_ID),
                 false,
@@ -4127,6 +4146,14 @@ export struct FavoriteTab {
 
         ListItem() {
           this.NewCategoryCard()
+        }
+
+        ListItem() {
+          this.CategoryCard(
+            { id: CATEGORY_ALL_ID, name: '全部', icon: '🗂', sortOrder: 0, createdAt: 0, cover: '' },
+            this.categoryCountOf(CATEGORY_ALL_ID),
+            false,
+            false)
         }
 
         ListItem() {

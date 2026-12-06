@@ -126,10 +126,6 @@ export interface CacheKeys {
   PIN_FOLLOW_FORUM: string;
   /** 首页推荐仅显示关注吧的帖子开关 */
   HOME_ONLY_FOLLOW: string;
-  /** 「帖子极速开启」开关（'1' = 开启；缺省/其他 = 关闭）：feed 首屏前 3 卡详情+图片预取 */
-  THREAD_FEED_PREFETCH: string;
-  /** 「仅 WiFi 启用」子开关（'0' = 关闭；缺省/其他 = 开启）：仅 WiFi 环境执行极速预取 */
-  THREAD_FAST_WIFI: string;
   /**
    * 阔直屏「关闭自动旋转」开关（'1' = 已关闭自动旋转、固定竖屏；缺省/其他 = 允许旋转）。
    * 仅阔直屏直板形态显示与生效，见 Theme.isWideBarFlatDevice()
@@ -188,6 +184,34 @@ export interface CacheKeys {
   REPLY_EMOJI_RECENT: string;
   /** 回复面板「最近使用的表情包/本地图」：url | 分隔、按时间倒序，上限 30（P4.27） */
   REPLY_MEME_RECENT: string;
+  /** 收藏与表情同步总开关（'1' = 开；缺省/其他 = 关，老用户升级零行为变化） */
+  SYNC_ENABLED: string;
+  /** 同步「仅 WiFi」门禁（'0' = 关；缺省/其他 = 开，移动数据下自动同步跳过） */
+  SYNC_WIFI_ONLY: string;
+  /** WebDAV 服务器地址（设备级；缺省空 → WebDavClient.DEFAULT_SERVER 坚果云，其它网盘可改） */
+  SYNC_SERVER: string;
+  /** WebDAV 登录账号（设备级，不分贴吧账号） */
+  SYNC_ACCOUNT: string;
+  /** 坚果云 WebDAV 应用密码（设备级；非登录密码，明文存 Preferences 与全站约定一致） */
+  SYNC_APP_PASSWORD: string;
+  /** 同步目录（缺省 '/TiebaPura/'） */
+  SYNC_DIR: string;
+  /** 上次同步结果 JSON {ok,at,msg}（分类+表情两对象汇总） */
+  SYNC_LAST_STATE: string;
+  /** 分类内帖子顺序变更伴随时间戳（{categoryId: ms}，按账号；同步 threadOrders 逐键 LWW 用，UI 不读） */
+  SYNC_ORDER_TS: string;
+  /** 排序偏好变更伴随时间戳（ms，按账号；同步 sortMode LWW 用，UI 不读） */
+  SYNC_SORT_TS: string;
+  /** 本机设备标识（schema deviceId；首次同步时生成并持久化，仅标记写入方，不参与合并） */
+  SYNC_DEVICE_ID: string;
+  /** 上次 GET 到的远端分类文件 ETag（304 增量优化；PUT 后清空） */
+  SYNC_ETAG_FAV: string;
+  /** 上次 GET 到的远端分类文件载荷缓存（304 时代替下载；PUT 后更新为推送内容） */
+  SYNC_CACHE_FAV: string;
+  /** 上次 GET 到的远端表情文件 ETag（304 增量优化；PUT 后清空） */
+  SYNC_ETAG_MEME: string;
+  /** 上次 GET 到的远端表情文件载荷缓存（304 时代替下载；PUT 后更新为推送内容） */
+  SYNC_CACHE_MEME: string;
 }
 
 // 缓存键
@@ -222,8 +246,6 @@ export const CACHE_KEY: CacheKeys = {
   FOLLOW_FORUM_SORT: 'follow_forum_sort',
   PIN_FOLLOW_FORUM: 'pin_follow_forum',
   HOME_ONLY_FOLLOW: 'tieba_home_only_follow',
-  THREAD_FEED_PREFETCH: 'tieba_thread_feed_prefetch',
-  THREAD_FAST_WIFI: 'tieba_thread_fast_wifi',
   AUTO_ROTATE: 'tieba_auto_rotate',
   DARK_MODE: 'tieba_dark_mode',
   FOLLOW_SYSTEM_DARK: 'tieba_follow_system_dark',
@@ -242,6 +264,20 @@ export const CACHE_KEY: CacheKeys = {
   REPLY_EMOJI_FAVS: 'tieba_reply_emoji_favs',
   REPLY_EMOJI_RECENT: 'tieba_reply_emoji_recent',
   REPLY_MEME_RECENT: 'tieba_reply_meme_recent',
+  SYNC_ENABLED: 'favorite_sync_enabled',
+  SYNC_WIFI_ONLY: 'favorite_sync_wifi_only',
+  SYNC_SERVER: 'favorite_sync_server',
+  SYNC_ACCOUNT: 'favorite_sync_account',
+  SYNC_APP_PASSWORD: 'favorite_sync_app_password',
+  SYNC_DIR: 'favorite_sync_dir',
+  SYNC_LAST_STATE: 'favorite_sync_last_state',
+  SYNC_ORDER_TS: 'favorite_sync_order_ts',
+  SYNC_SORT_TS: 'favorite_sync_sort_ts',
+  SYNC_DEVICE_ID: 'favorite_sync_device_id',
+  SYNC_ETAG_FAV: 'favorite_sync_etag_fav',
+  SYNC_CACHE_FAV: 'favorite_sync_cache_fav',
+  SYNC_ETAG_MEME: 'favorite_sync_etag_meme',
+  SYNC_CACHE_MEME: 'favorite_sync_cache_meme',
 };
 
 // 缓存过期时间接口

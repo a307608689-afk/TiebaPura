@@ -66,6 +66,42 @@ export class CacheManager {
   /** flush 防抖窗口 */
   private static readonly FLUSH_DEBOUNCE_MS: number = 300;
 
+  // ===== 同步数据变更观察（收藏分类坚果云同步）=====
+  // 设计：数据层（FavoriteStore 等）写 CacheManager 时零 import 通知同步层——
+  // 由 FavSyncManager.init 注册「键前缀 → 回调」，put/delete 命中前缀即触发。
+  // 同步引擎批量写回时必须先 suspendSyncWatch()（防「写回 → 自触发 → 每 2min 空转一轮」）。
+  private static watchPrefixes: string[] = [];
+  private static watchCb: (() => void) | null = null;
+  private static watchSuspended: boolean = false;
+
+  /** 注册键前缀观察（put/delete 命中即回调）。仅 FavSyncManager.init 调用；重复注册为覆盖 */
+  static setSyncWatch(prefixes: string[], cb: () => void): void {
+    CacheManager.watchPrefixes = prefixes;
+    CacheManager.watchCb = cb;
+  }
+
+  /** 同步引擎批量写回期间临时静默观察（微秒级窗口，用户真实操作不受影响） */
+  static suspendSyncWatch(): void {
+    CacheManager.watchSuspended = true;
+  }
+
+  static resumeSyncWatch(): void {
+    CacheManager.watchSuspended = false;
+  }
+
+  /** put/delete 收口处调用：命中观察前缀且未静默 → 触发一次回调 */
+  private notifyWatch(key: string): void {
+    if (CacheManager.watchSuspended || CacheManager.watchCb === null) {
+      return;
+    }
+    for (const p of CacheManager.watchPrefixes) {
+      if (key.startsWith(p)) {
+        CacheManager.watchCb();
+        return;
+      }
+    }
+  }
+
   // ---- §T1（2026-09-30）prune 节流与延迟：把「全表扫描」从滚动帧上挪开 ----
   /** prune 最小执行间隔（ms）：原触发点约 5s 一次（真机 95s 滚动窗口内实测 19 次）→ 最长 60s 一次 */
   private static readonly PRUNE_MIN_INTERVAL_MS: number = 60000;
@@ -157,6 +193,8 @@ export class CacheManager {
       await this.store.put(key, value);
       // §FLUSHQ：不逐次 flush，挂 300ms 防抖统一落盘（见类头注释）
       this.scheduleFlush();
+      // 同步观察：命中注册前缀 → 通知同步层数据变更（suspend 期间静默）
+      this.notifyWatch(key);
     } catch (e) {
       hilog.error(0x0000, TAG, 'put error: %{public}s', JSON.stringify(e));
     }
@@ -456,6 +494,8 @@ export class CacheManager {
       await this.store.delete(key);
       // §FLUSHQ：与 put 同口径防抖（同会话读走内存副本，语义不变）
       this.scheduleFlush();
+      // 同步观察：删除命中注册前缀同样通知（如切号清理）
+      this.notifyWatch(key);
     } catch (e) {
       hilog.error(0x0000, TAG, 'delete error: %{public}s', JSON.stringify(e));
     }

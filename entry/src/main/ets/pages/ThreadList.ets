@@ -768,10 +768,6 @@ struct ThreadList {
       clearTimeout(this.listSwipeTimer);
       this.listSwipeTimer = -1;
     }
-    if (this.listPrefetchTimer !== -1) {
-      clearTimeout(this.listPrefetchTimer);
-      this.listPrefetchTimer = -1;
-    }
     // 转场保护窗补推进定时器
     if (this.transitionGuardTimer !== -1) {
       clearTimeout(this.transitionGuardTimer);
@@ -2048,7 +2044,6 @@ struct ThreadList {
     this.syncSections();
     // 多列分桶镜像同步（点赞/追加/换血都经 onThreadsChanged → 这里，桶指纹随卡 key 刷新）
     this.syncColBuckets();
-    this.scheduleListPrefetch();
   }
 
   /** 加载态变化 → 主体格子数变化（骨架屏 / 空态 / 错误视图各占 1 格） */
@@ -2836,12 +2831,7 @@ struct ThreadList {
    * 搜索态下改为"接近结果末尾即续扫下一批吧内分页"（批量补扫，不再等触底才挤出一条）。
    * loadingMore / searchFetching 锁 + 偏移节流防重；onReachEnd 保留作兜底。
    */
-  /** 「帖子极速开启」当前可见帖子登记（进入视野顺序，最新在前；停歇预取取前 3） */
-  private visibleTids: string[] = [];
-  /** 手指按下 y（按下让滑动暂停；单列 Scroll 分支无卡片几何，按登记顺序兜底） */
-  private listPausePressY: number = -1;
   private listSwipeTimer: number = -1;
-  private listPrefetchTimer: number = -1;
 
   // ===== 单列档窗口化挂载（2026-09-28「越滑越卡」治理）=====
   // 量化结论：单列 Scroll+Column+ForEach 全量渲染下，翻页追加的主线程停顿随总卡数线性增长
@@ -3109,40 +3099,16 @@ struct ThreadList {
     }, this.PAGE_GUARD_MS);
   }
 
-  /** 卡片进入/离开视野登记（WaterFlow 与单列 Scroll 两分支的 ThreadCard 均挂） */
-  private onCardListVisible(tid: string, isVisible: boolean): void {
-    const idx: number = this.visibleTids.indexOf(tid);
-    if (isVisible) {
-      if (idx >= 0) {
-        this.visibleTids.splice(idx, 1);
-      }
-      this.visibleTids.unshift(tid);
-    } else if (idx >= 0) {
-      this.visibleTids.splice(idx, 1);
-    }
-  }
-
-  /** 记录手指按下 y */
-  private onListTouchRecord(event: TouchEvent): void {
-    if (event.type === TouchType.Down) {
-      this.listPausePressY = event.touches[0].y;
-    }
-  }
-
   private onListScrollStart(): void {
     if (this.listSwipeTimer >= 0) {
       clearTimeout(this.listSwipeTimer);
       this.listSwipeTimer = -1;
     }
-    // S1-b 缺口修复（2026-09-29）：服务层 IScrollBusy 让路只由 HomeTab 上报过 —— 吧主页
-    // 从未调 notifyFeedScrolling，导致「帖子极速开启」的滑动让路在吧主页完全失效
-    // （服务层 feedScrollActive 恒 false、lastFeedScrollAt 过期 → 预取照发）。
-    TiebaService.getInstance().notifyFeedScrolling(true);
   }
 
-  /** 滑动停歇 → 300ms 防抖 → 可见登记表前 3 个预取（开关关闭时服务层入口短路） */
+  /** 滑动停歇 → 300ms 防抖 → 补窗口推进（顿挫治理）。
+   *  原「帖子极速开启」停歇预取已于 2026-12-06 随该功能整体移除。 */
   private onListScrollStopPrefetch(): void {
-    TiebaService.getInstance().notifyFeedScrolling(false);
     if (this.listSwipeTimer >= 0) {
       clearTimeout(this.listSwipeTimer);
     }
@@ -3156,33 +3122,7 @@ struct ThreadList {
           this.slotUpdateWindow(PrefetchGate.absoluteY(this.listScroller));
         }
       }
-      // 方案二（2026-09-28 停歇预取降档）：量化发现每次停歇预取 3 帖 = [TD] 解码 400-700ms×3
-      // + 一串 [ENRICH] profile 网络回调，与用户继续滑动抢主线程，深层表现为约每 10s 一次
-      // 150-320ms 停顿。列表超过 100 条后降为只预取最近 1 帖（浅层维持 3 不变，极速开启语义不变）。
-      const cap: number = this.threads.length > 100 ? 1 : 3;
-      const picks: ThreadItem[] = [];
-      for (const tid of this.visibleTids) {
-        const hit: ThreadItem | undefined = this.threads.find((t: ThreadItem): boolean => t.tid === tid);
-        if (hit !== undefined) {
-          picks.push(hit);
-          if (picks.length >= cap) {
-            break;
-          }
-        }
-      }
-      TiebaService.getInstance().prefetchFeedTopThreads(picks);
     }, 300);
-  }
-
-  /** 「帖子极速开启」列表预取调度：800ms 防抖，取列表前 3 卡（数据同步收口点调用，去重后近零开销） */
-  private scheduleListPrefetch(): void {
-    if (this.listPrefetchTimer >= 0) {
-      clearTimeout(this.listPrefetchTimer);
-    }
-    this.listPrefetchTimer = setTimeout(() => {
-      this.listPrefetchTimer = -1;
-      TiebaService.getInstance().prefetchFeedTopThreads(this.waterFlowThreads());
-    }, 800);
   }
 
   /** 2026-12-06（顿挫定位）：滚动帧序列上一帧的时刻/位置，用于检测帧间停顿 */
@@ -3767,7 +3707,6 @@ struct ThreadList {
                             onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name),
                             onImageTap: (info: FeedImageTapInfo) => this.openFeedImage(info)
                           })
-                            .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean) => this.onCardListVisible(item.tid, isVisible))
                             // 卡高采集（持续更新）：多列实测高进同一张表（键=tid），滚动越久分桶越准
                             .onAreaChange((_oldA: Area, newA: Area) => {
                               this.slotRecordHeight(item, newA.height as number);
@@ -3814,7 +3753,6 @@ struct ThreadList {
         .edgeEffect(EdgeEffect.Spring)
         .onAreaChange((oldValue: Area, newValue: Area) => this.onViewportAreaChange(oldValue, newValue))
         .onScroll((xOffset: number, yOffset: number) => this.onListScroll(xOffset, yOffset))
-        .onTouch((event: TouchEvent) => this.onListTouchRecord(event))
         .onScrollStart(() => this.onListScrollStart())
         .onScrollStop(() => this.onListScrollStopPrefetch())
         .onReachEnd(() => {
@@ -3927,7 +3865,6 @@ struct ThreadList {
                         onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name),
                         onImageTap: (info: FeedImageTapInfo) => this.openFeedImage(info)
                       })
-                        .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean) => this.onCardListVisible(item.tid, isVisible))
                         .margin({ bottom: 6 })
                     }
                   }
@@ -3988,7 +3925,6 @@ struct ThreadList {
           .edgeEffect(EdgeEffect.Spring)
           .onAreaChange((oldValue: Area, newValue: Area) => this.onViewportAreaChange(oldValue, newValue))
           .onScroll((xOffset: number, yOffset: number) => this.onListScroll(xOffset, yOffset))
-          .onTouch((event: TouchEvent) => this.onListTouchRecord(event))
           .onScrollStart(() => this.onListScrollStart())
           .onScrollStop(() => this.onListScrollStopPrefetch())
           .onReachEnd(() => {
@@ -4192,7 +4128,6 @@ struct ThreadList {
                       onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name),
                       onImageTap: (info: FeedImageTapInfo) => this.openFeedImage(info)
                     })
-                      .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean) => this.onCardListVisible(item.tid, isVisible))
                       // 卡高采集（持续更新）：出窗后占位复用实测值，避免滚动跳动
                       .onAreaChange((_oldA: Area, newA: Area) => {
                         this.slotRecordHeight(item, newA.height as number);
@@ -4266,7 +4201,6 @@ struct ThreadList {
       .edgeEffect(EdgeEffect.Spring)
       .onAreaChange((oldValue: Area, newValue: Area) => this.onViewportAreaChange(oldValue, newValue))
       .onScroll((xOffset: number, yOffset: number) => this.onListScroll(xOffset, yOffset))
-      .onTouch((event: TouchEvent) => this.onListTouchRecord(event))
       .onScrollStart(() => this.onListScrollStart())
       .onScrollStop(() => this.onListScrollStopPrefetch())
       .onReachEnd(() => {
