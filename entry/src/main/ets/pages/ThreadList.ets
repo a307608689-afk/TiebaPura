@@ -235,6 +235,15 @@ const THREAD_LIST_SWIPE_UNLOCK_DELAY: number = 250;
 // 左右滑切排序的最小位移阈值（vp），与 HomeTab 推荐流同档
 const THREAD_LIST_SWIPE_SWITCH_THRESHOLD: number = 80;
 
+/**
+ * 单列帖子列表渲染模式（2026-12-07，对齐 ThreadDetail 的 A 方案）：
+ * true = List + LazyForEach 系统虚拟化（系统只创建可见项 + cachedCount，消除
+ *   「一帧建 6~9 张卡 50~68ms」「窗口追不上露灰块」两类问题）；
+ * false = 回退 Scroll + Column + 手写窗口化（备份：backup/threadlist_scroll_20261207）。
+ * 多列（平板/分屏）与搜索态不走本开关，保持原 Scroll 分支。
+ */
+const USE_LIST_MODE: boolean = true;
+
 /** 吧列表本地快照（含吧头信息），命中缓存即秒开再后台静默刷新 */
 interface ForumListCache {
   threads: ThreadItem[];
@@ -2880,6 +2889,17 @@ struct ThreadList {
     return this.normalThreads();
   }
 
+  /**
+   * 单列 List 的预创建项数（2026-12-07 滚动掉帧根治）。
+   * 瓶颈是单张 ThreadCard 的创建成本（15~20ms：头像+标题+摘要+图片区+操作栏），
+   * 一帧滚 640vp 时 List 必须一次补若干张，5 张就是 100ms 起步
+   *（真机 TLSTALL：cachedCount=10 → gap=236ms，=5 → gap=209ms，几乎没降）。
+   * - 浏览期 3 项：单次最多补 2~3 张（40~60ms）；
+   * - 转场保护窗内（从详情页返回后 PAGE_GUARD_MS）降到 2，首帧只建可见项。
+   * 代价：极快甩滑时边缘可能晚 1~2 帧出现（需实测确认可接受）。
+   */
+  @State listCachedCount: number = 3;
+
   private slotHeightOf(item: ThreadItem): number {
     const h: number | undefined = this.slotHeightMap.get(item.tid);
     return h !== undefined ? h : this.slotEstimateHeight(item);
@@ -2984,6 +3004,11 @@ struct ThreadList {
    *  不锁首测：图片失败降级 ↔ 自愈会改变卡高，占位必须跟上，否则回滑时错位。
    *  同时把实测值回灌「同特征桶」（EMA），供未实测卡做占位高。 */
   private slotRecordHeight(item: ThreadItem, h: number): void {
+    // 2026-12-07（A 方案）：List 虚拟化下不需要卡高表（占位块不存在），写它只会递增
+    // slotHeightVer 触发无意义重渲染。
+    if (USE_LIST_MODE) {
+      return;
+    }
     if (h <= 0 || h > 2000) {
       return;
     }
@@ -3008,6 +3033,180 @@ struct ThreadList {
     }
   }
 
+  /**
+   * 单列 List 虚拟化（2026-12-07，对齐 ThreadDetail 的 A 方案）。
+   * 系统只创建「可见项 + cachedCount(10)」，消除「一帧建 6~9 张卡（50~68ms）」与
+   * 「窗口追不上 fling 露灰块」；搜索态不走这里（保持原 Scroll 分支）。
+   * 注意：List 的 padding 是裁剪区（Scroll 的是内容外边距）——底部让位必须用空白 ListItem。
+   */
+  @Builder
+  ThreadListVirtual() {
+    // 2026-12-07（切页动画修复）：translate 必须挂在**普通容器**上——List 是滚动容器，
+    // 其渲染层会吞掉自身的 translate（真机：旧页快照正常滑出、新页直接叠上来）。
+    Column() {
+    // space 统一交给 ListItem 内的 margin：List 的 space 与卡片自身边距叠加会让
+    // 「置顶合并卡 ↔ 帖子」比「帖子 ↔ 帖子」多出一档（用户实锤间距不一致）。
+    List({ scroller: this.listScroller, space: 0 }) {
+      ListItem() {
+        Column() {
+          this.ForumHeaderBuilder()
+          if (!(THREAD_LIST_OFFICIAL_SORT_BAR && this.materialSupported)) {
+            this.SortTabsBuilder()
+          }
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12 })
+        .margin({ bottom: 6 })
+        // 2026-12-07（吧头切页静止）：外层容器承载了切页位移（List 是滚动容器会吞掉自身 translate），
+        // 吧头是 List 的第一项会被一起带走。这里用等量反向位移抵消：切页时视觉静止，
+        // 滚动时仍随内容一起滚走（原 Scroll 分支的行为不变）。
+        .translate({ x: `${-this.inOffset}%` })
+        .onAreaChange((_old: Area, n: Area) => { this.headerBlockH = n.height as number; })
+      }
+      // 2026-12-07 修复：置顶必须「一个卡片框包住所有置顶帖」（原 Scroll 分支的结构），
+      // 不是每条置顶各一个框。合并卡内含「置顶」标签 + 全部置顶卡，整体 bgCard + 26 圆角。
+      if (this.pinnedThreads().length > 0) {
+        ListItem() {
+          // 外层只负责左右 12 边距（List 的 padding 是裁剪区，不能挂在 List 上）
+          Column() {
+          Column({ space: 0 }) {
+            Row() {
+              Text('置顶')
+                .fontSize(fs(13, this.fontScale))
+                .fontWeight(FontWeight.Bold)
+                .fontColor(Theme.textPrimary(this.isDark))
+            }
+            .width('100%')
+            .padding({ left: 16, right: 16, top: 14, bottom: 4 })
+            ForEach(this.pinnedThreads(), (item: ThreadItem) => {
+              PinnedThreadItem({
+                item: {
+                  tid: item.tid, title: item.title, forumName: item.forumName,
+                  author: item.author, replyNum: item.replyNum, abstract: item.abstract,
+                  firstImage: item.firstImage ?? '', createTime: item.createTime,
+                  isTop: item.isTop, isGood: item.isGood,
+                } as ThreadItemData,
+                onTap: (tid: string) => this.openThread(tid)
+              })
+            }, (item: ThreadItem) => `${item.tid}_${item.author}_${item.isLiked ? 1 : 0}_${item.likeCount ?? 0}`)
+          }
+          .width('100%')
+          .backgroundColor(Theme.bgCard(this.isDark))
+          .borderRadius(26)
+          }
+          .width('100%')
+          .padding({ left: 12, right: 12 })
+          .margin({ bottom: 6 })
+        }
+      }
+      LazyForEach(this.listDataSource, (item: ThreadItem) => {
+        ListItem() {
+          Column() {
+            if (item.isTop === true && this.sortRule() !== 2) {
+              // 置顶帖已在上面「置顶合并卡」里渲染，这里输出空占位保持数据源对齐
+              Column().width('100%').height(0)
+            } else {
+              ThreadCard({
+                item: {
+                  tid: item.tid, postId: item.postId ?? '',
+                  title: item.title, forumName: item.forumName,
+                  forumAvatar: item.forumAvatar ?? '',
+                  author: item.author,
+                  authorAvatar: item.authorAvatar ?? '',
+                  authorId: item.authorId ?? '',
+                  replyNum: item.replyNum, likeCount: item.likeCount ?? 0,
+                  isLiked: item.isLiked ?? false,
+                  abstract: item.abstract,
+                  firstImage: item.firstImage ?? '', images: item.images ?? [],
+                  createTime: item.createTime, isTop: item.isTop, isGood: item.isGood,
+                } as ThreadItemData,
+                onTap: (tid: string) => this.openThread(tid),
+                onLike: (tid: string, postId: string, liked: boolean) => this.handleLike(tid, postId, liked),
+                onShare: (d: ThreadSharePayload) => this.shareThread(d),
+                onComment: (tid: string) => this.openThread(tid),
+                onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name),
+                onImageTap: (info: FeedImageTapInfo) => this.openFeedImage(info)
+              })
+            }
+          }
+          .width('100%')
+          .padding({ left: 12, right: 12 })
+          // 置顶占位项（高 0）不加间距，避免在置顶合并卡与第一帖之间多出一档
+          .margin({ bottom: (item.isTop === true && this.sortRule() !== 2) ? 0 : 6 })
+        }
+      }, (item: ThreadItem) => `${item.tid}_${item.author}_${item.isLiked ? 1 : 0}_${item.likeCount ?? 0}`)
+      // 尾部哨兵三态（静默占位 / 加载中 / 失败重试），等高 LIST_FOOTER_SENTINEL_H
+      if (this.hasMore) {
+        ListItem() {
+          Row() {
+            if (this.loadingHintVisible) {
+              LoadingView({ message: '加载中...' }).height(LIST_FOOTER_SENTINEL_H)
+            } else if (this.loadMoreFailed) {
+              Button('加载失败，点击重试')
+                .fontSize(fs(13, this.fontScale))
+                .fontColor(Theme.brand())
+                .backgroundColor(Color.Transparent)
+                .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+                .onClick(() => { this.loadMore(); })
+            }
+          }
+          .width('100%')
+          .height(LIST_FOOTER_SENTINEL_H)
+          .justifyContent(FlexAlign.Center)
+        }
+      }
+      // 底部让位（内容项，非 padding——List 的 padding 会裁内容）
+      ListItem() {
+        Column().width('100%').height(this.contentBottomSpace())
+      }
+    }
+    .width('100%')
+    .height('100%')
+    // 预创建项数由 listCachedCount 驱动（浏览期 10；转场保护窗内降到 2，见该字段注释）
+    .cachedCount(this.listCachedCount)
+    // 左右边距不能挂在 List 上（List 的 padding 是裁剪区，会把卡片的圆角边缘裁掉），
+    // 统一放到各 ListItem 内部容器的 padding 上。
+    .scrollBar(BarState.Off)
+    .clip(false)
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+    .edgeEffect(EdgeEffect.Spring)
+    .id(THREAD_SCROLL_SNAPSHOT_ID)
+    .onAreaChange((oldValue: Area, newValue: Area) => this.onViewportAreaChange(oldValue, newValue))
+    .onScroll((xOffset: number, yOffset: number) => this.onListScroll(xOffset, yOffset))
+    .onScrollStart(() => this.onListScrollStart())
+    .onScrollStop(() => this.onListScrollStopPrefetch())
+    .onReachEnd(() => {
+      this.revealLoadHintOnReachEnd();
+      if (this.hasMore && !this.loadingMore) {
+        this.loadMore();
+      }
+    })
+    // 左右滑切排序（与 Scroll 分支同款手势）
+    .gesture(
+      PanGesture({ fingers: 1, direction: PanDirection.Horizontal, distance: 30 })
+        .onActionStart(() => {
+          console.info('[TL_SWIPE] scroll pan start');
+          this.lockSwipe();
+        })
+        .onActionEnd((event: GestureEvent) => {
+          this.onSortSwipeEnd(event);
+          this.unlockSwipeDelayed();
+        })
+        .onActionCancel(() => {
+          this.unlockSwipeDelayed();
+        })
+    )
+    .transition(this.searchSwap(0, -16))
+    .opacity(this.contentOpacity)
+    }
+    // 2026-12-07 修复：切 Tab 过场动画（旧页快照滑出 + 新页自对侧滑入、两页相接）。
+    // translate 必须挂在 List **外层的普通容器**上：List 是滚动容器，其渲染层会吞掉
+    // 自身 translate（真机表现就是「旧页正常退出、新页直接叠上来」）。
+    .width('100%')
+    .height('100%')
+    .translate({ x: `${this.inOffset}%` })
+  }
+
   /** 滚动中推进窗口（onScroll 每帧调用）：
    *  v2（2026-09-28 真机回归修正）：①可见区贴住窗口边缘才滑动（滞回）——
    *  窗口每动一次都是一次页面级重渲染，甩滑中逐卡滑动会变成重建风暴（真机实测更卡）；
@@ -3015,6 +3214,10 @@ struct ThreadList {
    *  v3（2026-09-30 与首页同口径）：贴边后一次扩到 ±SLOT_EXTEND 给足余量（否则退化成每帧推进），
    *  越过 ±SLOT_KEEP 才收缩（卸载滞后，回滑路径上刚看过的卡零重建）。 */
   private slotUpdateWindow(atY: number): void {
+    // 2026-12-07（A 方案）：List 虚拟化下由系统管理可见项，手写窗口全部停用
+    if (USE_LIST_MODE) {
+      return;
+    }
     // 2026-12-06（转场保护窗）：转场期间冻结推进——窗口创建/挂图/预载不得与转场 finalize 帧
     //（实测 100~220ms）叠加；保护窗结束时 armTransitionGuard 的定时器会按最新位置补一次推进。
     if (Date.now() < this.transitionGuardUntil) {
@@ -3065,6 +3268,17 @@ struct ThreadList {
     if (ne < mountE) {
       ne = mountE;
     }
+    // ④ 单帧推进限速（2026-12-07 吧主页掉帧根治）：回顶/切排序时视口会一次跳十几~二十张
+    //（真机 TLSTALL：gap=66ms dY=-7418，主线程卡顿期间程序化滚动动画跳变），
+    // 覆盖兜底就会单帧建 18 张卡 → 101~132ms 大帧，且卡顿又让动画跳得更远（恶性循环）。
+    // 限 6 张/帧，3 帧内追平；动画期间最多落后十几张（约 2 帧），远好于单帧 100ms 卡死。
+    const SLOT_STEP: number = 6;
+    if (ns < this.slotStart - SLOT_STEP) {
+      ns = this.slotStart - SLOT_STEP;
+    }
+    if (ne > this.slotEnd + SLOT_STEP) {
+      ne = this.slotEnd + SLOT_STEP;
+    }
     if (ns !== this.slotStart || ne !== this.slotEnd) {
       // P0-2 归因打点：窗口真正推进 = 一次页面级重渲染（只在实际推进分支计数）
       PerfTrace.mark('winSlide');
@@ -3075,6 +3289,11 @@ struct ThreadList {
 
   /** 窗口复位（切排序 / 回顶 / 刷新换血）：回首屏挂载量；卡高表保留（同吧同卡高度可复用） */
   private slotReset(): void {
+    // 2026-12-07（A 方案）：List 虚拟化下窗口状态不参与渲染，写它只会触发无意义重渲染
+    //（真机 TLSTALL 里仍有 win=0..11 的写入，退场/返回帧白付成本）。
+    if (USE_LIST_MODE) {
+      return;
+    }
     this.slotStart = 0;
     this.slotEnd = this.SLOT_INITIAL - 1;
   }
@@ -3086,12 +3305,17 @@ struct ThreadList {
    */
   private armTransitionGuard(): void {
     this.transitionGuardUntil = Date.now() + this.PAGE_GUARD_MS;
+    // 2026-12-07（返回首帧 213ms 根治）：转场期内把 List 预创建量降到 2。
+    // 真机日志：详情页退场与吧主页首帧同帧时，List 要一次创建「可见 5 + cachedCount 10」约 15 张
+    // ThreadCard（每张 15~20ms）→ 213ms。窗内只建可见项，窗后再恢复 10 项的滚动预创建。
+    this.listCachedCount = 1;
     if (this.transitionGuardTimer !== -1) {
       clearTimeout(this.transitionGuardTimer);
     }
     this.transitionGuardTimer = setTimeout(() => {
       this.transitionGuardTimer = -1;
       this.transitionGuardUntil = 0;
+      this.listCachedCount = 3;
       // 单列档才走窗口推进；多列档列分桶全量渲染无需补
       if (this.threadColumns() === 1) {
         this.slotUpdateWindow(PrefetchGate.absoluteY(this.listScroller));
@@ -3133,17 +3357,7 @@ struct ThreadList {
     // P0-2 归因打点：只记时间戳，供 FSTAT 判定「本窗口是否在滚动」
     PerfTrace.noteScroll();
     const atY: number = PrefetchGate.absoluteY(this.listScroller);
-    // 2026-12-06（顿挫定位）：连续两帧 onScroll 间隔 > 60ms = 滚动被卡住一次（fling 中回调由滚动驱动，
-    // 间隔拉大即该段时间内主线程没在推进滚动）。打出当时的窗口/沉浸/保护窗状态，与其它打点对齐归因。
-    const nowMs: number = Date.now();
-    // 60~500ms 才算「同一段滚动内的停顿」；> 500ms 视为用户停顿后重新起滑，不报
-    if (this.lastScrollFrameAt > 0 && nowMs - this.lastScrollFrameAt > 60 && nowMs - this.lastScrollFrameAt < 500) {
-      console.info(`[TLSTALL] gap=${nowMs - this.lastScrollFrameAt} dY=${Math.round(atY - this.lastScrollFrameY)}`
-        + ` atY=${Math.round(atY)} imm=${this.immersiveHidden ? 1 : 0}`
-        + ` guard=${nowMs < this.transitionGuardUntil ? 1 : 0} pend=${this.pendingSlotAdvance ? 1 : 0}`
-        + ` win=${this.slotStart}..${this.slotEnd} n=${this.normalThreads().length}`);
-    }
-    this.lastScrollFrameAt = nowMs;
+    this.lastScrollFrameAt = Date.now();
     this.lastScrollFrameY = atY;
     this.lastScrollY = atY;
     // 图片直开预览（2026-12-04）：飞回跟随——关闭/打断 morph 期间滚动时，飞行图贴住格子一起走
@@ -3956,6 +4170,10 @@ struct ThreadList {
       } else {
       // 下拉刷新（2026-09-22，docs/下拉刷新.md）：单列档与多列档同款（见多列档注释）
       Refresh({ refreshing: this.refreshing, offset: 48, friction: 62 }) {
+      if (USE_LIST_MODE && !this.searchMode) {
+        // 2026-12-07 A 方案：List + LazyForEach 系统虚拟化（见 ThreadListVirtual 注释）
+        this.ThreadListVirtual()
+      } else {
       Scroll(this.listScroller) {
         Column() {
           // 顶栏让位已由 Refresh 的 margin 承担（见容器链），内容不再重复让位
@@ -4231,6 +4449,7 @@ struct ThreadList {
             this.unlockSwipeDelayed();
           })
       )
+      }
       }
       .width('100%')
       .height('calc(100% - 90vp)')

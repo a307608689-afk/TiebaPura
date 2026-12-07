@@ -51,6 +51,7 @@ import { util } from '@kit.ArkTS';
 import { common } from '@kit.AbilityKit';
 import { TiebaService, EmojiPanelEntry, PicUploadResult, MemePackage, MemePic, MyMemeData } from '../service/TiebaService';
 import { LocalMemeStore, LocalMemeItem } from '../service/LocalMemeStore';
+import { WriteGuard, WriteKind } from '../service/WriteGuard';
 import { GlobalUserResult, GlobalUserSearchData } from '../model/DataModel';
 import { AuthManager } from '../service/AuthManager';
 import { EmojiLoader } from '../network/EmojiLoader';
@@ -1235,24 +1236,45 @@ export struct ReplySheet {
       return;
     }
     this.sending = true;
+    // 防封闸门（2026-12-06）：冷却 / 日上限 / 最小间隔 / 同内容去重。
+    // 位置必须在 pendingReply 二次确认之后、图片上传之前——否则会出现「9 张图都传完才被拦」。
+    // 闸门拒绝走独立分支、不进入下方发布链的 catch，避免对同一操作做重复记账。
+    const guardKind: WriteKind = this.selectedImages.length > 0
+      ? 'image' : (this.replyMode === 'comment' ? 'comment' : 'reply');
+    try {
+      await WriteGuard.getInstance().acquire(guardKind, this.tid, this.replyPid, content);
+    } catch (gateErr) {
+      this.sending = false;
+      this.pendingReply = false;
+      this.getUIContext().getPromptAction().showToast({ message: (gateErr as Error).message ?? '发送过于频繁' });
+      return;
+    }
     try {
       // 带图发布（P4）：先逐张上传 cooluploadpic → apubpost（唯一支持图片的回复通道）
       if (this.selectedImages.length > 0) {
         const infos: string[] = [];
         const baseSrcs: string[] = [];
+        // 上传节流（2026-12-06 防封）：从第 2 张起每次上传前等待 1.2s，
+        // 避免 9 张图在几秒内连打 9 个上传请求；单图回复零延迟变化。
+        let uploadedCount: number = 0;
         for (const img of this.selectedImages) {
           if (img.imageInfo.length > 0) {
             infos.push(img.imageInfo);
             baseSrcs.push(img.imageBaseSrc);
             continue;
           }
+          if (uploadedCount > 0) {
+            await this.waitMs(1200);
+          }
           const up: PicUploadResult = await TiebaService.getInstance().uploadReplyPicture(img.pendingBase64 ?? '', this.forumName);
           infos.push(up.imageInfo);
           baseSrcs.push(up.imageBaseSrc);
+          uploadedCount += 1;
         }
         const postPid: string = this.replyMode === 'comment' ? this.replyPid : '';
         const result = await TiebaService.getInstance().publishImageReply(
           this.forumName, this.tid, postPid, content, infos, this.forumId, this.floorNum, this.replyUid, this.replySubPid);
+        await this.settleGuard(guardKind, true, '');
         this.getUIContext().getPromptAction().showToast({ message: result.message });
         this.pendingReply = false;
         this.text = '';
@@ -1266,6 +1288,7 @@ export struct ReplySheet {
       const result = this.replyMode === 'comment'
         ? await TiebaService.getInstance().publishComment(this.forumName, this.tid, this.replyPid, content, this.forumId, this.replyUid, this.replySubPid)
         : await TiebaService.getInstance().publishReply(this.forumName, this.tid, content, this.forumId, this.floorNum);
+      await this.settleGuard(guardKind, true, '');
       this.getUIContext().getPromptAction().showToast({ message: result.message });
       this.pendingReply = false;
       this.text = '';
@@ -1275,10 +1298,30 @@ export struct ReplySheet {
       return;
     } catch (e) {
       this.pendingReply = false;
+      // 风控类失败进冷却（网络/参数类失败只回滚配额，不惩罚用户）
+      await this.settleGuard(guardKind, false, (e as Error).message ?? '');
       this.getUIContext().getPromptAction().showToast({ message: (e as Error).message ?? '回帖失败' });
     } finally {
       this.sending = false;
     }
+  }
+
+  /** 闸门记账（记账失败绝不影响发布结果，只留日志） */
+  private async settleGuard(kind: WriteKind, ok: boolean, detail: string): Promise<void> {
+    try {
+      await WriteGuard.getInstance().settle(kind, ok, detail);
+    } catch (e) {
+      hilog.info(0x0000, 'WriteGuard', 'settle fail %{public}s', (e as Error).message ?? '');
+    }
+  }
+
+  /** 毫秒等待（图片上传节流用） */
+  private async waitMs(ms: number): Promise<void> {
+    await new Promise<void>((resolve: () => void) => {
+      setTimeout(() => {
+        resolve();
+      }, ms);
+    });
   }
 
   aboutToAppear(): void {

@@ -190,6 +190,16 @@ export interface CacheKeys {
   REPLY_EMOJI_RECENT: string;
   /** 回复面板「最近使用的表情包/本地图」：url | 分隔、按时间倒序，上限 30（P4.27） */
   REPLY_MEME_RECENT: string;
+  /**
+   * 回复发送最小间隔（防封，2026-12-06）：
+   * '8' = 8 秒（缺省，正常单条回复无感）/ '15' = 15 秒 / '0' = 关闭（只保留风控冷却）。
+   */
+  REPLY_SEND_INTERVAL: string;
+  /**
+   * 写操作闸门持久化状态（防封，2026-12-06）：
+   * JSON {day,count,lastAt,cooldownUntil,failStreak,lastKey,lastKeyAt}，跨重启保留冷却与当日计数。
+   */
+  WRITE_GUARD_STATE: string;
   /** 收藏与表情同步总开关（'1' = 开；缺省/其他 = 关，老用户升级零行为变化） */
   SYNC_ENABLED: string;
   /** 同步「仅 WiFi」门禁（'0' = 关；缺省/其他 = 开，移动数据下自动同步跳过） */
@@ -271,6 +281,8 @@ export const CACHE_KEY: CacheKeys = {
   REPLY_EMOJI_FAVS: 'tieba_reply_emoji_favs',
   REPLY_EMOJI_RECENT: 'tieba_reply_emoji_recent',
   REPLY_MEME_RECENT: 'tieba_reply_meme_recent',
+  REPLY_SEND_INTERVAL: 'tieba_reply_send_interval',
+  WRITE_GUARD_STATE: 'tieba_write_guard',
   SYNC_ENABLED: 'favorite_sync_enabled',
   SYNC_WIFI_ONLY: 'favorite_sync_wifi_only',
   SYNC_SERVER: 'favorite_sync_server',

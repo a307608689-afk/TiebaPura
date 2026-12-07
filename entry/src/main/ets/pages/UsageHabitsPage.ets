@@ -22,6 +22,7 @@ import { UsageHabitsManager } from '../service/UsageHabitsManager';
 import { CacheManager } from '../cache/CacheManager';
 import { Theme, Spacing, Radius, isDarkMode, ImmBlur, ImmMaterial, MaterialManager, fs, tabletTopFadeStop, isWideBarFlatDevice } from '../common/Theme';
 import { BRAND_BLUE, CACHE_KEY } from '../common/Constants';
+import { WriteGuard, REPLY_INTERVAL_8S, REPLY_INTERVAL_15S, REPLY_INTERVAL_OFF } from '../service/WriteGuard';
 
 /** 「吧主页默认进入界面」档位选项：0 = 热门（默认）/ 1 = 最新。 */
 const FORUM_SORT_OPTIONS: number[] = [0, 1];
@@ -131,6 +132,8 @@ struct UsageHabitsPage {
   @State fontSizeTick: number = 0;
   /** 「回复风险提醒」开关（true = 每次点回复入口弹提醒弹窗，默认开；与弹窗「不再提示」勾选共用 CACHE_KEY.REPLY_NOTICE_OFF） */
   @State replyNoticeOn: boolean = true;
+  /** 「回复发送间隔」档位（秒）：8 默认 / 15 / 0 = 关闭（防封，2026-12-06） */
+  @State replyIntervalSec: number = 8;
   /** 「吧主页默认进入界面」二选一弹窗控制器（几何与工程既有 CustomDialog 同源：宽 dialogCardWidth、圆角 32、底部锚点 dy -110） */
   private forumSortController: CustomDialogController = new CustomDialogController({
     builder: ForumDefaultSortDialog({
@@ -165,12 +168,41 @@ struct UsageHabitsPage {
     CacheManager.getInstance().get(CACHE_KEY.REPLY_NOTICE_OFF).then((v: string | undefined) => {
       this.replyNoticeOn = v !== '1';
     }).catch(() => { /* 缺省开 */ });
+    // 回复发送间隔（防封，2026-12-06）：'0' = 关闭 / '15' / 缺省 '8'（秒）
+    CacheManager.getInstance().get(CACHE_KEY.REPLY_SEND_INTERVAL).then((v: string | undefined) => {
+      if (v === '0') {
+        this.replyIntervalSec = 0;
+      } else if (v === '15') {
+        this.replyIntervalSec = 15;
+      } else {
+        this.replyIntervalSec = 8;
+      }
+    }).catch(() => { /* 缺省 8 秒 */ });
   }
 
   /** 「回复风险提醒」开关翻转：写 CACHE_KEY.REPLY_NOTICE_OFF（'1' = 关提醒），弹窗勾选实时联动 */
   private setReplyNotice(on: boolean): void {
     this.replyNoticeOn = on;
     CacheManager.getInstance().put(CACHE_KEY.REPLY_NOTICE_OFF, on ? '0' : '1').catch(() => { /* 落盘失败仅影响下次 */ });
+  }
+
+  /** 「回复发送间隔」当前档位文案 */
+  private replyIntervalLabel(): string {
+    return this.replyIntervalSec === 0 ? '关闭' : `${this.replyIntervalSec} 秒`;
+  }
+
+  /**
+   * 「回复发送间隔」循环切档：8 秒 → 15 秒 → 关闭 → 8 秒。
+   * 立即同步 WriteGuard 内存值（下一次发布生效），并落盘供下次启动恢复。
+   */
+  private cycleReplyInterval(): void {
+    const nextSec: number = this.replyIntervalSec === 8 ? 15 : (this.replyIntervalSec === 15 ? 0 : 8);
+    this.replyIntervalSec = nextSec;
+    const ms: number = nextSec === 0 ? REPLY_INTERVAL_OFF : (nextSec === 15 ? REPLY_INTERVAL_15S : REPLY_INTERVAL_8S);
+    WriteGuard.getInstance().setIntervalMs(ms);
+    this.getUIContext().getPromptAction().showToast({
+      message: nextSec === 0 ? '已关闭发送间隔（仍保留风控冷却）' : `回复间隔已设为 ${nextSec} 秒`
+    });
   }
 
   /** 「吧主页默认进入界面」选定档位：走 manager 写 AppStorage + 落盘，随后关闭弹窗（显示值经 @StorageLink 自动同步） */
@@ -305,6 +337,39 @@ struct UsageHabitsPage {
           .padding({ left: Spacing.lg, right: Spacing.lg, top: Spacing.md, bottom: Spacing.md })
           .backgroundColor(Theme.bgCard(this.isDark))
           .borderRadius(Radius.lg)
+
+          // 回复发送间隔（防封，2026-12-06）：连续回帖的最小间隔；点按循环 8 秒 → 15 秒 → 关闭
+          Row({ space: Spacing.md }) {
+            Text('⏱')
+              .fontSize(fs(20, this.fontScale))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Theme.brand())
+
+            Column({ space: 2 }) {
+              Text('回复发送间隔')
+                .fontSize(fs(16, this.fontScale))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Theme.textPrimary(this.isDark))
+              Text('连续回帖的最小间隔，正常单条回复无感（防封建议）')
+                .fontSize(fs(13, this.fontScale))
+                .fontColor(Theme.textSecondary(this.isDark))
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            Text(this.replyIntervalLabel())
+              .fontSize(fs(14, this.fontScale))
+              .fontColor(Theme.textSecondary(this.isDark))
+
+            SymbolGlyph($r('sys.symbol.chevron_right'))
+              .fontColor([Theme.textTertiary(this.isDark)])
+              .fontSize(fs(16, this.fontScale))
+          }
+          .width('100%')
+          .padding({ left: Spacing.lg, right: Spacing.lg, top: Spacing.md, bottom: Spacing.md })
+          .backgroundColor(Theme.bgCard(this.isDark))
+          .borderRadius(Radius.lg)
+          .onClick(() => { this.cycleReplyInterval(); })
 
           // 关闭自动旋转（仅阔直屏直板显示：只有该形态由本应用主动解锁了自动旋转）
           if (isWideBarFlatDevice()) {

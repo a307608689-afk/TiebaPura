@@ -118,3 +118,20 @@ Scroll() {
 | 版本 | 变更 |
 |---|---|
 | v1.0 | 首次落地：`ThreadDetail` 楼层容器 `List` → `Scroll`+`Column` 全量渲染；加载下一页改 `onReachEnd` 驱动；实测楼层不再消失、多页可连续加载。副作用：长帖失去懒加载性能，待 §6 优化 |
+| v1.1（2026-12-07） | **重新启用 `List`**（`List` + `LazyForEach` + `cachedCount(12)`）作为单列楼层容器。原因：`Scroll`+`Column` 手写窗口化在真机是死结——滚动时窗口内 18~24 层全量参与绘制（持续 50~120ms），窗口调小又会在快滑时露连续灰块。规避方式见 §9；改造细节与全部踩坑点见 `docs/帖子详细页楼层虚拟化（List + LazyForEach）— 改造与踩坑记录.md` |
+
+## 9. 2026-12-07 重新启用 List 的规避方式
+
+本次重新启用 `List` 时，针对「整层消失」历史坑做了四条约束，缺一不可：
+
+1. **`cachedCount` 不得低于 10**（当前 12，约 4~5 屏）。可见区上下各有数屏缓冲，滚动中不会把「即将进入视口」的项剔到重建阶段；
+2. **楼层卡高度由内容决定**，不写死、不估算——List 按实测高度布局，不存在「按估算高度剔除导致错位」；
+3. **保留每层锚点 `id('floor_' + floorId)`**，定位/高亮逻辑不变；但需注意离屏项被回收后 `getRectangleById` 取不到几何（坑 6，见改造文档）；
+4. **旧的手写窗口化必须整体停用**（`floorWinCheck()` 首行 `if (USE_LIST_MODE) return;`），否则会用无效几何反复改 `@State`。
+
+另外本次确认了两个 List 语义差异，改动时务必注意：
+
+- **`List` 的 `padding` 是裁剪区**（`Scroll` 的是内容外边距）：底部让位不能用 `padding({ bottom })`，必须用一个空白 `ListItem`；
+- **`LazyForEach` 的 key 不变时框架复用节点且不重跑 item builder**：任何「同楼层内数值变化」（点赞、赞数、楼中楼数）都必须进入 key，或整表 `setData` 强制刷新。
+
+回退：`ThreadDetail.ets` 顶部 `USE_LIST_MODE = false`，或安装 `backup/detail_scroll_conservative_20261207/app-scroll-conservative-20261207.hap`。

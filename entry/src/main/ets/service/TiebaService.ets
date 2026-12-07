@@ -507,8 +507,10 @@ export class TiebaService {
   private authorNickNoResult: Set<string> = new Set<string>();
   /** 昵称缓存是否已从本地 Preferences 恢复（冷启动后首次校准前加载一次） */
   private authorNickCacheLoaded: boolean = false;
-  /** 昵称缓存写盘防抖定时器（合并 500ms 内的多次校准写入，避免频繁 IO） */
+  /** 昵称缓存写盘防抖定时器（合并 5s 内的多次校准写入，避免频繁 IO） */
   private nickPersistTimer: number = -1;
+  /** 上次昵称写盘时刻（ms）：30s 内不重复序列化 3 万条 */
+  private nickPersistLastAt: number = 0;
 
   static getInstance(): TiebaService {
     if (TiebaService.instance === null) {
@@ -911,19 +913,32 @@ export class TiebaService {
     });
   }
 
-  /** 昵称缓存写盘（防抖 500ms 合并多次校准结果，避免频繁 IO） */
+  /** 昵称缓存写盘（防抖 5s 合并多次校准结果，避免频繁 IO） */
   private persistAuthorNickCache(): void {
     if (this.nickPersistTimer >= 0) {
       clearTimeout(this.nickPersistTimer);
     }
+    // 2026-12-07（掉帧根治）：3 万条昵称的序列化+落盘必须远离用户操作密集期。
+    // 防抖 500ms → 5s；flush 内部还有滚动/转场守卫，仍不满足会继续顺延。
     this.nickPersistTimer = setTimeout((): void => {
       this.nickPersistTimer = -1;
       this.flushAuthorNickCacheToDisk();
-    }, 500);
+    }, 5000);
   }
 
   /** 把 profile 确认的昵称缓存（uid -> 昵称）整体写入本地（TTL 7 天） */
   private async flushAuthorNickCacheToDisk(): Promise<void> {
+    // 2026-12-07（掉帧根治）：3 万条昵称的序列化 + 写盘实测落在「退场/滚动」帧上
+    //（真机日志：持久化打点与 201/266ms 大帧同窗）。滚动/转场期内顺延；30s 内不重复写。
+    if (PerfTrace.isScrollingRecent(500) || PerfTrace.isPageTransitionRecent(900)) {
+      this.persistAuthorNickCache();
+      return;
+    }
+    const now: number = Date.now();
+    if (this.nickPersistLastAt > 0 && now - this.nickPersistLastAt < 30000) {
+      return; // 30s 内已写过，本次丢弃（下次新昵称落地会自动重排）
+    }
+    this.nickPersistLastAt = now;
     try {
       const map: Record<string, string> = {};
       this.authorNickCache.forEach((name: string, uid: string): void => {
@@ -935,7 +950,8 @@ export class TiebaService {
       if (keys.length === 0) {
         return;
       }
-      await CacheManager.getInstance().putWithTtl(CACHE_KEY.AUTHOR_NICK, map, CACHE_TTL.AUTHOR_NICK);
+      // 2026-12-07：序列化下沉 taskpool（3 万条 JSON.stringify 在主线程 30~60ms，静止帧最显眼）
+      await CacheManager.getInstance().putWithTtlOffMain(CACHE_KEY.AUTHOR_NICK, map, CACHE_TTL.AUTHOR_NICK);
       console.info(`[ENRICH] 昵称缓存已持久化 ${keys.length} 条`);
     } catch (e) {
       // 持久化失败静默忽略，不影响列表显示
@@ -4960,6 +4976,11 @@ export class TiebaService {
         return { success: true, message: '回复成功' } as PublishResult;
       }
       const errMsg: string = `${j.error ?? j.error_msg ?? ''}`;
+      // tbs / 登录态失效：清会话缓存让下一次点击重取（不自动重发）
+      if (no === '3' || /tbs|登录/i.test(errMsg)) {
+        this.clearTbsCache();
+        throw new Error('回复失败：登录凭证已更新，请再点一次发布');
+      }
       throw new Error(this.humanizeImageError(Number(no), errMsg.length > 0 ? errMsg : `回复失败（错误码 ${no}）`));
     } catch (e) {
       const err: Error = e instanceof Error ? e : new Error(String(e));
@@ -5073,8 +5094,13 @@ export class TiebaService {
       hilog.info(0x0000, 'TiebaService', 'addPost step6 decoded code=%{public}d errMsg=%{public}s userMsg=%{public}s newPid=%{public}s',
         decoded.errorCode, decoded.errorMsg, decoded.userMsg, decoded.newPid);
       if (decoded.errorCode !== 0) {
-        throw new Error(this.humanizeError(decoded.errorCode,
-          (decoded.userMsg ?? '').length > 0 ? decoded.userMsg : decoded.errorMsg));
+        const detail: string = (decoded.userMsg ?? '').length > 0 ? (decoded.userMsg ?? '') : (decoded.errorMsg ?? '');
+        // tbs / 登录态失效：清会话缓存让下一次点击重取（不自动重发）
+        if (decoded.errorCode === 3 || /tbs|登录/i.test(detail)) {
+          this.clearTbsCache();
+          throw new Error('回复失败：登录凭证已更新，请再点一次发布');
+        }
+        throw new Error(this.humanizeError(decoded.errorCode, detail));
       }
       // newPid 供宿主热刷新本地插入（避免整帖重拉）
       return { success: true, message: '回复成功', newPid: decoded.newPid } as PublishResult;
@@ -5211,6 +5237,11 @@ export class TiebaService {
     const message = this.readString(payload, ['error', 'errmsg', 'error_msg', 'message']);
     hilog.info(0x0000, 'TiebaService', 'submitWrite no=%{public}d msg=%{public}s', code, message);
     if (code !== 0) {
+      // tbs / 登录态失效：清会话缓存让下一次点击重取（不自动重发）
+      if (code === 3 || /tbs|登录/i.test(message)) {
+        this.clearTbsCache();
+        throw new Error('登录凭证已更新，请再点一次发布');
+      }
       throw new Error(this.humanizeError(code, message.length > 0 ? message : `${actionName}失败，请稍后重试`));
     }
     const tid = this.readString(payload, ['tid', 'thread_id']);
@@ -8084,11 +8115,39 @@ export class TiebaService {
     return `${Math.floor((Date.now() + TiebaService.serverTimeOffsetMs) / 1000)}`;
   }
 
+  // ===== tbs 会话缓存（2026-12-06 回帖防封）=====
+  // 背景：fetchTbs 原本无缓存，每次直接 POST /c/s/login（带完整 BDUSS + bdusstoken + sign），
+  // 而它被 12 处写操作调用（主楼回复/楼中楼/发帖/关注/私信/头像/签到…）——
+  // 「回一条帖 = 一次登录 + 一次发帖」，高频登录调用是风控最敏感的维度之一。
+  // 此处做会话内复用：TTL 8 分钟 + activeUid 校验（换号/登出自动失效，无需改 AuthManager）。
+  // serverTimeOffsetMs 校准频率由「每次写操作」降为「每 8 分钟一次」，偏移是静态差值，语义不变。
+  private tbsCache: string = '';
+  private tbsAt: number = 0;
+  private tbsUid: string = '';
+  private static readonly TBS_CACHE_TTL_MS: number = 8 * 60 * 1000;
+
+  /**
+   * 清空 tbs 缓存（服务端判定 tbs/登录态失效时调用）。
+   * 只清缓存、不自动重发——让用户下一次点击自行重取，避免把一次异常放大成多次请求。
+   */
+  clearTbsCache(): void {
+    this.tbsCache = '';
+    this.tbsAt = 0;
+    this.tbsUid = '';
+  }
+
   private async fetchTbs(): Promise<string> {
     // 对齐 aiotieba pack_form_request：先注入公共参数到 form body，再计算 sign
     // 公共参数参与签名，BDUSS 同时在 form body 和 Cookie header 中传递
     const bduss: string = AuthManager.getInstance().getBduss();
     console.info(`[TBS] BDUSS length: ${bduss.length}`);
+
+    // 会话缓存命中：同账号 + 未过期直接复用（纯内存判断，零网络开销）
+    const activeUid: string = AuthManager.getInstance().getActiveUid();
+    if (this.tbsCache.length > 0 && this.tbsUid === activeUid
+      && Date.now() - this.tbsAt < TiebaService.TBS_CACHE_TTL_MS) {
+      return this.tbsCache;
+    }
 
     if (bduss.length > 0) {
       const cuid = await this.resolveClientCuid();
@@ -8137,7 +8196,11 @@ export class TiebaService {
             if (antiValue !== undefined && typeof antiValue === 'object') {
               const clientTbs: string = this.readString(antiValue as Record<string, Object>, ['tbs']);
               if (clientTbs.length > 0) {
-                console.info(`[TBS] Got valid tbs from /c/s/login`);
+                // 写会话缓存：TTL 内后续写操作不再打 /c/s/login
+                this.tbsCache = clientTbs;
+                this.tbsAt = Date.now();
+                this.tbsUid = activeUid;
+                console.info(`[TBS] Got valid tbs from /c/s/login (cached ${TiebaService.TBS_CACHE_TTL_MS}ms)`);
                 return clientTbs;
               }
             }

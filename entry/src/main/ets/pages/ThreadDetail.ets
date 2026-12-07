@@ -24,6 +24,7 @@ import { bundleManager, common, Want } from '@kit.AbilityKit';
 import { pasteboard, BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { TiebaService } from '../service/TiebaService';
 import { AuthManager } from '../service/AuthManager';
+import { WriteGuard, WriteKind } from '../service/WriteGuard';
 import { CacheManager } from '../cache/CacheManager';
 import { LocalMemeStore, LocalMemeItem } from '../service/LocalMemeStore';
 import { CACHE_KEY } from '../common/Constants';
@@ -42,6 +43,8 @@ import { ImageCache, cancelPendingImagePrefetch } from '../cache/ImageCache';
 import { PreviewView, previewMorphOpenAnim, previewMorphCloseAnim } from './ImagePreview';
 import { Haptic } from '../common/Haptic';
 import { PerfTrace } from '../common/PerfTrace';
+// 图片落地分批泵（2026-12-07）：与列表卡 ThreadCard 共用同一队列
+import { queueImgLand } from '../common/ImgLandPump';
 import image from '@ohos.multimedia.image';
 // 分栏左栏「保存全部」：系统安全控件授权 + 图库建资源 / 本地字节写入
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
@@ -168,7 +171,20 @@ const DETAIL_COL_BALANCE_THRESHOLD: number = 240;
  * 首屏挂 INITIAL 批，滚动距已挂载末尾不足 AHEAD 时按 BATCH 追加；跳楼/消息定位在定位前
  * 先把目标层扩进挂载前缀（scrollToTargetFloor 内处理）。
  */
-const DETAIL_FLOOR_INITIAL_MOUNT: number = 12;
+/**
+ * 首屏一次性挂载层数（2026-12-06 开页掉帧治理：12 → 6）。
+ * 真机 FSTAT：proto 返回后同帧构建 12 张楼层卡 + 转场动画叠加 = 259ms 巨帧。
+ * 视口只装得下 4~5 层，首屏 6 层足够铺满；其余层由 resetFloorMount 末尾的分帧泵
+ * （每帧 2 张）补到 12，单帧成本降到 30ms 内，用户无感。
+ */
+/**
+ * 单列楼层渲染模式开关（2026-12-07 A 方案：List + LazyForEach 系统虚拟化）。
+ * true = List 虚拟化（系统只创建可见项，滚动不再全量绘制，灰块/每帧重建从根上消失）；
+ * false = 回退到 Scroll + ForEach + 手写窗口化（B 方案留档：
+ *   backup/detail_scroll_conservative_20261207）。
+ */
+const USE_LIST_MODE: boolean = true;
+const DETAIL_FLOOR_INITIAL_MOUNT: number = 6;
 const DETAIL_FLOOR_MOUNT_BATCH: number = 12;
 const DETAIL_FLOOR_MOUNT_AHEAD_VP: number = 1800;
 /**
@@ -198,10 +214,15 @@ const DETAIL_FLOOR_RENDER_CHUNK: number = 30;
 // 改为双端窗口：窗口内真卡，窗口下界以上换实测高度占位——退出销毁量恒定且小。
 const FLOOR_WIN_BUFFER_LAYERS: number = 2;     // 回挂单步层数：每帧回退 2 层、实时渐进挂载（ThreadList 同款节奏）
 const FLOOR_WIN_CATCHUP_VP: number = 2200;     // 回挂触发：窗口首层顶边进入视口顶上方该 vp 内即回挂（约 2.8 屏提前量）
-const FLOOR_WIN_KEEP_VP: number = 4000;        // 卸载触发：窗口首层底边滚出视口顶超过该 vp（约 5 屏）才开始卸
+const FLOOR_WIN_KEEP_VP: number = 2500;        // 卸载触发：窗口首层底边滚出视口顶超过该 vp（约 3 屏）才开始卸
 const FLOOR_WIN_MIN_KEEP_LAYERS: number = 6;   // 窗口保底真卡层数：卸载目标钳制，正在看的楼层绝不被卸成占位
 const FLOOR_WIN_COOLDOWN_MS: number = 600;     // 卸载冷却：避免连续卸载帧叠加成持续顿挫
 const FLOOR_WIN_PUMP_INTERVAL_MS: number = 16; // 卸载泵步进间隔：与挂载泵（每 16ms 挂 2 层）同节奏
+/** 窗口最大真卡层数（2026-12-06 上界窗口化）：回滑时窗口超过该值即从下方（end 侧）渐进卸载，
+ *  避免「滑到底再回顶」把 mounted 前缀全部复挂（退出销毁量重新随滑动量增长）。 */
+const FLOOR_WIN_MAX_LAYERS: number = 6;
+/** 下滑扩 end 的提前量（vp）：窗口末层底边进入「视口底 + 该值」内即向下挂 2 层（约 1.5 屏缓冲） */
+const FLOOR_WIN_END_AHEAD_VP: number = 1200;
 // KEEP(2800) 与 CATCHUP(2200) 之间留 600vp 滞回带：边界附近来回滑不会在「卸载/回挂」间乒乓翻转。
 // 2026-12-06 二次调整：上版 KEEP=4000 把占位骨架暴露区拉到 10+ 层（长楼层单层可 1500vp），
 // 且回挂三重限速（100ms 降频+16ms 泵+步长 2）跟不上回滑速度 → 回滑见大片骨架；改为实时回挂+收紧距离。
@@ -425,6 +446,14 @@ interface AvoidAreaCompatLike {
 let GRID_VISIBILITY_PROBE_FIRED: boolean = false;
 const GRID_VISIBILITY_FALLBACK_MS: number = 1500;
 
+/**
+ * 图片落地泵（2026-12-07 全场景掉帧根治）：resolve 完成后的换源会触发组件重渲染 +
+ * 主线程解码（真机 FSTAT：同窗 img9 → 82~93ms、img11 → 58ms，均在打开帖子/首页静止时）。
+ * 结果先进队列，每 16ms 落地最多 2 张 —— 一批图拆成多帧小成本，图片约晚 80ms 出现（不可辨）。
+ */
+// 2026-12-07：图片落地泵已迁至 common/ImgLandPump（列表卡 ThreadCard 共用同一队列，
+// 避免「详情页分批、列表卡整卡一次性写入」两套口径）。
+
 @Component
 struct ThreadGridImage {
   @Prop src: string = '';
@@ -497,7 +526,12 @@ struct ThreadGridImage {
     // 现在只认「拿到本地文件」为终态，直连失败不再阻断解析结果落地。
     if (local.length > 0 && local !== thumb) {
       this.resolvedLocal = true;
-      this.current = local;
+      // 2026-12-07：分批落地——同一批 9 张图不再挤进同一帧（FSTAT img9 → 82~93ms）
+      queueImgLand((): void => {
+        if (!this.disposed) {
+          this.current = local;
+        }
+      });
       return true;
     }
     // v1.23（2026-09-19）：解析未拿到本地真图时**不再回退到 CDN 直连原图** ——
@@ -568,7 +602,13 @@ struct ThreadGridImage {
     const cached: string | null = ImageCache.getVerifiedCachedPath(thumb, 'g_');
     if (cached !== null) {
       this.resolvedLocal = true;
-      this.current = cached;
+      // 2026-12-07：同步命中同样走分批泵——首屏 6 层 × 9 图若同一帧写入，
+      // FSTAT 实测 img33 → 75ms（滚动/打开时）。泵后每帧 2 张，图片约晚 80ms 上屏。
+      queueImgLand((): void => {
+        if (!this.disposed) {
+          this.current = cached;
+        }
+      });
       return;
     }
     // v1.25（2026-09-19）「宫格图秒加载」修复：**直连挂载即发起**，不等可见性回调。
@@ -696,7 +736,12 @@ struct AvatarImage {
       // Z1 同步命中 → 直接渲染本地真图，零等待
       const cached: string | null = ImageCache.getVerifiedCachedPath(this.url);
       if (cached !== null) {
-        this.current = cached;
+        // 2026-12-07：头像同步命中同样分批（首屏几十个头像同帧写入 = 一次成片长帧）
+        queueImgLand((): void => {
+          if (!this.disposed) {
+            this.current = cached;
+          }
+        });
         return;
       }
       // v1.25：直连**挂载即发起**（原版时序，最快上屏）；直连若拿到贴吧 logo 占位图，
@@ -740,9 +785,18 @@ struct AvatarImage {
       releaseImagePreloadSlot();
     }
     if (local === '') {
-      this.current = ''; // 确认占位图：保持空，显示外层首字母
+      // 2026-12-07：头像同样分批落地（几十个头像同帧换源 = 一次成片长帧）
+      queueImgLand((): void => {
+        if (!this.disposed) {
+          this.current = '';
+        }
+      });
     } else if (local.length > 0 && local !== this.url) {
-      this.current = local;
+      queueImgLand((): void => {
+        if (!this.disposed) {
+          this.current = local;
+        }
+      });
     }
   }
 
@@ -1095,6 +1149,15 @@ struct ThreadDetail {
    * 外层 ForEach 只比较十几个块引用，加载更多只碰新块 —— 替代整表几百条 key 的遍历。
    */
   @State floorChunks: FloorItem[][] = [];
+  /**
+   * 楼层整表纪元（2026-12-06「切排序/只看楼主内容不变」根治）：
+   * 单列渲染的外层 ForEach key 是 `fc_${ci}`（2026-12-05 顿挫修复故意去掉内容），
+   * ArkUI 对同 key 节点复用且**不重跑 item builder** —— 整表换血但块数不变时（切正序/倒序、
+   * 只看楼主恰好块数相同），块内容换了界面却一张不重画（真机实测：数据已变、画面冻结）。
+   * 本纪元只在「整表替换」（applyDetailResult）时 +1，并参与外层 key：
+   * 换表 → 块重建、顺序当帧正确；加载更多（追加）纪元不变 → 尾块依然稳定，顿挫修复效果不丢。
+   */
+  @State floorEpoch: number = 0;
   // @State floors：楼层数据实体，Scroll + ForEach 全量渲染直接读取，赋值即驱动 UI 刷新
   private floorDataSource: FloorDataSource = new FloorDataSource();
   @State loadState: LoadState = LoadState.Loading;
@@ -1388,6 +1451,8 @@ struct ThreadDetail {
   private fadeRelayRunning: boolean = false;
   /** 接力动画代次：loadDetail（切排序/只看楼主/刷新）递增作废在途定时器，防止旧过渡打断新一轮 */
   private fadeGeneration: number = 0;
+  /** 详情加载代次（2026-12-06）：排序胶囊常驻可点后，快速反向切会并发两轮请求，代次小的响应整体丢弃 */
+  private detailLoadGen: number = 0;
   /** 2026-09-20（分区上屏）：楼层区构建闸门——false 时楼层/回复头/尾哨兵不进组件树，楼主卡先独立绘制 */
   @State floorsReady: boolean = false;
   /** 2026-09-20（分区上屏）：楼层区进场淡入透明度（随楼主卡落定后 120ms 启动） */
@@ -1411,10 +1476,27 @@ struct ThreadDetail {
    * 滚动中限速卸载（冷却 600ms / 每次≤4 层），停歇（onScrollStop）一次卸到位。
    */
   @State floorWinStart: number = 0;
+  /**
+   * 窗口上界（不含，2026-12-06 上界窗口化）：窗口 = [floorWinStart, floorWinEnd)。
+   * mountedFloorCount 只增不减，回滑时仅下移 start 会让窗口无限变长（滑到底再回顶 = 整个前缀复挂），
+   * 故回滑时 end 也随之下移（渐进 2 层/帧，下限 start + MIN_KEEP），把远端楼层换回实测高度占位；
+   * 下滑时末层接近视口底则 end 向下扩（渐进 2 层/帧，上限 mountedFloorCount）。
+   */
+  @State floorWinEnd: number = 0;
   /** 楼层实测高度表（floorId → vp）：占位高度来源，回滑零跳变的保证 */
   private floorHeightMap: Map<string, number> = new Map<string, number>();
   /** 卸载冷却时间戳 */
   private floorWinLastAt: number = 0;
+  /** 窗口诊断打点限流（2026-12-06 改造期临时日志，验证后删） */
+  private fwDiagAt: number = 0;
+  /** 上一帧滚动偏移（窗口方向判定用；-1 = 重置，下一帧 dy 视为 0） */
+  private lastWinOffset: number = -1;
+  /** 停手收紧限流时间戳（防止慢滑被误判停手后每帧反复收放导致闪烁） */
+  private lastIdleSlimAt: number = 0;
+  /** 停手收紧保险定时器：最后一次滚动后 500ms 一定补一次 floorWinCheck（不依赖 onScrollStop 是否触发） */
+  private idleSlimTimer: number = -1;
+  /** 退场瘦身泵定时器（2026-12-06 退出动画掉帧治理） */
+  private exitSlimTimer: number = -1;
   /**
    * 2026-12-06 卸载泵：渐进卸载（每 16ms 卸 1 层）到目标下界。
    * 一次卸多层的单帧销毁成本（富文本/宫格组件销毁）是帖内滑动「闪烁」的来源——
@@ -1586,6 +1668,23 @@ struct ThreadDetail {
     this.loadDetail();
   }
 
+  /**
+   * 切换 正序 / 倒序（排序胶囊唯一入口：官方槽位版与旧叠放版两套 UI 共用）。
+   * 先改状态（触发外壳 ForEach key 变化 → 标签当帧正确），再发起加载。
+   */
+  private toggleSortType(): void {
+    this.sortType = this.sortType === 0 ? 1 : 0;
+    console.info(`[TD] switch sort=${this.sortType} seeLz=${this.seeLz ? 1 : 0} tid=${this.tid}`);
+    this.loadDetail();
+  }
+
+  /** 切换 只看楼主 / 只看全部（同上，两套 UI 共用单一入口） */
+  private toggleSeeLz(): void {
+    this.seeLz = !this.seeLz;
+    console.info(`[TD] switch seeLz=${this.seeLz ? 1 : 0} sort=${this.sortType} tid=${this.tid}`);
+    this.loadDetail();
+  }
+
   // 详情缓存 key：区分排序方式与"只看楼主"，避免串数据
   private threadDetailCacheKey(): string {
     return `${this.tid}_${this.sortType}_${this.seeLz ? 1 : 0}`;
@@ -1612,14 +1711,7 @@ struct ThreadDetail {
       return;
     }
     this.detail = result.detail;
-    this.floors = result.floors;
-    // P4：floors 整体替换同步重排挂载前缀（首装取 INITIAL 批；补水/刷新保留已增长量）
-    this.resetFloorMount();
-    this.floorDataSource.setData(result.floors);
-    // 图墙开着时整表重同步（刷新/换排序后图片集合可能整体变化，不能只追加）
-    if (this.galleryShow) {
-      this.galleryDataSource.setData(this.collectAllImages());
-    }
+    // 元数据先写（轻量，不触发大重建）
     this.totalFloorPage = result.detail.totalPage ?? 1;
     this.hasMoreFloors = this.currentPage < this.totalFloorPage;
     this.liked = result.detail.isLiked === true;
@@ -1632,11 +1724,31 @@ struct ThreadDetail {
     if (this.forumName.trim().length === 0 && result.detail.forumName.trim().length > 0) {
       this.forumName = result.detail.forumName.trim();
     }
-    // 若从消息页带入了目标楼层，内容就位后延迟重试滚动高亮（首帧几何信息可能未就绪）
-    this.scheduleScrollToTargetFloor();
     // 浏览历史：数据一落地就记录（内存缓存秒开 / 磁盘缓存秒开 / 网络返回三条路径共用）。
     // 旧实现只在网络成功分支里记录 → 命中缓存且网络异常时该帖不进历史、浏览历史列表看不到。
     this.recordHistoryOnce();
+    // 2026-12-07（打开掉帧根治）：楼层下一帧写入——首帧只构主楼，避免「主楼 + 首屏楼层
+    // + 分块重建」同帧（真机 FSTAT：TD proto 落地那一帧 196ms，主楼占大头）。
+    const floorsToApply: FloorItem[] = result.floors;
+    const tidSnapshot: string = this.tid;
+    setTimeout((): void => {
+      if (!this.pageAlive || this.tid !== tidSnapshot) {
+        return;
+      }
+      this.floors = floorsToApply;
+      // 整表换血：推进纪元 → 单列分块外层 key 变化 → 块重建（切排序/只看楼主/刷新/缓存直出/身份补齐全覆盖）。
+      // 追加路径（loadMoreFloors）**不得**推进纪元，否则尾块会整块销毁重建（2026-12-05 顿挫回归）。
+      this.floorEpoch += 1;
+      // P4：floors 整体替换同步重排挂载前缀（首装取 INITIAL 批；补水/刷新保留已增长量）
+      this.resetFloorMount();
+      this.floorDataSource.setData(floorsToApply);
+      // 图墙开着时整表重同步（刷新/换排序后图片集合可能整体变化，不能只追加）
+      if (this.galleryShow) {
+        this.galleryDataSource.setData(this.collectAllImages());
+      }
+      // 若从消息页带入了目标楼层，内容就位后延迟重试滚动高亮（首帧几何信息可能未就绪）
+      this.scheduleScrollToTargetFloor();
+    }, 16);
   }
 
   /**
@@ -1776,45 +1888,366 @@ struct ThreadDetail {
    *   占位骨架区长时间暴露（用户截图实锤），改为 ThreadList 同款实时节奏（每帧检查立即切）。
    */
   private floorWinCheck(): void {
+    // 2026-12-07（A 方案）：List 虚拟化下由系统管理可见项，手写窗口全部停用
+    if (USE_LIST_MODE) {
+      return;
+    }
+    // 2026-12-07（退场掉帧）：pop 开始后不再做窗口对齐——真机日志实锤：exit 日志前 150ms
+    // 仍有 [FWIN] idle 在改 floorWinEnd（29→80），退场页持续重渲染。退场瘦身由 beginExitSlim 专管。
+    if (this.pageHiding) {
+      return;
+    }
+    // 窗口自愈（2026-12-06 上界窗口化）：end 越界 / 窗口为空时钳回合法区间
+    if (this.floorWinEnd > this.mountedFloorCount) {
+      this.floorWinEnd = this.mountedFloorCount;
+    }
+    if (this.floorWinEnd <= this.floorWinStart) {
+      this.floorWinEnd = Math.min(this.mountedFloorCount,
+        this.floorWinStart + FLOOR_WIN_MIN_KEEP_LAYERS);
+    }
     if (this.replyColumns() > 1) {
       return; // 多列（平板分栏）暂不窗口化，保持全量前缀
     }
-    if (this.floorMountPending()) {
-      return; // 分帧挂载泵在途让位
-    }
+    // 2026-12-06 上界窗口化修正：不再因分帧挂载泵在途整体让位——挂载泵改的是 mounted（数据上限），
+    // 窗口改的是 [start, end)（渲染范围），互不冲突；旧逻辑让位导致连续加载时窗口永不推进
+    //（真机实测滑 18 次后 start 仍为 0，窗口 = 全部已挂载楼层）。
     const n: number = this.floors.length;
     if (n === 0 || this.mountedFloorCount === 0 || this.floorWinStart >= this.mountedFloorCount) {
       return;
     }
+    // 2026-12-06 四次修正（A+B：滚动只扩不收 + 停手几何收窄 + 速度预测扩容）：
+    // 快速 fling 每帧滚 2~3 层，若滚动中仍卸载 start，就必然出现「已卸楼层滑进视口」的成片灰块。
+    // 现在滚动中 start 只回挂不卸载（视口内永远有真卡），end 按滚动速度预测扩 2~6 层；
+    // 停手 250ms 后再用几何校验双向收窄，把退出销毁量压回可见层数。
+    let off: number = 0;
+    try {
+      off = this.scroller.currentOffset().yOffset;
+    } catch (e) {
+      return;
+    }
+    const dy: number = this.lastWinOffset < 0 ? 0 : off - this.lastWinOffset;
+    this.lastWinOffset = off;
+    const H: number = this.pageHeight > 0 ? this.pageHeight : 800;
+    // 2026-12-07（长滑闪烁根治）：慢滑时 onScroll 事件间隔可达 250ms+，旧阈值 250 会把
+    // 「正在慢滑」误判成「停手」→ 收紧窗口，下一次 onScroll 又扩回 → 窗口边界楼层在
+    // 真卡/占位间反复切换（真机 FWIN：roll 36..54 → idle 38..52 → roll 42..51 → idle 44..50）。
+    // 提高到 600ms 并配合下面的收紧限流。
+    const idle: boolean = Date.now() - this.lastDetailScrollAt > 600;
     try {
       const utils = this.getUIContext().getComponentUtils();
-      const rect = utils.getRectangleById('floor_' + this.floors[this.floorWinStart].floorId);
-      if (!rect || rect.size.height <= 0) {
-        return;
-      }
-      const top: number = rect.windowOffset.y;
-      const bottom: number = rect.windowOffset.y + rect.size.height;
-      // 2026-12-06 修复「全骨架页」：回挂优先于卸载泵——卸载泵的目标可能越过可见区（Bug1），
-      // 且泵在途时旧逻辑整体 return 导致回挂被阻塞（Bug2），两 bug 叠加 = 视口全是骨架、来回滑闪。
-      // 用户回滑意图优先级最高：即使卸载泵在途也打断它，当帧立即回退 2 层渐进挂载。
-      if (this.floorWinStart > 0 && top > -FLOOR_WIN_CATCHUP_VP) {
-        if (this.floorWinPumpTarget > 0) {
-          this.cancelFloorWinPump();
+      const s0: number = this.floorWinStart;
+      const e0: number = this.floorWinEnd;
+      let up: number = 0;
+      let down: number = 0;
+      if (!idle) {
+        // ===== 滚动中：只扩不收 =====
+        // 上方回挂（2026-12-07 八次修正）：回滑时按「真实几何」回挂到「首层位于视口上方 2 屏外」，
+        // 不再盲目 -2/-4/-6 层——盲目回挂只扩了逻辑窗口，真卡下一帧才上屏，
+        // 「快下再快回」时连续几帧视口都落在占位区（用户实锤：偶尔连续灰块）。
+        // 几何取不到（新首层尚未上屏）时继续盲挂——回挂永远安全（多挂真卡无副作用）。
+        if (dy < -0.5) {
+          // 2026-12-07（回滑持续掉帧根治）：旧逻辑「首层回到视口上方 2 屏内就开始回挂」——
+          // 回滑时视口一直在移动，条件持续成立 → 每帧挂 1~2 层 → 每帧重渲染 18~24 层楼层区
+          //（真机 FWIN：start 50→49→46→45→44→43 每帧都变，FSTAT 持续 50~80ms、d33 累计 36+）。
+          // 改为「攒到 0.5 屏内才一次挂够 8 层」：重建次数从每帧一次降到整段回滑 2~3 次。
+          const hangBuf: number = H * 0.5;
+          while (up < 8 && this.floorWinStart > 0) {
+            const r = utils.getRectangleById('floor_' + this.floors[this.floorWinStart].floorId);
+            if (r && r.size.height > 0 && r.windowOffset.y + r.size.height < -hangBuf) {
+              break; // 首层仍在视口上方 0.5 屏外：继续攒，不重建
+            }
+            this.floorWinStart -= 1;
+            up++;
+          }
         }
-        this.expandFloorWinBack();
-        return;
+        // 下方按速度预测扩容（慢 3 / 中 6 / 快 8 层）
+        // 2026-12-07：滑快时逻辑扩容后真卡要到下一帧才上屏，fling 每帧可跨 2~3 层 →
+        // 原 1.2 屏缓冲不够，视口下方会连续露占位（灰块）。缓冲提到 3 屏 + 单帧扩更多。
+        const speed: number = Math.abs(dy);
+        const more: number = speed > 300 ? 8 : (speed > 120 ? 6 : 3);
+        let geoMissing: boolean = false;
+        while (down < more) {
+          if (this.floorWinEnd >= this.mountedFloorCount) {
+            break;
+          }
+          const endIdx: number = this.floorWinEnd - 1;
+          if (endIdx < this.floorWinStart) {
+            break;
+          }
+          const r = utils.getRectangleById('floor_' + this.floors[endIdx].floorId);
+          if (!r || r.size.height <= 0) {
+            geoMissing = true; // 末层尚未上屏：几何取不到，下面按余量一次性补扩
+            break;
+          }
+          // 2026-12-07（下滑每帧重建根治）：扩容阈值 3 屏 → 1.5 屏。旧值太远，末层在
+          // 1.5~3 屏之间时每帧都「不需要扩」但 end 仍逐帧被别的分支微调 → 每帧重建；
+          // 收到 1.5 屏后每次扩 4~8 层，把「每帧改」变成「每 3~4 帧改一次」。
+          if (r.windowOffset.y > H * 1.5) {
+            break; // 末层已在视口下方 1.5 屏外：本次不扩，攒到下一次
+          }
+          this.floorWinEnd += 1;
+          down++;
+        }
+        if (geoMissing && this.floorWinEnd < this.mountedFloorCount) {
+          this.floorWinEnd = Math.min(this.mountedFloorCount,
+            this.floorWinEnd + Math.max(2, more));
+          down = Math.max(down, 1);
+        }
+        // 2026-12-07（反向长滑保护）：窗口末层远离视口下方（>4 屏）时从 end 侧收 4 层。
+        // 真机 FWIN 实测：首层就在视口上方（长滑保护不能卸），end 却一路扩到视口下方 29 层，
+        // 窗口积到 31 层（start=70 end=101），每帧白付 31 层真卡的构建成本。
+        if (this.floorWinEnd - this.floorWinStart > 20) {
+          const lastIdx: number = this.floorWinEnd - 1;
+          const rEnd = utils.getRectangleById('floor_' + this.floors[lastIdx].floorId);
+          // 2026-12-07（end 侧闪烁根治）：收线必须显著远离扩线——扩容在末层进入视口下方
+          // 3 屏时一次扩 4~6 层（约 +1600~2400vp），若收线还在 4 屏就会「扩完立刻被收」。
+          // 真机 FWIN 实测：end 190→194→195→193→197 反复横跳。现收线 6 屏。
+          const farBelow: boolean = !rEnd || rEnd.size.height <= 0
+            || rEnd.windowOffset.y > H * 6;
+          if (farBelow) {
+            const targetEnd: number = Math.max(this.floorWinStart + 12, this.floorWinEnd - 4);
+            if (targetEnd < this.floorWinEnd) {
+              this.floorWinEnd = targetEnd;
+            }
+          }
+        }
+        // 极端长滑保护（2026-12-07 九次修正）：卸首层前必须确认「首层确实已滚到视口上方很远」，
+        // 否则「快下滑 → 快回滑 → 又快下滑」时会把视口所在楼层一起卸掉（连续灰块的第二个来源）。
+        // 判定用首层真实几何；几何不可用时保守不动（退页有严格瘦身泵兜底）。
+        // 2026-12-07（详情页闪烁根治）：保护触发线必须比回挂停止线（2 屏）更远，否则
+        // 「下滑推 4 层 → 回滑挂回 → 再下滑又推」会让同一批楼层反复卸载/重挂（真机：滑动中闪烁）。
+        // 现改为「首层在视口上方 4 屏外」才推，与回挂的 2 屏形成 2~4 屏滞回带。
+        // 2026-12-07（千楼帖 70~80ms 帧根治）：窗口上限 32 → 20。真机 FWIN 实测千楼帖深滑时
+        // 窗口会到 start=32 end=64（32 层真卡同屏构建，每层约 20ms）；20 层足够覆盖
+        // 「快滑一屏 + 上下各两屏缓冲」，再长只是白付渲染成本。
+        if (dy > 0 && this.floorWinEnd - this.floorWinStart > 20) {
+          const r0 = utils.getRectangleById('floor_' + this.floors[this.floorWinStart].floorId);
+          const geoValid: boolean = r0 !== undefined && r0.size.height > 0;
+          // 2026-12-07（退场 344ms 根治）：几何取不到（首层离屏太远被回收）本身就是「已远离」的
+          // 最强证据——旧实现要求「几何有效且 4 屏外」才推，深滑后几何恒无效 → 窗口一路撑到 86 层，
+          // 退场 finalize 销毁 86 层 = 344ms（真机 FWIN exit start=88 end=174）。
+          const farAbove: boolean = !geoValid
+            || r0.windowOffset.y + r0.size.height < -H * 4;
+          if (farAbove) {
+            // 2026-12-07：卸载步长 8 层/帧，且只要不把窗口压到 16 层以内就允许推进。
+            // 旧值 end-24 在「窗口 20 层」时恒小于 start → 卸载永远不动，窗口只能靠
+            // end 侧扩来消化，滚动中 end 每帧 +1 → 每帧重建（真机 FWIN：end 189→197 逐帧变）。
+            const targetStart: number = Math.min(this.floorWinStart + 8, this.floorWinEnd - 16);
+            if (targetStart > this.floorWinStart) {
+              this.floorWinStart = targetStart;
+            }
+          }
+        }
+      } else {
+        // ===== 停手：几何校验双向收窄（用户不动，视口外无感） =====
+        // 2026-12-07（闪烁二次根治）：收紧限流 300ms 一次——即使被误判成停手，
+        // 也不会每帧收放导致窗口边界楼层反复真卡↔占位。
+        if (Date.now() - this.lastIdleSlimAt < 300) {
+          return;
+        }
+        this.lastIdleSlimAt = Date.now();
+        // 2026-12-07 七次修正（回滑灰块真因）：卸载/回挂必须用**滞回双阈值**。
+        // 旧实现单阈值二选一，首层底边恰在临界点时「卸一层 → 下一层不够远 → 又挂回来」，
+        // 净变化为 0 但每帧都在写 @State（真机日志：idle up=2 start=15 连续 2 秒纹丝不动，
+        // 16ms 续帧永不停止），视口随之停在占位区 = 回滑成片灰块。
+        const upUnload: number = H * 4;   // 卸载线：首层底边在视口上方 4 屏外才卸
+        const upHang: number = H * 2;     // 回挂线：首层底边在视口上方 2 屏内则回挂
+        // 2026-12-07（详情页闪烁根治）：末层收缩线必须不低于滚动期的扩展线（3 屏）之下太多，
+        // 否则「停手收 1 屏 → 再滑扩 3 屏」会让末层附近 2~4 层反复真卡↔占位（滑动中闪烁）。
+        // 现收线 2 屏、扩展线 3 屏，形成 1 屏滞回。
+        const downUnload: number = H * 2.0;
+        const downHang: number = H * 0.55;
+        while (up < 2) {
+          const r = utils.getRectangleById('floor_' + this.floors[this.floorWinStart].floorId);
+          if (!r || r.size.height <= 0) {
+            break;
+          }
+          const bottom: number = r.windowOffset.y + r.size.height;
+          if (bottom < -upUnload) {
+            if (this.floorWinEnd - this.floorWinStart <= FLOOR_WIN_MIN_KEEP_LAYERS) {
+              break;
+            }
+            this.floorWinStart += 1;
+          } else if (bottom > -upHang) {
+            // 2026-12-07（千楼帖窗口收敛）：停手时首层已回到视口附近 → 只说明「不需要卸」，
+            // 不再回挂（回挂是滚动方向的事；停手回挂只会把窗口越撑越长——真机 idle 实测
+            // start=68 end=99 停手后反而回挂，窗口 31 层）。
+            break;
+          } else {
+            break; // 滞回带内：保持不动（避免原地卸/挂抖动）
+          }
+          up++;
+        }
+        while (down < 2) {
+          const endIdx: number = this.floorWinEnd - 1;
+          if (endIdx < this.floorWinStart) {
+            break;
+          }
+          const r = utils.getRectangleById('floor_' + this.floors[endIdx].floorId);
+          if (!r || r.size.height <= 0) {
+            break;
+          }
+          if (r.windowOffset.y > downUnload) {
+            if (this.floorWinEnd - this.floorWinStart <= FLOOR_WIN_MIN_KEEP_LAYERS) {
+              break;
+            }
+            this.floorWinEnd -= 1;
+          } else if (r.windowOffset.y < downHang) {
+            if (this.floorWinEnd >= this.mountedFloorCount) {
+              break;
+            }
+            this.floorWinEnd += 1;
+          } else {
+            break; // 滞回带内：保持不动
+          }
+          down++;
+        }
       }
-      // 卸载（下滑方向）：卸载泵在途让位（渐进走完不重入）+ 冷却限频
-      if (this.floorWinPumpTarget > 0) {
-        return;
-      }
-      const now: number = Date.now();
-      if (bottom < -FLOOR_WIN_KEEP_VP && now - this.floorWinLastAt >= FLOOR_WIN_COOLDOWN_MS) {
-        this.floorWinLastAt = now;
-        this.queueFloorWinCollapse(FLOOR_WIN_KEEP_VP + (-bottom));
+      // 停手档未对齐完：下一帧继续（滚动档由 onScroll 每帧驱动，不额外排帧）。
+      // 2026-12-07：只有「窗口确实移动」才续帧——净变化为 0 时续帧会 16ms 无限空转
+      //（真机日志：idle up=2 start 不变，持续 2 秒以上）。
+      const moved: boolean = this.floorWinStart !== s0 || this.floorWinEnd !== e0;
+      if (idle && moved && up + down >= 2) {
+        setTimeout(() => {
+          if (this.pageAlive) {
+            this.floorWinCheck();
+          }
+        }, 16);
       }
     } catch (e) {
       // 几何查询失败（页面切换/楼层未布局）跳过本帧
+    }
+  }
+
+  /**
+   * 停手收紧（2026-12-06 零掉帧优化）：停手 300ms 后把窗口收到「可见首层上方 2 层 ~ 下方 6 层」。
+   * 目的：退出销毁量逼近当前屏真实层数（4~6 层），把 pop finalize 帧成本压到最低；
+   * 视口外只换成等高占位，静止态观感零变化。
+   */
+  private idleSlimWindow(): void {
+    if (Date.now() - this.lastDetailScrollAt < 250) {
+      return; // 刚停手：给回滑/续滑留缓冲
+    }
+    if (this.floorWinStart >= this.floorWinEnd || this.floors.length === 0) {
+      return;
+    }
+    if (this.floorWinEnd - this.floorWinStart <= FLOOR_WIN_MIN_KEEP_LAYERS) {
+      return;
+    }
+    try {
+      const utils = this.getUIContext().getComponentUtils();
+      // 2026-12-06 二次修正（灰块回归修复）：不再按高度表累加估算可见首层——
+      // 图片/楼中楼/字体让「表值」与「真实布局」出现偏差时会把可见楼层误判成「已滚出」，
+      // 停手那一瞬视口内三层变灰块（用户截图实锤）。改为逐层真实几何校验：
+      // 只有该层底边确实在视口上方一屏以外，才允许把它推出窗口；下方同理。
+      // 占位与真卡等高，推出后布局零位移，可连续校验多格（同一帧几何仍有效）。
+      let step: number = 0;
+      while (step < 4 && this.floorWinEnd - this.floorWinStart > FLOOR_WIN_MIN_KEEP_LAYERS) {
+        const r = utils.getRectangleById('floor_' + this.floors[this.floorWinStart].floorId);
+        if (!r || r.size.height <= 0) {
+          break;
+        }
+        const bottom: number = r.windowOffset.y + r.size.height;
+        if (bottom >= -this.pageHeight) {
+          break; // 首层底边还在视口上方一屏内：不许再推（保留回滑缓冲）
+        }
+        this.floorWinStart += 1;
+        step++;
+      }
+      let stepEnd: number = 0;
+      while (stepEnd < 4 && this.floorWinEnd - this.floorWinStart > FLOOR_WIN_MIN_KEEP_LAYERS) {
+        const endIdx: number = this.floorWinEnd - 1;
+        if (endIdx <= this.floorWinStart) {
+          break;
+        }
+        const r = utils.getRectangleById('floor_' + this.floors[endIdx].floorId);
+        if (!r || r.size.height <= 0) {
+          break;
+        }
+        if (r.windowOffset.y <= this.pageHeight * 1.5) {
+          break; // 末层顶边还在视口下方一屏半内：不许收（保留下滑缓冲）
+        }
+        this.floorWinEnd -= 1;
+        stepEnd++;
+      }
+      // 仍未收完：下一帧继续（每帧最多 4 格，避免一次性批量销毁）
+      if (step + stepEnd > 0
+        && this.floorWinEnd - this.floorWinStart > FLOOR_WIN_MIN_KEEP_LAYERS + 1) {
+        setTimeout(() => {
+          if (this.pageAlive) {
+            this.floorWinCheck();
+          }
+        }, 16);
+      }
+    } catch (e) {
+      // 几何不可用：跳过本帧
+    }
+  }
+
+  /**
+   * 退场瘦身（2026-12-06 退出动画掉帧治理）：onBackPress 触发，转场动画的 ~606ms 期间
+   * 每 16ms 从窗口下方收 1 层。finalize 帧到来时页面已剩 1~2 层真卡，
+   * 销毁成本从 92~201ms 降到 20~40ms；动画期间用户视线在新页，下方占位不可辨。
+   *
+   * 2026-12-07（List 模式适配）：List 下 `floorCachedCount = 0` 只能阻止新增缓存项，
+   * 退场前 cachedCount=8 已创建出「可见 5 + 缓存 8」约 13 张楼层卡，finalize 要全部销毁
+   *（真机：退场帧 119ms，与返回页首帧同帧）。这里改为：确认退场后延迟 2 帧把数据源
+   * 截断到可见区 8 项 —— 动画期间视口内楼层仍在（用户看不到变化），销毁量从 ~13 降到 8。
+   */
+  private beginExitSlim(): void {
+    if (this.exitSlimTimer !== -1) {
+      return;
+    }
+    if (USE_LIST_MODE) {
+      this.exitSlimTimer = setTimeout(() => {
+        this.exitSlimTimer = -1;
+        if (!this.pageAlive) {
+          return;
+        }
+        const keep: number = 8;
+        if (this.floors.length > keep) {
+          this.floorDataSource.setData(this.floors.slice(0, keep));
+        }
+      }, 32);
+      return;
+    }
+    const step = (): void => {
+      this.exitSlimTimer = -1;
+      if (!this.pageAlive) {
+        return;
+      }
+      if (this.floorWinEnd - this.floorWinStart <= 2) {
+        return;
+      }
+      this.floorWinEnd -= 1;
+      this.exitSlimTimer = setTimeout(step, 16);
+    };
+    this.exitSlimTimer = setTimeout(step, 16);
+  }
+
+  /** 停手收紧保险：最后一次滚动后 500ms 补一次窗口检查（不依赖 onScrollStop 是否触发） */
+  private scheduleIdleSlim(): void {
+    if (this.idleSlimTimer !== -1) {
+      clearTimeout(this.idleSlimTimer);
+    }
+    this.idleSlimTimer = setTimeout(() => {
+      this.idleSlimTimer = -1;
+      if (this.pageAlive) {
+        this.floorWinCheck();
+      }
+    }, 500);
+  }
+
+  /** 从窗口下方（end 侧）渐进收紧到 MAX：滑到底再回顶/停顶时保证退出销毁量恒定 */
+  private shrinkFloorWinEnd(): void {
+    if (this.floorWinEnd - this.floorWinStart <= FLOOR_WIN_MAX_LAYERS) {
+      return;
+    }
+    const excess: number = this.floorWinEnd - this.floorWinStart - FLOOR_WIN_MAX_LAYERS;
+    const step: number = Math.min(FLOOR_WIN_BUFFER_LAYERS * 2, excess);
+    if (step > 0) {
+      this.floorWinEnd = Math.max(this.floorWinStart + FLOOR_WIN_MIN_KEEP_LAYERS,
+        this.floorWinEnd - step);
     }
   }
 
@@ -1822,14 +2255,14 @@ struct ThreadDetail {
   private queueFloorWinCollapse(overshootVp: number): void {
     let acc: number = 0;
     let idx: number = this.floorWinStart;
-    while (idx < this.mountedFloorCount && acc < overshootVp) {
+    while (idx < this.floorWinEnd && acc < overshootVp) {
       acc += this.floorHeightOf(this.floors[idx]) + Spacing.sm;
       idx++;
     }
     // 2026-12-06 修复「全骨架页」Bug1：目标下界钳制——快滑时首层可超出视口顶 3000vp+，
     // overshoot 高达 6000vp+，无钳制时目标会越过可见区（正在看的楼层直接变骨架）。
-    // 无论滚出多远，窗口永远保底 FLOOR_WIN_MIN_KEEP_LAYERS 层真卡。
-    const target: number = Math.min(idx, this.mountedFloorCount - FLOOR_WIN_MIN_KEEP_LAYERS);
+    // 无论滚出多远，窗口永远保底 FLOOR_WIN_MIN_KEEP_LAYERS 层真卡（上界按窗口 end 钳制）。
+    const target: number = Math.min(idx, this.floorWinEnd - FLOOR_WIN_MIN_KEEP_LAYERS);
     if (target <= this.floorWinStart) {
       return;
     }
@@ -1867,13 +2300,20 @@ struct ThreadDetail {
     this.floorWinPumpTarget = 0;
   }
 
-  /** 回退窗口下界：每帧回退 2 层实时渐进挂载（floorWinCheck 每帧调用，条件消失即停） */
+  /** 回退窗口下界：每帧回退 2 层实时渐进挂载（floorWinCheck 每帧调用，条件消失即停）；
+   *  上界窗口化同步：窗口长度超过 MAX 时从 end 侧渐进卸载（与回挂同帧成本量级）。 */
   private expandFloorWinBack(): void {
-    if (this.floorWinStart <= 0) {
-      return;
-    }
     const step: number = Math.min(FLOOR_WIN_BUFFER_LAYERS, this.floorWinStart);
     this.floorWinStart -= step;
+    if (this.floorWinEnd - this.floorWinStart > FLOOR_WIN_MAX_LAYERS) {
+      const excess: number = this.floorWinEnd - this.floorWinStart - FLOOR_WIN_MAX_LAYERS;
+      // 步长必须大于 start 的回退量（BUFFER_LAYERS），否则窗口长度不收敛
+      const endStep: number = Math.min(FLOOR_WIN_BUFFER_LAYERS * 2, excess);
+      if (endStep > 0) {
+        this.floorWinEnd = Math.max(this.floorWinStart + FLOOR_WIN_MIN_KEEP_LAYERS,
+          this.floorWinEnd - endStep);
+      }
+    }
   }
 
   /**
@@ -1896,6 +2336,13 @@ struct ThreadDetail {
     if (target !== this.mountedFloorCount) {
       this.mountedFloorCount = target;
     }
+    // 上界窗口化：换表后窗口上界与挂载前缀对齐（否则新表首屏渲染不出来）
+    this.floorWinEnd = this.mountedFloorCount;
+    this.lastWinOffset = -1;
+    // 2026-12-07（开页 367ms 根治）：不再预补 12 层。真机探针实锤：
+    // 「mounted=6 → 101ms」「mounted=18 → 367ms」（每层约 20ms 同帧构建）。
+    // 首屏只挂 6 层（覆盖一屏可见区），其余楼层由滚动时 maybeMountMoreFloors
+    // 按「距末尾不足 AHEAD_VP」分帧补挂——用户滑到之前就补上，不会露占位。
   }
 
   /** 把挂载前缀扩到至少 count 层（不超过 floors 实长；只增不减） */
@@ -1903,6 +2350,10 @@ struct ThreadDetail {
     const target: number = Math.min(this.floors.length, count);
     if (target > this.mountedFloorCount) {
       this.mountedFloorCount = target;
+      // 上界窗口化：数据上限前移时窗口上界跟随（新楼层才能上屏）
+      if (this.floorWinEnd < target) {
+        this.floorWinEnd = target;
+      }
     }
   }
 
@@ -1933,6 +2384,10 @@ struct ThreadDetail {
       }
       const next: number = Math.min(target, this.mountedFloorCount + DETAIL_FLOOR_MOUNT_CHUNK);
       this.mountedFloorCount = next;
+      // 上界窗口化：分帧挂载推进时窗口上界跟随
+      if (this.floorWinEnd < next) {
+        this.floorWinEnd = next;
+      }
       if (next < target) {
         this.floorMountPumpTimer = setTimeout(step, 16);
       } else {
@@ -2012,8 +2467,12 @@ struct ThreadDetail {
     }
     // 2026-12-06 楼层窗口化：目标楼层已被卸载（窗口下界之上）→ 先回退窗口再定位（本轮返回 false，
     // 由 scheduleScrollToTargetFloor 的帧后重试在渲染完成后取几何定位）
-    if (targetIdx < this.floorWinStart) {
+    if (targetIdx < this.floorWinStart || targetIdx >= this.floorWinEnd) {
       this.floorWinStart = Math.max(0, targetIdx - DETAIL_FLOOR_MOUNT_BATCH);
+      // 上界窗口化：目标在窗口上方/下方时同步展开窗口，几何就绪后由重试完成定位
+      this.floorWinEnd = Math.min(this.floors.length, targetIdx + DETAIL_FLOOR_MOUNT_BATCH);
+      // 程序化跳转不算用户滑动：重置方向判定，避免下一帧 dy 巨大被误判成下滑
+      this.lastWinOffset = -1;
       return false;
     }
     const floorId: string = this.targetFloorId;
@@ -2241,6 +2700,11 @@ struct ThreadDetail {
   }
 
   async loadDetail(force: boolean = false): Promise<void> {
+    // 加载代次（2026-12-06）：后发请求作废在途旧请求。
+    // 排序胶囊改为常驻可点后，用户可以在上一轮请求未回时立刻反向切回（正序→倒序→正序），
+    // 两轮响应到达顺序不确定 —— 旧响应若仍写缓存/覆写 UI，就会出现「标签是正序、内容却是倒序」
+    // 的串档。凡 await 之后先校验代次，过期响应整体丢弃（不写缓存、不预取、不定位、不改状态）。
+    const gen: number = ++this.detailLoadGen;
     // §TD 首屏耗时打点（纯日志，零行为影响）：__td0 为本轮加载起点，
     // 用于核算「缓存段 + 合流 await 段」各自耗时与骨架屏悬挂时长。
     const __td0: number = Date.now();
@@ -2317,6 +2781,10 @@ struct ThreadDetail {
         });
         // 冷启动秒开：磁盘缓存（过期数据也先显示），后台网络刷新校正
         const disk = await TiebaService.getInstance().getThreadDetailFromDisk(this.tid, this.sortType, this.seeLz);
+        if (gen !== this.detailLoadGen) {
+          // 读盘期间用户已反向切排序：本轮整段作废（连磁盘结果都不落，否则会白闪一帧旧排序内容）
+          return;
+        }
         if (disk) {
           __tdCache = 'disk';
           this.applyDetailResult(disk);
@@ -2334,6 +2802,11 @@ struct ThreadDetail {
         netPromise = this.startDetailRequest();
       }
       const result = await netPromise;
+      if (gen !== this.detailLoadGen) {
+        // 更晚的一次加载已接管：本次响应整体丢弃（不写内存/磁盘缓存、不覆写 UI、不预取、不定位）
+        console.info(`[TD] stale result dropped gen=${gen} cur=${this.detailLoadGen} tid=${this.tid}`);
+        return;
+      }
       const __ta1: number = Date.now();
       // 残缺空壳刷新判定：接口偶发返回"有标题但正文/楼层全空"的响应，
       // 且页面当前已展示可读内容（通常是缓存秒开成功后的后台刷新）。
@@ -2397,6 +2870,10 @@ struct ThreadDetail {
         }
       }
     } catch (e) {
+      if (gen !== this.detailLoadGen) {
+        // 过期一轮的失败不再弹错误/改状态（当前展示由更晚的那一轮负责）
+        return;
+      }
       if (this.detail) {
         // 已有缓存内容可显示（秒开），后台刷新失败时保留缓存内容，不打断浏览
         this.fadeInContent();
@@ -2552,6 +3029,11 @@ struct ThreadDetail {
         : await TiebaService.getInstance().fetchThreadDetail(
           this.tid, nextPage, this.sortType, this.seeLz, this.forumId, this.commentRn, 0
         );
+      // 2026-12-07（退场在途数据根治）：pop 已开始就丢弃在途页——真机日志实锤：
+      // 详情页 exit 后 0ms 仍在应用 p=3 的 29 层整表重建，吧主页返回首帧被拖到 168ms。
+      if (this.pageHiding) {
+        return;
+      }
       // 追加新楼层到现有列表
       this.floors = [...this.floors, ...result.floors];
       // P4 修复：渐进挂载前缀必须同步扩大，否则新页不渲染 → 内容高不变 → 无法滚动 →
@@ -2707,9 +3189,25 @@ struct ThreadDetail {
       return;
     }
     this.sending = true;
+    // 防封闸门（2026-12-06）：与 ReplySheet 共用同一闸门。此入口按约定必须过闸，
+    // 否则任何新增/遗留发布路径都会绕过间隔与冷却。
+    const guardKind: WriteKind = 'reply';
+    try {
+      await WriteGuard.getInstance().acquire(guardKind, this.tid, '', content);
+    } catch (gateErr) {
+      this.sending = false;
+      this.pendingReply = false;
+      this.getUIContext().getPromptAction().showToast({ message: (gateErr as Error).message ?? '发送过于频繁' });
+      return;
+    }
     try {
       const targetForum = this.detail?.forumName ?? this.forumName;
       const result = await TiebaService.getInstance().publishReply(targetForum, this.tid, content, this.forumId);
+      try {
+        await WriteGuard.getInstance().settle(guardKind, true, '');
+      } catch (e2) {
+        hilog.info(0x0000, 'WriteGuard', 'settle fail %{public}s', (e2 as Error).message ?? '');
+      }
       this.getUIContext().getPromptAction().showToast({ message: result.message });
       this.commentText = '';
       this.replyTarget = '';
@@ -2718,6 +3216,11 @@ struct ThreadDetail {
       await this.loadDetail(true);
     } catch (e) {
       this.pendingReply = false;
+      try {
+        await WriteGuard.getInstance().settle(guardKind, false, (e as Error).message ?? '');
+      } catch (e2) {
+        hilog.info(0x0000, 'WriteGuard', 'settle fail %{public}s', (e2 as Error).message ?? '');
+      }
       this.getUIContext().getPromptAction().showToast({ message: (e as Error).message ?? '回帖失败' });
     } finally {
       this.sending = false;
@@ -2738,9 +3241,22 @@ struct ThreadDetail {
       // FloatingIslandOnly 纯岛壳）已按用户要求回退 —— 底栏保持居中；官方沉浸材质不变。）
       if (this.materialSupported) {
         this.ImmersiveDockShell()
-        if (this.loadState === LoadState.Success && this.detail) {
+        // 2026-12-06（真机反馈「切排序/只看楼主后没法立马切回去」根治）：
+        // 排序胶囊的显隐只看「有没有内容」，不再看 loadState —— 原写法在点击的同一帧写入
+        // Loading 就把整排按钮从组件树上摘掉，网络往返期间按钮根本不存在，
+        // 想切回去时无处可点（且第二击会穿透到下层楼层卡）。改后切排序期间按钮常驻，
+        // 选中态随 sortType/seeLz 即时翻转，可立刻反向切回；过期响应由 loadDetail 代次守卫丢弃。
+        if (this.detail) {
           if (THREAD_DETAIL_SORT_OFFICIAL_SLOT) {
-            this.SortPillShell()
+            // 2026-12-06（第二修）：官方槽位壳必须随「排序 / 只看楼主」状态重建。
+            // 原因：Tabs 常驻后，tabBar() 槽位里的 @Builder 不会因 sortType / seeLz 变化重绘，
+            // 标签与选中高亮会永久冻在首次渲染那一帧（真机实测：只看楼主内容已切换、标签仍是「只看全部」；
+            // 点正序则高亮不动，看着像没反应）。旧版靠「Loading 时整个壳卸载、Success 时重建」掩盖了这点。
+            // 这里用会变的状态拼 ForEach key：key 变 → 壳重建 → 标签当帧正确；
+            // key 不变（例如数据落地、滚动、楼层挂载）→ 壳常驻，保留「加载期间按钮不消失、可立刻反向切回」的收益。
+            ForEach([`sortpill_${this.sortType}_${this.seeLz ? 1 : 0}`], (pillKey: string) => {
+              this.SortPillShell()
+            })
           } else {
             this.SortRowOverlay()
           }
@@ -3115,12 +3631,20 @@ struct ThreadDetail {
    * 分栏左栏（主楼）不挂：主楼通常不满一屏，且与右栏共用一个累计器会互相污染基线。
    */
   private onDetailScroll(_x: number, _y: number): void {
+    // 2026-12-07（退出动画掉帧根治）：pop 开始（onPageHide）后，退场页的 fling 惯性仍在逐帧
+    // 驱动窗口化/沉浸态写 @State，与首页首帧渲染抢帧（真机 FSTAT：pop 瞬间 123ms）。
+    // 退场页不再参与任何滚动副作用。
+    if (this.pageHiding) {
+      return;
+    }
     // P0-2 归因打点：只记时间戳，供 FSTAT 判定本窗口是否在滚动（首行，先于所有早退分支）
     PerfTrace.noteScroll();
     // 楼中楼点赞批量落地的"滚动中不写 floors"判定（2026-12-05，普通字段零重建）
     this.lastDetailScrollAt = Date.now();
     // 2026-12-06 楼层窗口化：卸载/回挂检查（内部 100ms 降频）
     this.floorWinCheck();
+    // 停手收紧保险：最后一次滚动后 500ms 补一次窗口收紧（某些交互不触发 onScrollStop）
+    this.scheduleIdleSlim();
     // 一镜到底 v2.3（2026-09-27）：关闭/打断 morph 飞行期间，飞行图跟随内容滚动——
     // 把滚动差值反向补偿到飞行容器的 translate 上（与弹簧驱动的 position 分属不同
     // 属性，互不干扰），飞行图贴住目标格子一起走，不再「原地停留后消失」。
@@ -3246,6 +3770,16 @@ struct ThreadDetail {
 
   /** 退页清理：藏起 180ms / 唤出 16ms 窗口内退出本页时，延时回调不再落到已销毁的组件上 */
   aboutToDisappear(): void {
+    // 停手收紧保险定时器清理
+    if (this.idleSlimTimer !== -1) {
+      clearTimeout(this.idleSlimTimer);
+      this.idleSlimTimer = -1;
+    }
+    // 退场瘦身泵清理
+    if (this.exitSlimTimer !== -1) {
+      clearTimeout(this.exitSlimTimer);
+      this.exitSlimTimer = -1;
+    }
     // §AUDIT（2026-09-29 定时器审计）：存活守卫——无句柄的延时链回调（自动开楼中楼/滚动重试/
     // 淡入接力/点赞补齐等）以本标志短路，销毁后不再写 @State / 调路由 / 发请求
     this.pageAlive = false;
@@ -3282,6 +3816,19 @@ struct ThreadDetail {
 
   /** 主页面存活守卫：aboutToDisappear 置 false，所有无句柄延时链回调据此短路 */
   private pageAlive: boolean = true;
+  /**
+   * 楼层 List 的预创建项数（2026-12-07 加载更多掉帧根治）。
+   * - 浏览期 8 项：加载第 N 页后 List 要一次创建「可见 + 预创建」约 12 张楼层卡，
+   *   之前 12 项时实测 212~230ms（[TD] proto 落地后那一帧）；
+   * - 退场（pop 开始）时降到 0，finalize 只需销毁可见项。
+   */
+  @State floorCachedCount: number = 8;
+  /**
+   * 退场中守卫（2026-12-07 退出动画掉帧根治）：onPageHide 一触发（pop 开始）即置 true，
+   * 滚动副作用（窗口化/沉浸/预取）全部停止。真机 FSTAT：退场页 fling 惯性逐帧改
+   * floorWinStart/End → 退场页重渲染与首页首帧抢预算（pop 瞬间 123ms）。
+   */
+  private pageHiding: boolean = false;
 
   /**
    * 显隐动画参数（藏 / 唤不对称）：取值以**目标态**为准 —— `immersiveHidden` 在本帧渲染前
@@ -3492,12 +4039,10 @@ struct ThreadDetail {
     Column() {
       Row({ space: 8 }) {
         this.SortPillInSlot(this.sortType === 0 ? '正序' : '倒序', this.sortType === 0, (): void => {
-          this.sortType = this.sortType === 0 ? 1 : 0;
-          this.loadDetail();
+          this.toggleSortType();
         })
         this.SortPillInSlot(this.seeLz ? '只看楼主' : '只看全部', this.seeLz, (): void => {
-          this.seeLz = !this.seeLz;
-          this.loadDetail();
+          this.toggleSeeLz();
         })
       }
       .width('100%')
@@ -3799,6 +4344,12 @@ struct ThreadDetail {
                   this.enrichVisibleSubPostLikes();
                   // 2026-12-06 楼层窗口化：停歇立即收敛（卸载/回挂到位）
                   this.floorWinCheck();
+                  // 停手 320ms 后补一次「窗口向可见区收紧」（idleSlimWindow 要求停手 >300ms）
+                  setTimeout(() => {
+                    if (this.pageAlive) {
+                      this.floorWinCheck();
+                    }
+                  }, 320);
                 })
                 // 沉浸阅读（2026-09-18）：方向阈值驱动顶栏 / 底栏显隐（左栏主楼不挂，见 onDetailScroll 注释）
                 // 无感翻页（2026-09-19）：同一挂点串联滚动预取（.onScroll 只能挂一个，不能另起挂点）
@@ -3826,6 +4377,10 @@ struct ThreadDetail {
           // 引擎级段计数竞态（卡片重叠 / 内容跨列溢出），无法可靠修复；改用与 Scroll 兼容的
           // 「列内独立堆叠」三列 Row（瀑布流观感本质 = 无行内对齐留白），通栏项 / 定位 / 分页 /
           // 沉浸属性全部回到改造前已验证的 Scroll 挂点。楼层仍全量渲染（规避历史 List 视口剔除 bug）。
+          if (USE_LIST_MODE) {
+            // A 方案：List + LazyForEach 系统虚拟化（见 FloorList 注释）
+            this.FloorList()
+          } else {
           Scroll(this.scroller) {
             Column({ space: Spacing.md }) {
               // 预留顶栏高度作为初始间距
@@ -3878,6 +4433,12 @@ struct ThreadDetail {
             this.enrichVisibleSubPostLikes();
             // 2026-12-06 楼层窗口化：停歇立即收敛（卸载/回挂到位）
             this.floorWinCheck();
+            // 停手 320ms 后补一次「窗口向可见区收紧」（idleSlimWindow 要求停手 >300ms）
+            setTimeout(() => {
+              if (this.pageAlive) {
+                this.floorWinCheck();
+              }
+            }, 320);
           })
           .id('thread_scroll_content')
           // 沉浸阅读（2026-09-18）：方向阈值驱动顶栏 / 底栏显隐
@@ -3896,6 +4457,7 @@ struct ThreadDetail {
           .backgroundColor(Theme.bg(this.isDark))
           .opacity(this.contentOpacity)
           .translate({ y: this.contentTranslateY })
+          }
           }
         }
         // 骨架屏覆盖层：Loading 期间盖在内容上方，透明度由 fadeInContent 控制淡出（1→0）
@@ -3946,12 +4508,10 @@ struct ThreadDetail {
   ReplyControls() {
     Row({ space: 8 }) {
       this.SortPill(this.sortType === 0 ? '正序' : '倒序', this.sortType === 0, (): void => {
-        this.sortType = this.sortType === 0 ? 1 : 0;
-        this.loadDetail();
+        this.toggleSortType();
       })
       this.SortPill(this.seeLz ? '只看楼主' : '只看全部', this.seeLz, (): void => {
-        this.seeLz = !this.seeLz;
-        this.loadDetail();
+        this.toggleSeeLz();
       })
     }
     .width(this.dockPillWidth())
@@ -4202,8 +4762,15 @@ struct ThreadDetail {
     this.updateFloorDataSourceItem(floorId, nextFloors);
   }
 
-  // 同步楼层数据源（冗余，无 UI 监听）：点赞状态变化后 @State floors 已驱动 ForEach 整楼重绘
+  // 同步楼层数据源：List 虚拟化下这是唯一渲染源（@State floors 不再直接驱动楼层区）
   private updateFloorDataSourceItem(floorId: string, items: FloorItem[]): void {
+    if (USE_LIST_MODE) {
+      // 2026-12-07（点赞无反应根治）：LazyForEach 单点 updateItem 在 key 未变时会复用节点，
+      // 楼中楼点赞（预览赞数变化）这类「同楼层内数值变化」尤其容易不刷新。
+      // 点赞是低频操作，直接整表 reload 保证刷新（可见项约 12 个，一次性约 100ms 可接受）。
+      this.floorDataSource.setData(items);
+      return;
+    }
     const idx: number = items.findIndex((f: FloorItem): boolean => f.floorId === floorId);
     if (idx >= 0) {
       this.floorDataSource.updateItem(idx, items[idx]);
@@ -5428,6 +5995,82 @@ struct ThreadDetail {
    * `.id('floor_' + floorId)` 与高亮底必须**随卡进列** —— 楼层定位靠它取几何（列内 `width('100%')`
    * 引用列宽，约束链完整，不存在 WaterFlow 段排放的宽度歧义）。
    */
+  /**
+   * 单列楼层 List 渲染（2026-12-07 A 方案：系统虚拟化）。
+   * 与 Scroll + ForEach 的差别：List 只创建「可见区 + cachedCount」的 ListItem，离屏项不参与
+   * 绘制、滚动时不重绘全量；楼层增删走 LazyForEach 增量通知。因此不再需要楼层窗口化
+   * （floorWinStart/End）、分帧挂载（mountedFloorCount）与占位块——「窗口追不上露灰块」
+   * 与「每帧重渲染 20 层」两个问题从根上消失。
+   */
+  @Builder
+  FloorList() {
+    List({ scroller: this.scroller, space: Spacing.md }) {
+      ListItem() {
+        Column().width('100%').height(98)
+      }
+      ListItem() {
+        this.PostHeader()
+      }
+      if (this.floorsReady) {
+        ListItem() {
+          this.ReplySectionHeader()
+        }
+        // 2026-12-07（楼层「滑到才出现」根治）：楼层卡构建约 20ms，预创建不足时下一层会等到
+        // 「即将进视口」才建，表现为边缘「跳出来」。预创建统一由外层 List 的 cachedCount(12) 承担
+        //（LazyForEach 的 cachedCount 在当前 SDK 需要 LazyForEachOptions 对象，用 List 层即可）。
+        // 2026-12-07（点赞无反应根治）：key 必须包含点赞态与楼中楼指纹——
+        // LazyForEach 的 key 不变时节点会被复用且不重跑 item builder（UI 停留在旧赞数）。
+        LazyForEach(this.floorDataSource, (floor: FloorItem) => {
+          ListItem() {
+            this.FloorCardItem(floor)
+          }
+        }, (floor: FloorItem) => `${floor.floorId}_${floor.floor}_${floor.isLiked ? 1 : 0}_${floor.likeCount ?? 0}_${floor.commentsTotal ?? 0}_${floor.comments?.length ?? 0}`)
+        ListItem() {
+          this.FooterSentinel()
+        }
+        // 2026-12-07（List 底部裁剪根治）：底部让位必须做成「内容项」，不能用 List 的 padding——
+        // List 的 padding 是裁剪区（内容滚进 padding 区就被裁掉），Scroll 的 padding 才是内容外边距。
+        // 之前用 padding(bottom:160) 导致「内容在底栏上方 160vp 处就消失、仿佛那里是屏幕底」。
+        ListItem() {
+          Column().width('100%').height(160)
+        }
+      }
+    }
+    .width('100%')
+    .height('100%')
+    // 2026-12-07：预创建项数由 floorCachedCount 驱动（浏览期 12 项约 4~5 屏，保证「下一层跟着
+    // 屏幕边缘出现」；退场时降到 0，finalize 只销毁可见项）。
+    .cachedCount(this.floorCachedCount)
+    .scrollBar(BarState.Off)
+    // 只保留水平内边距；bottom 让位由末尾 160vp 空白 ListItem 承担（List 的 padding 会裁内容）
+    .padding({ left: Spacing.lg, right: Spacing.lg })
+    .edgeEffect(EdgeEffect.Spring)
+    .onAreaChange((_oldValue: Area, newValue: Area) => {
+      this.detailViewportH = newValue.height as number;
+    })
+    .onReachEnd(() => {
+      this.resetImmersive();
+      this.revealLoadHintOnReachEnd();
+      if (!this.loadingMore && this.hasMoreFloors) {
+        this.loadMoreFloors();
+      }
+    })
+    .onScrollStop(() => {
+      this.enrichVisibleSubPostLikes();
+    })
+    .id('thread_scroll_content')
+    .onScroll((xOffset: number, yOffset: number) => {
+      this.onDetailScroll(xOffset, yOffset);
+      this.onDetailScrollPrefetch();
+    })
+    .clip(false)
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+    .overlay(this.TopFadeBand(), { align: Alignment.Top })
+    .backgroundColor(Theme.bg(this.isDark))
+    .opacity(this.contentOpacity)
+    .translate({ y: this.contentTranslateY })
+  }
+
   @Builder
   FloorColumnsBlock() {
     if (this.replyColumns() > 1) {
@@ -5442,7 +6085,7 @@ struct ThreadDetail {
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
-        }, (col: FloorItem[], colIdx: number) => `col_${colIdx}_${col.length}_${col[0]?.floorId ?? 'e'}`)
+        }, (col: FloorItem[], colIdx: number) => `col_${this.floorEpoch}_${colIdx}_${col.length}_${col[0]?.floorId ?? 'e'}`)
       }
       .width('100%')
       .alignItems(VerticalAlign.Top)
@@ -5463,7 +6106,8 @@ struct ThreadDetail {
             // （floorWinCheck 的 getRectangleById）失效 → 回挂永不触发 → 回滑见空白、滑回窗口内才恢复
             // → 「楼层消失又出现、来回滑来回闪」；骨架灰底让占位区呈「加载中」而非「楼层消失」。
             ForEach(this.floorChunkItems(ci, chunk), (floor: FloorItem, li: number) => {
-              if (ci * DETAIL_FLOOR_RENDER_CHUNK + li >= this.floorWinStart) {
+              if (ci * DETAIL_FLOOR_RENDER_CHUNK + li >= this.floorWinStart
+                && ci * DETAIL_FLOOR_RENDER_CHUNK + li < this.floorWinEnd) {
                 this.FloorCardItem(floor)
               } else {
                 Column()
@@ -5477,11 +6121,13 @@ struct ThreadDetail {
           }
           .width('100%')
         }, (chunk: FloorItem[], ci: number) => {
-          // 块身份只看序号（2026-12-05 顿挫根因修复）：此前 key 含「块长度 + 末层编号」，
-          // 加载更多落在未满尾块上时长度变化 → key 变 → ArkUI 视为删旧块建新块 →
-          // 该块 30 张楼层卡同一帧全部销毁重建（即"一瞬间顿挫"）。
-          // 稳定 key 后外层容器永久保留，追加只由内层 ForEach 的楼层 key diff 增量处理。
-          return `fc_${ci}`;
+          // 块身份 = 序号 + 整表纪元（2026-12-06 修正）：
+          // 2026-12-05 为修「加载更多顿挫」把 key 缩成纯序号（内容变化不重建），代价是
+          // **整表换血但块数不变**时界面整页冻结（切正序/倒序、只看楼主块数恰好相同时，
+          // 数据已换、画面一张不重画 —— 真机实测与此前"切了没反应"的根因）。
+          // 纪元只在 applyDetailResult（整表替换）时 +1：换表 → 块重建、顺序当帧正确；
+          // 追加（loadMoreFloors）纪元不变 → 尾块仍然稳定，顿挫修复效果保留。
+          return `fc_${this.floorEpoch}_${ci}`;
         })
         }
         .width('100%')
@@ -5950,10 +6596,23 @@ struct ThreadDetail {
       this.morphEpoch++;
       this.morphOverlayShow = false;
     }
+    // 真正退页（默认返回）：转场动画期间渐进卸楼层，finalize 只销毁少量真卡
+    this.beginExitSlim();
     return false;
   }
 
+  onPageHide(): void {
+    // pop 开始：停掉退场页的一切滚动副作用（见 onDetailScroll 首行守卫）
+    this.pageHiding = true;
+    // 退场瘦身（2026-12-07）：预创建项数降到 0，finalize 只销毁可见项，
+    // 不再销毁「可见 + 12 缓存」约 17 项（真机退场帧 286ms 的主因之一）。
+    this.floorCachedCount = 0;
+  }
+
   onPageShow(): void {
+    // 从楼中楼等二级页返回本页：恢复滚动副作用与预创建量
+    this.pageHiding = false;
+    this.floorCachedCount = 8;
     this.fontSizeTick++;
     this.openingSubPost = false;
     this.isDark = isDarkMode();

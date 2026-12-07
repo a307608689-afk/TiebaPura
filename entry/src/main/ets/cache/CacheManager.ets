@@ -19,6 +19,8 @@
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { taskpool } from '@kit.ArkTS';
+import { stringifyJsonTask } from '../common/SerializeTask';
 
 const TAG: string = 'CacheManager';
 export const STORE_NAME: string = 'tieba_cache';
@@ -288,6 +290,28 @@ export class CacheManager {
       expireAt: Date.now() + ttlMs,
     };
     await this.put(key, JSON.stringify(wrapper));
+  }
+
+  /**
+   * 带 TTL 的对象缓存（序列化下沉 taskpool，2026-12-07 静止掉帧根治）：
+   * 大对象（如 3 万条昵称）在主线程 JSON.stringify 占 30~60ms，且往往发生在用户静止时，
+   * 观感最差（真机 FSTAT：写盘帧 66ms）。改由 worker 序列化，主线程只做写盘；
+   * taskpool 异常回退同步序列化，行为与旧实现一致。
+   */
+  async putWithTtlOffMain<T>(key: string, value: T, ttlMs: number): Promise<void> {
+    const wrapper: TtlWrapper<T> = {
+      data: value,
+      expireAt: Date.now() + ttlMs,
+    };
+    let payload: string = '';
+    try {
+      const task: taskpool.Task = new taskpool.Task(stringifyJsonTask, wrapper as Object);
+      payload = await taskpool.execute(task) as string;
+    } catch (e) {
+      hilog.warn(0x0000, TAG, 'putWithTtlOffMain FALLBACK %{public}s', `${(e as Error).message ?? '?'}`);
+      payload = JSON.stringify(wrapper);
+    }
+    await this.put(key, payload);
   }
 
   /**

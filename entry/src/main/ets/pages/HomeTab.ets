@@ -108,8 +108,31 @@ enum HomeFeed {
   Following = 1,
 }
 
-/** 首页预加载阈值：距底部剩余距离小于该值时提前静默加载下一页（约 2 屏，覆盖快速甩滑的请求耗时） */
-const HOME_PREFETCH_DISTANCE: number = 1200;
+/**
+ * 首页预加载阈值：距底部剩余距离小于该值时提前静默加载下一页。
+ * 2026-12-07：1200 → 3000（约 4 屏）——真机日志显示用户快速下滑时 900ms 内连续两次 FIRE
+ * （remaining 1183 → -4），一页 20 条只够 2~3 屏，观感是「滑两三条就加载中」。
+ * 提前 4 屏预取后，正常速度下滑基本感觉不到加载态。
+ */
+const HOME_PREFETCH_DISTANCE: number = 3000;
+
+/**
+ * List 模式下的预取阈值（2026-12-07 预取过频修复）。
+ * List 没有内容高，`feedContentH()` 回退到估算值，而估算随 `threads.length` 增长 ——
+ * 每次加载 20 条后 `remaining` 立刻回到阈值边缘，真机日志每 0.8s 触发一次
+ * （remaining 恒为 2996~2999 / threshold=3000）。提到 5000（约 2 屏）把间隔拉到 1.5s 左右；
+ * `onReachEnd` 触底兜底不变。
+ */
+const HOME_PREFETCH_DISTANCE_LIST: number = 5000;
+
+/**
+ * 单列推荐流渲染模式（2026-12-07，对齐 ThreadDetail / ThreadList 的 A 方案）：
+ * true = List + LazyForEach 系统虚拟化（系统只创建可见项 + cachedCount，消除
+ *   「窗口追不上露白」「窗口扩缩抖动闪烁」「一帧建 6~9 张卡」三类问题）；
+ * false = 回退 Scroll + Column + 手写窗口化（备份：backup/home_scroll_20261207）。
+ * 多列（平板/分屏）与关注流不走本开关，保持原 Scroll 分支。
+ */
+const USE_LIST_MODE: boolean = true;
 /** 关注动态页：本地切片分页每页条数（聚合结果一次性拉回，翻页零请求） */
 const FOLLOW_FEED_PAGE_SIZE: number = 20;
 
@@ -131,7 +154,7 @@ const HOME_TOP_PAD: number = 98;
  * HRST=已实测卡的高度修正（2026-12-05「滑动内容跳动」诊断：滚动中高度回写会让上方/下方
  * 占位块在下次重组时高度瞬变，Scroll 锚定内容顶部 → 视口内容整体位移 = 跳动感）。
  */
-const HSLOT_DIAG: boolean = true;
+const HSLOT_DIAG: boolean = false;
 const HSLOT_TAG: string = 'HSLOT';
 
 /** 多列分桶滞回阈值（vp）：仅当某列比当前目标列矮超过该值才换列，防临界高度来回抖动（GoodCategoryPage 同款量级） */
@@ -244,6 +267,11 @@ export struct HomeTab {
   @State homeStalledPages: number = 0;
   @State homeRefreshing: boolean = false;
   @State homeLoadingMore: boolean = false;
+  /**
+   * 加载更多兜底定时器（2026-12-07「一直加载中」根治）：请求回调丢失/异常未复位时，
+   * 12s 后强制清 homeLoadingMore，避免底部「正在加载更多…」永久挂着、后续触发全部被锁死。
+   */
+  private homeLoadingGuard: number = -1;
   @State homeFeed: HomeFeed = HomeFeed.Recommended;
   // ===== 关注动态独立数据源（v1.17：与推荐流解耦，切换不销毁、不重拉，左右滑动转场时各自渲染）=====
   @State @Watch('onFolThreadsChange') folThreads: ThreadItem[] = [];
@@ -312,6 +340,13 @@ export struct HomeTab {
   // 内容高自 2026-09-19 单列档 List 化后无实测来源（List 是虚拟容器，onAreaChange 报视口高），
   // 单列与多列统一改走 feedContentH() 折算，故不再保留内容高字段。
   private homeViewportH: number = 0;
+  /**
+   * 单列档真实内容总高（2026-12-07 预取过频根治）：单列已回到 Scroll + Column，内容层可实测。
+   * 此前纯估算（estimateWaterfallContentH）偏小于实测卡高，真机 PREFETCH 日志：
+   * y=109497 / contentH=101099 / remaining=-9144 → 每帧判定「快到底」→ 滑 2~3 条就加载中。
+   */
+  private homeContentRealH: number = 0;
+  private folContentRealH: number = 0;
   // 滚动活动时间戳 + 缓存落盘合并（2026-09-19 流畅度优化）：
   // putWithTtl 内部 JSON.stringify 是全表同步序列化（数百条约 1–3ms）外加一次 flush 落盘，
   // 挂在翻页帧上会吃掉 120Hz 单帧预算的大半（用户感知为「顿一下」）。故改为：
@@ -325,7 +360,8 @@ export struct HomeTab {
   /** 昵称回填滚动期顺延定时器（-1 = 无在途顺延） */
   private enrichApplyTimer: number = -1;
   // 首页预加载竞态：请求代际 token（刷新/切feed时递增，旧请求结果直接丢弃）
-  private homePrefetchGate: PrefetchGate = new PrefetchGate(HOME_PREFETCH_DISTANCE, 'HomeTab.recommend');
+  private homePrefetchGate: PrefetchGate = new PrefetchGate(
+    USE_LIST_MODE ? HOME_PREFETCH_DISTANCE_LIST : HOME_PREFETCH_DISTANCE, 'HomeTab.recommend');
   private homeLoadToken: number = 0;
   // 「仅推荐关注的吧」：关注吧 ID / 吧名集合（会话内缓存，登录/开关变化时失效）。
   // 两套并存：现代 API 推荐流 forumName 取自 fname/forum_name，关注列表取自 forum.name，
@@ -418,6 +454,22 @@ export struct HomeTab {
       clearTimeout(this.otherFeedMountTimer);
       this.otherFeedMountTimer = -1;
     }
+    // 转场保护窗的窗后补推进/停歇补推进定时器一并清理（回调不得落到已销毁组件）
+    if (this.transitionGuardTimer !== -1) {
+      clearTimeout(this.transitionGuardTimer);
+      this.transitionGuardTimer = -1;
+    }
+    if (this.slotAdvanceIdleTimer !== -1) {
+      clearTimeout(this.slotAdvanceIdleTimer);
+      this.slotAdvanceIdleTimer = -1;
+    }
+    // 昵称回填落地定时器与待写回数据一并清理
+    if (this.authorFlushTimer !== -1) {
+      clearTimeout(this.authorFlushTimer);
+      this.authorFlushTimer = -1;
+    }
+    this.pendingAuthorUpdate = null;
+    this.pendingAuthorBase = null;
   }
 
   /** 图片直开预览（2026-12-04）：ThreadCard onImageTap 入口（含宫格/单图）。
@@ -719,6 +771,9 @@ export struct HomeTab {
   /** 宿主 onPageShow：从详情页返回时用实时昵称回填当前列表（不重新请求网络） */
   private onPageTick(): void {
     this.refreshAuthorsFromCache();
+    // 转场保护窗（2026-12-06）：返回瞬间的最后一次数据更新不得与滚动帧竞争——
+    // 窗内冻结单列档窗口推进（ThreadCard 预载暂缓由宿主置的时间戳自动生效）。
+    this.armTransitionGuard();
   }
 
   /** 宿主底栏重复点击首页 Tab：整页刷新（按当前 feed 重拉第一页，与下拉刷新同一路径） */
@@ -869,8 +924,48 @@ export struct HomeTab {
     if (!changed) {
       return;
     }
-    this.updateCurrentThreads(updated);
-    console.info('[AUTHORDIAG] 首页列表已用详情页昵称回填刷新');
+    // 2026-12-06（返回掉帧根治）：不在此刻整表写回 @State——延后到停手/保护窗后（scheduleAuthorFlush）
+    this.pendingAuthorUpdate = updated;
+    this.pendingAuthorFeed = this.homeFeed;
+    this.pendingAuthorBase = this.currentFeedThreads();
+    this.scheduleAuthorFlush();
+    console.info('[AUTHORDIAG] 首页昵称回填已排队（待停手落地）');
+  }
+
+  /** 昵称回填落地：保护窗内或仍在滚动则顺延，停手后整表写回一次 */
+  private scheduleAuthorFlush(): void {
+    if (this.pendingAuthorUpdate === null) {
+      return;
+    }
+    if (this.authorFlushTimer !== -1) {
+      clearTimeout(this.authorFlushTimer);
+    }
+    this.authorFlushTimer = setTimeout(() => {
+      this.authorFlushTimer = -1;
+      const upd: ThreadItem[] | null = this.pendingAuthorUpdate;
+      const base: ThreadItem[] | null = this.pendingAuthorBase;
+      if (upd === null || base === null) {
+        return;
+      }
+      // 保护窗内或仍在滑：顺延到真正停手（返回后立刻滑的场景不落地任何重建）
+      if (Date.now() < this.transitionGuardUntil || PerfTrace.isScrollingRecent(300)) {
+        this.scheduleAuthorFlush();
+        return;
+      }
+      // 列表在等待期间被刷新/整体替换（引用变了）：丢弃本次回填，避免旧数组覆盖新数据
+      const live: ThreadItem[] = this.pendingAuthorFeed === HomeFeed.Following ? this.folThreads : this.threads;
+      this.pendingAuthorUpdate = null;
+      this.pendingAuthorBase = null;
+      if (live !== base) {
+        return;
+      }
+      if (this.pendingAuthorFeed === HomeFeed.Following) {
+        this.folThreads = upd;
+      } else {
+        this.threads = upd;
+      }
+      console.info('[AUTHORDIAG] 首页列表已用详情页昵称回填刷新（停手落地）');
+    }, 300);
   }
 
   /** 「仅推荐关注的吧」是否生效：已登录且开关开启 */
@@ -1148,6 +1243,38 @@ export struct HomeTab {
   private readonly SLOT_INITIAL: number = 12;
   /** 实测卡高表容量上限（提高到 1200：长距离下滑后回滑仍能命中实测值，避免退化到估算） */
   private readonly SLOT_HEIGHT_CAP: number = 1200;
+  /**
+   * 转场保护窗（2026-12-06，与 ThreadList.PAGE_GUARD_MS 同口径）：从帖子/二级页 pop 返回首页的
+   * 退场转场系统默认 ~606ms，其 finalize 帧固定掉 100~220ms——窗内冻结单列档窗口推进，
+   * 把「新卡创建 + 挂图 + 预载」整体挪到 finalize 帧之后（ThreadCard 的预载暂缓另由
+   * PerfTrace.isPageTransitionRecent 判定，无需本页参与）。
+   */
+  private readonly PAGE_GUARD_MS: number = 650;
+  /** 保护窗截止时刻（0 = 无保护）；见 armTransitionGuard */
+  private transitionGuardUntil: number = 0;
+  /** 保护窗结束补推进的定时器句柄 */
+  private transitionGuardTimer: number = -1;
+  /** 保护窗内窗口到达推进条件但被冻结：置位后由停歇/窗后定时器补一次 */
+  private pendingSlotAdvance: boolean = false;
+  /** 停歇补推进定时器（保护窗内滑动超过缓冲带时的收敛点） */
+  private slotAdvanceIdleTimer: number = -1;
+  /**
+   * start 侧几何校正限流时间戳（2026-12-07 回滑空白根治）：
+   * 前缀和估算偏小 → 回滑时 vs 算偏 → 不触发 start 扩展 → 视口在窗口上方 = 连续空白。
+   * 用首卡真实几何低频（200ms）大步（8 张）校正，避免高频校正与卸载滞后互相拉扯（闪烁）。
+   */
+  private slotGeoFixAt: number = 0;
+  /**
+   * 返回期昵称回填的待写回数据（2026-12-06 返回掉帧治理）：不在返回瞬间整表写回，
+   * 延后到「保护窗结束 + 手指停手 300ms」后统一落地，避免列表新数组重渲染撞 pop 转场/首滑。
+   */
+  private pendingAuthorUpdate: ThreadItem[] | null = null;
+  /** 待写回数据所属 feed（等待期间切 feed 不影响写回目标） */
+  private pendingAuthorFeed: HomeFeed = HomeFeed.Recommended;
+  /** 待写回数据所属列表的引用快照（写回前校验，列表已被刷新/替换则丢弃本次回填） */
+  private pendingAuthorBase: ThreadItem[] | null = null;
+  /** 昵称回填落地定时器 */
+  private authorFlushTimer: number = -1;
   /** 实测卡高表（vp，键=tid；推荐/关注两 feed 共享，同帖高度一致） */
   private slotHeightMap: Map<string, number> = new Map<string, number>();
   /** 未实测卡的估算高（vp）：以实测值 EMA 收敛（初值取图文/纯文字卡中间偏保守） */
@@ -1387,11 +1514,232 @@ export struct HomeTab {
     return pre;
   }
 
+  /**
+   * 转场保护窗（2026-12-06）：pop 退场转场（系统默认 ~606ms）的 finalize 帧固定掉 100~220ms。
+   * 窗内冻结窗口推进，让「返回后立刻滑」的帧预算不与转场叠加；窗结束按最新位置补一次。
+   */
+  private armTransitionGuard(): void {
+    this.transitionGuardUntil = Date.now() + this.PAGE_GUARD_MS;
+    if (this.transitionGuardTimer !== -1) {
+      clearTimeout(this.transitionGuardTimer);
+    }
+    this.transitionGuardTimer = setTimeout(() => {
+      this.transitionGuardTimer = -1;
+      this.transitionGuardUntil = 0;
+      this.flushPendingSlotAdvance();
+    }, this.PAGE_GUARD_MS);
+  }
+
+  /** 补推进被保护窗冻结的那次窗口推进（窗未结束则由窗后定时器兜底） */
+  private flushPendingSlotAdvance(): void {
+    if (!this.pendingSlotAdvance) {
+      return;
+    }
+    if (Date.now() < this.transitionGuardUntil) {
+      return;
+    }
+    this.pendingSlotAdvance = false;
+    // 仅单列档有窗口推进；多列档为列分桶全量渲染，无需补
+    if (this.homeColumns() !== 1) {
+      return;
+    }
+    const useFollow: boolean = this.homeFeed === HomeFeed.Following;
+    const scroller: Scroller = useFollow ? this.folScroller : this.homeScroller;
+    this.slotUpdateWindow(useFollow, PrefetchGate.absoluteY(scroller));
+  }
+
+  /** 保护窗内滚动：安排停歇 300ms 后补推进（停手后重建不打断手感；窗未结束仍会二次冻结） */
+  private scheduleSlotAdvanceAfterIdle(): void {
+    if (this.slotAdvanceIdleTimer !== -1) {
+      clearTimeout(this.slotAdvanceIdleTimer);
+    }
+    this.slotAdvanceIdleTimer = setTimeout(() => {
+      this.slotAdvanceIdleTimer = -1;
+      this.flushPendingSlotAdvance();
+    }, 300);
+  }
+
   /** 滚动中推进窗口（onScroll 每帧调用）：①双向滞回——只有可见区贴住「必须挂载边界」才扩展、
    *  越过「保留边界」才收缩（卸载滞后），单次推进量上限 = 2×(SLOT_KEEP − SLOT_BUFFER)，
    *  把原本一次 50~75ms 的冻结帧拆成几帧小重建（真机 FSTAT 实测归因，2026-09-30）；
    *  ②前缀和走缓存，滚动帧零 O(N) 计算。 */
+  /**
+   * 单列推荐流 List 虚拟化（2026-12-07 A 方案，对齐 ThreadDetail / ThreadList）。
+   * - 数据源 = recDataSource（IDataSource），与多列分支共用同一份数据；
+   * - 切 feed 的横向位移由外层 feed 视图承担（feedOffsetOf），这里不挂 translate；
+   * - 左右边距放在 ListItem 内部 padding（List 的 padding 是裁剪区，会裁掉卡片圆角）；
+   * - 底部让位用空白 ListItem，不能用 List 的 padding（同上）。
+   */
+  @Builder
+  RecommendList() {
+    List({ scroller: this.homeScroller, space: Spacing.md }) {
+      LazyForEach(this.recDataSource, (item: ThreadItem) => {
+        ListItem() {
+          Column() {
+            ThreadCard({
+              item: {
+                tid: item.tid,
+                postId: item.postId ?? '',
+                forumId: item.forumId,
+                title: item.title,
+                forumName: item.forumName,
+                forumAvatar: item.forumAvatar ?? '',
+                author: item.author,
+                authorId: item.authorId,
+                authorAvatar: item.authorAvatar ?? '',
+                replyNum: item.replyNum,
+                likeCount: item.likeCount ?? 0,
+                isLiked: item.isLiked ?? false,
+                abstract: item.abstract,
+                firstImage: item.firstImage ?? '',
+                images: item.images ?? [],
+                imageThumbs: item.imageThumbs ?? [],
+                createTime: item.createTime,
+                isTop: item.isTop,
+                isGood: item.isGood,
+              } as ThreadItemData,
+              onTap: (tid: string) => this.openThreadByTid(tid),
+              onLike: (tid: string, postId: string, liked: boolean) => this.handleLike(tid, postId, liked),
+              onShare: (d: ThreadSharePayload) => this.shareThread(d),
+              onComment: (tid: string) => this.openThreadByTid(tid),
+              onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name),
+              onImageTap: (info: FeedImageTapInfo) => this.openFeedImage(info)
+            })
+          }
+          .width('100%')
+          .padding({ left: Spacing.lg, right: Spacing.lg })
+        }
+      }, (item: ThreadItem) => `${item.tid}_${item.author}_${item.isLiked ? 1 : 0}_${item.likeCount ?? 0}`)
+      // 预加载/触底加载进行中的占位尾卡
+      if (this.homeLoadingMore && this.homeHasMore) {
+        ListItem() {
+          Row({ space: 8 }) {
+            LoadingProgress()
+              .width(20)
+              .height(20)
+            Text('正在加载更多…')
+              .fontSize(13)
+              .fontColor('#8A8A8A')
+          }
+          .width('100%')
+          .height(56)
+          .justifyContent(FlexAlign.Center)
+        }
+      }
+      // 底部空间（内容项，非 List padding）
+      ListItem() {
+        Column()
+          .width('100%')
+          .height(150)
+      }
+    }
+    .width('100%')
+    .layoutWeight(1)
+    // 预创建 3 项：单张 ThreadCard 约 8ms（已瘦身），一次补 2~3 张不构成尖峰
+    .cachedCount(3)
+    .clip(false)
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+    .scrollBar(BarState.Off)
+    .edgeEffect(EdgeEffect.Spring)
+    .onAreaChange((oldValue: Area, newValue: Area) => this.onHomeViewportAreaChange(oldValue, newValue))
+    .onScroll((xOffset: number, yOffset: number) => this.onHomeScroll(xOffset, yOffset))
+    .onReachEnd(() => {
+      if (this.loadState === LoadState.Success && !this.homeLoadingMore) {
+        this.loadMoreHomeThreads();
+      }
+    })
+  }
+
+  /**
+   * 单列关注流 List 虚拟化（2026-12-07 A 方案第二步，与 RecommendList 同款）。
+   * 数据源 = folDataSource（IDataSource）；本地切片分页（零网络请求）走 dataSource 追加。
+   */
+  @Builder
+  FollowingList() {
+    List({ scroller: this.folScroller, space: Spacing.md }) {
+      LazyForEach(this.folDataSource, (item: ThreadItem) => {
+        ListItem() {
+          Column() {
+            ThreadCard({
+              item: {
+                tid: item.tid,
+                postId: item.postId ?? '',
+                forumId: item.forumId,
+                title: item.title,
+                forumName: item.forumName,
+                forumAvatar: item.forumAvatar ?? '',
+                author: item.author,
+                authorId: item.authorId,
+                authorAvatar: item.authorAvatar ?? '',
+                replyNum: item.replyNum,
+                likeCount: item.likeCount ?? 0,
+                isLiked: item.isLiked ?? false,
+                abstract: item.abstract,
+                firstImage: item.firstImage ?? '',
+                images: item.images ?? [],
+                imageThumbs: item.imageThumbs ?? [],
+                createTime: item.createTime,
+                isTop: item.isTop,
+                isGood: item.isGood,
+              } as ThreadItemData,
+              onTap: (tid: string) => this.openThreadByTid(tid),
+              onLike: (tid: string, postId: string, liked: boolean) => this.handleLike(tid, postId, liked),
+              onShare: (d: ThreadSharePayload) => this.shareThread(d),
+              onComment: (tid: string) => this.openThreadByTid(tid),
+              onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name),
+              onImageTap: (info: FeedImageTapInfo) => this.openFeedImage(info)
+            })
+          }
+          .width('100%')
+          .padding({ left: Spacing.lg, right: Spacing.lg })
+        }
+      }, (item: ThreadItem) => `${item.tid}_${item.author}_${item.isLiked ? 1 : 0}_${item.likeCount ?? 0}`)
+      if (this.folLoadingMore && this.folHasMore) {
+        ListItem() {
+          Row({ space: 8 }) {
+            LoadingProgress()
+              .width(20)
+              .height(20)
+            Text('正在加载动态…')
+              .fontSize(13)
+              .fontColor('#8A8A8A')
+          }
+          .width('100%')
+          .height(56)
+          .justifyContent(FlexAlign.Center)
+        }
+      }
+      ListItem() {
+        Column()
+          .width('100%')
+          .height(150)
+      }
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .cachedCount(3)
+    .clip(false)
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+    .scrollBar(BarState.Off)
+    .edgeEffect(EdgeEffect.Spring)
+    .onAreaChange((oldValue: Area, newValue: Area) => this.onHomeViewportAreaChange(oldValue, newValue))
+    .onScroll((xOffset: number, yOffset: number) => this.onHomeScroll(xOffset, yOffset))
+    .onReachEnd(() => {
+      if (this.folState === LoadState.Success && !this.folLoadingMore) {
+        this.loadMoreFollowingThreads();
+      }
+    })
+  }
+
   private slotUpdateWindow(useFollow: boolean, atY: number): void {
+    // 2026-12-07（A 方案）：推荐流单列走 List 虚拟化，手写窗口停用（关注流仍走 Scroll 窗口化）
+    if (USE_LIST_MODE) {
+      return;
+    }
+    // 转场保护窗：finalize 帧期间不得做「预挂载扩展」（新卡创建/挂图/预载叠上去会冲成 150~220ms 巨帧）。
+    // 2026-12-07 修复「快速滑到很下面整屏空白」：窗内只冻结「视口已被当前窗口覆盖」的情况；
+    // 视口一旦越出窗口（fling 越过缓冲带）必须照常推进——否则窗口不动，视口滑到窗口外 = 整屏空白。
+    const guard: boolean = Date.now() < this.transitionGuardUntil;
     const list: ThreadItem[] = this.slotList(useFollow);
     const n: number = list.length;
     const vh: number = useFollow ? this.folViewportH : this.homeViewportH;
@@ -1437,12 +1785,75 @@ export struct HomeTab {
     if (ne > keepE) {
       ne = extE;
     }
-    // ③ 覆盖兜底：任何情况下视口都不得落到占位区
+    // ③ 单帧推进限速（2026-12-07 首页快滑 101ms 根治）：贴边时一次扩 SLOT_EXTEND − SLOT_BUFFER
+    // = 5~9 张新卡同帧创建（真机 FSTAT：win6 → 101ms、卡内预载全叠在这一帧）。
+    // 限制单帧最多扩/收 3 张，剩余由滚动中的下一帧 onScroll 续推（滚动帧本就每帧触发）。
+    const SLOT_STEP: number = 3;
+    if (ns < s - SLOT_STEP) {
+      ns = s - SLOT_STEP;
+    }
+    if (ne > e + SLOT_STEP) {
+      ne = e + SLOT_STEP;
+    }
+    // ④ 覆盖兜底：任何情况下视口都不得落到占位区（优先级高于限速）
     if (ns > mountS) {
       ns = mountS;
     }
     if (ne < mountE) {
       ne = mountE;
+    }
+    // ⑤ 几何兜底（2026-12-07 连续空白页根治）：前缀和用估算高，长距离快滑后累计误差可达
+    // 数千 vp（真机 HSLOT：errAvg 10~29/张，400 张即上万 vp），ve 会算偏 → 窗口不推进
+    // （日志 mount=0、无 SLIDE）→ 视口滑出窗口 = 整屏空白。
+    // 用窗口首/末卡的真实几何绕开前缀和误差直接校正。
+    try {
+      const utils = this.getUIContext().getComponentUtils();
+      const list2: ThreadItem[] = this.slotList(useFollow);
+      if (ne < n - 1) {
+        const endCard: ThreadItem | undefined = list2[Math.max(ne, 0)];
+        if (endCard !== undefined) {
+          const r = utils.getRectangleById('hcard_' + endCard.tid);
+          if (r && r.size.height > 0) {
+            const endBottom: number = r.windowOffset.y + r.size.height;
+            if (endBottom < vh + 400) {
+              ne = Math.min(n - 1, Math.max(ne, e + 4));
+            }
+          }
+        }
+      }
+      // 2026-12-07（回滑连续空白根治）：start 侧几何校正以「低频 + 大步」形式回归——
+      // 前缀和估算偏小会让回滑时 vs 算偏、不触发 start 扩展，视口整片落在窗口上方（空白）。
+      // 限流 200ms 一次（避免与卸载滞后互相拉扯出闪烁），命中条件是首卡顶边已进入视口。
+      if (ns > 0 && Date.now() - this.slotGeoFixAt > 200) {
+        const startCard: ThreadItem | undefined = list2[Math.min(ns, n - 1)];
+        if (startCard !== undefined) {
+          const r = utils.getRectangleById('hcard_' + startCard.tid);
+          if (r && r.size.height > 0 && r.windowOffset.y > 0) {
+            this.slotGeoFixAt = Date.now();
+            // 2026-12-07（闪烁二次根治）：扩张上限必须钳在「保留带」keepS 以内，
+            // 否则下一帧卸载滞后会把 ns 收回 extS，形成「扩 8 → 缩 8」的 36ms 死循环
+            //（真机 HSLOT：win=391..400->383..400 mount=8 与 383..400->391..400 mount=0 交替）。
+            ns = Math.max(keepS, Math.min(ns, s - 8));
+          }
+        }
+      }
+    } catch (e2) {
+      // 几何不可用：跳过本帧校正
+    }
+    // ⑥ 严重脱节兜底：视口与窗口相距超过 24 张（数据换血触发 slotReset、或保护窗冻结期间
+    // 长距离 fling），直接按视口重定位，不受保护窗与限速约束。
+    if (Math.abs(vs - ns) > 24 || Math.abs(ve - ne) > 24) {
+      this.pendingSlotAdvance = true;
+      ns = mountS;
+      ne = mountE;
+    }
+    // ⑦ 保护窗（2026-12-07）：只在「窗口无需变化」时冻结（不做预挂载扩展）；
+    // 一旦覆盖不足或几何校正要求推进，必须放行，否则视口会滑出窗口。
+    if (guard) {
+      this.pendingSlotAdvance = true;
+      if (ns === s && ne === e) {
+        return;
+      }
     }
     if (HSLOT_DIAG && (vs < ns || ve > ne)) {
       // 可见区越出新窗口 = 视口内存在「等高占位」而非真卡 → 用户看到的空白/内容缺失
@@ -1492,6 +1903,10 @@ export struct HomeTab {
 
   /** 窗口复位（回顶刷新 / 数据换血 / 列数档切换）：回首屏挂载量；卡高表保留（同帖高度可复用） */
   private slotReset(useFollow: boolean): void {
+    // 2026-12-07（A 方案）：推荐流单列走 List，窗口状态不参与渲染，写它只触发无意义重渲染
+    if (USE_LIST_MODE) {
+      return;
+    }
     if (useFollow) {
       this.folSlotStart = 0;
       this.folSlotEnd = this.SLOT_INITIAL - 1;
@@ -1503,10 +1918,33 @@ export struct HomeTab {
 
   /** 数据变化后窗口自纠：列表缩短（刷新换血 / 数据失效重拉）时窗口可能越界 → 复位并按当前偏移重定位 */
   private slotSyncAfterDataChange(useFollow: boolean): void {
+    // 2026-12-07（A 方案）：推荐流单列走 List，不需要按长度同步窗口（系统自动管理可见项）
+    if (USE_LIST_MODE) {
+      return;
+    }
     const n: number = this.slotList(useFollow).length;
-    const e: number = useFollow ? this.folSlotEnd : this.recSlotEnd;
-    if (n === 0 || e >= n) {
+    if (n === 0) {
       this.slotReset(useFollow);
+      return;
+    }
+    const e: number = useFollow ? this.folSlotEnd : this.recSlotEnd;
+    if (e >= n) {
+      // 2026-12-07（闪烁根治）：列表变短只钳制上界，不再整窗 reset——
+      // reset 后深位置的视口靠「脱节兜底」一次性拉到终点，真机 HSLOT 实测一次跳 17 张
+      //（win=317..341 -> 334..341），窗口边界卡反复重建 = 连续闪烁。
+      const clamped: number = n - 1;
+      const s: number = useFollow ? this.folSlotStart : this.recSlotStart;
+      if (useFollow) {
+        this.folSlotEnd = clamped;
+        if (s >= clamped) {
+          this.folSlotStart = Math.max(0, clamped - this.SLOT_INITIAL + 1);
+        }
+      } else {
+        this.recSlotEnd = clamped;
+        if (s >= clamped) {
+          this.recSlotStart = Math.max(0, clamped - this.SLOT_INITIAL + 1);
+        }
+      }
       const scroller: Scroller = useFollow ? this.folScroller : this.homeScroller;
       this.slotUpdateWindow(useFollow, PrefetchGate.absoluteY(scroller));
     }
@@ -1677,6 +2115,18 @@ export struct HomeTab {
         this.scheduleCacheWrite(accountKey(CACHE_KEY.THREAD_LIST), list, CACHE_TTL.THREAD_LIST);
       }
       this.kickPoolRefill();
+      // 2026-12-07（刷新后频繁「加载中」修复）：刷新只取第一页（约 20 条），
+      // 预取阈值 5000vp 让用户滑 1 屏多就触发加载。刷新成功后立即静默预取下一页，
+      // 用户开始滑动时已有 40 条，「正在加载更多…」出现频率显著下降。
+      // 静默路径不显示加载态；代际校验防止刷新期间串数据。
+      if (this.homeHasMore && !this.homeLoadingMore) {
+        const tokenSnap: number = this.homeLoadToken;
+        setTimeout(() => {
+          if (this.homeLoadToken === tokenSnap && !this.homeLoadingMore && this.homeHasMore) {
+            this.loadMoreHomeThreads(true);
+          }
+        }, 500);
+      }
     } catch (e) {
       if (this.threads.length === 0) {
         this.loadState = LoadState.Error;
@@ -1822,6 +2272,16 @@ export struct HomeTab {
       return;
     }
     this.homeLoadingMore = true;
+    // 兜底（2026-12-07）：回调丢失时 12s 强制解锁，防「一直加载中」把后续触发全部锁死
+    if (this.homeLoadingGuard !== -1) {
+      clearTimeout(this.homeLoadingGuard);
+    }
+    this.homeLoadingGuard = setTimeout((): void => {
+      this.homeLoadingGuard = -1;
+      if (this.homeLoadingMore) {
+        this.homeLoadingMore = false;
+      }
+    }, 12000);
     // 记录当前代际：返回时若已刷新/切feed则丢弃结果
     const myToken: number = this.homeLoadToken;
     try {
@@ -1889,6 +2349,10 @@ export struct HomeTab {
         this.getUIContext().getPromptAction().showToast({ message: '加载更多失败，请稍后重试' });
       }
     } finally {
+      if (this.homeLoadingGuard !== -1) {
+        clearTimeout(this.homeLoadingGuard);
+        this.homeLoadingGuard = -1;
+      }
       this.homeLoadingMore = false;
     }
   }
@@ -2289,6 +2753,10 @@ export struct HomeTab {
     // 单列档窗口化挂载推进
     if (this.homeColumns() === 1) {
       this.slotUpdateWindow(this.homeFeed === HomeFeed.Following, atY);
+      // 保护窗内被冻结的推进：安排停歇 300ms 后补（窗内快滑超过 ±SLOT_BUFFER 缓冲时的收敛点）
+      if (this.pendingSlotAdvance) {
+        this.scheduleSlotAdvanceAfterIdle();
+      }
     }
     if (this.homeFeed === HomeFeed.Following) {
       this.folScrollY = atY;
@@ -2409,6 +2877,11 @@ export struct HomeTab {
    * 其 onAreaChange 报的是视口高），故单列档也改用估算（本工程 Favorite 单列档同款算法）。
    */
   private feedContentH(following: boolean): number {
+    // 2026-12-07：单列档优先用内容层实测总高（估算偏小会让预取每帧都判定「到底」）
+    const real: number = following ? this.folContentRealH : this.homeContentRealH;
+    if (real > 0) {
+      return real;
+    }
     const cols: number = Math.max(1, this.homeColumns());
     const count: number = following ? this.folThreads.length : this.threads.length;
     const availW: number = Math.max(160, this.pageWidth - Spacing.lg * 2 - Spacing.md * (cols - 1));
@@ -2721,6 +3194,10 @@ export struct HomeTab {
           } else {
           // 单列档：Scroll + Column 全量布局 + 窗口化挂载 v2（机制详见 slotUpdateWindow 处注释）。
           // 根治 List 视口剔除与沉浸绘制区错位导致的「卡片滚入顶栏区整层消失」，且保住懒挂载性能与图片按需下载。
+          if (USE_LIST_MODE) {
+            // 2026-12-07 A 方案：List + LazyForEach 系统虚拟化（见 RecommendList 注释）
+            this.RecommendList()
+          } else {
           Scroll(this.homeScroller) {
             Column({ space: Spacing.md }) {
               // 窗口外上方：单个等高占位块（高度 = 前缀和区间和），不再为每张未挂载卡建节点
@@ -2759,6 +3236,8 @@ export struct HomeTab {
                     onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name),
                     onImageTap: (info: FeedImageTapInfo) => this.openFeedImage(info)
                   })
+                    // 2026-12-07：卡片锚点 id —— 供窗口用真实几何校正前缀和累计误差（空白页兜底）
+                    .id('hcard_' + item.tid)
                     // 卡高采集（持续更新）：出窗后占位复用实测值，避免滚动跳动
                     .onAreaChange((_oldA: Area, newA: Area) => {
                       this.slotRecordHeight(item, newA.height as number);
@@ -2793,6 +3272,10 @@ export struct HomeTab {
                 .height(150)
             }
             .width('100%')
+            // 2026-12-07：内容层实测总高（预取判定用真实值，避免估算偏小导致频繁加载）
+            .onAreaChange((_o: Area, n: Area) => {
+              this.homeContentRealH = n.height as number;
+            })
           }
           .width('100%')
           .layoutWeight(1)
@@ -2808,6 +3291,7 @@ export struct HomeTab {
               this.loadMoreHomeThreads();
             }
           })
+          }
           }
         }
         .width('100%')
@@ -2916,6 +3400,10 @@ export struct HomeTab {
             })
           } else {
           // 单列档：Scroll + Column 全量布局 + 窗口化挂载 v2（与推荐流同款，机制详见 slotUpdateWindow 处注释）
+          if (USE_LIST_MODE) {
+            // 2026-12-07 A 方案第二步：关注流也走 List 虚拟化（见 FollowingList 注释）
+            this.FollowingList()
+          } else {
           Scroll(this.folScroller) {
             Column({ space: Spacing.md }) {
               // 窗口外上方：单个等高占位块（高度 = 前缀和区间和）
@@ -2954,6 +3442,8 @@ export struct HomeTab {
                     onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name),
                     onImageTap: (info: FeedImageTapInfo) => this.openFeedImage(info)
                   })
+                    // 2026-12-07：卡片锚点 id —— 供窗口用真实几何校正前缀和累计误差（空白页兜底）
+                    .id('hcard_' + item.tid)
                     // 卡高采集（持续更新）：出窗后占位复用实测值，避免滚动跳动
                     .onAreaChange((_oldA: Area, newA: Area) => {
                       this.slotRecordHeight(item, newA.height as number);
@@ -2988,6 +3478,10 @@ export struct HomeTab {
                 .height(150)
             }
             .width('100%')
+            // 2026-12-07：关注流内容层同样采集真实总高
+            .onAreaChange((_o: Area, n: Area) => {
+              this.folContentRealH = n.height as number;
+            })
           }
           .width('100%')
           .layoutWeight(1)
@@ -3003,6 +3497,7 @@ export struct HomeTab {
               this.loadMoreFollowingThreads();
             }
           })
+          }
           }
         }
         .width('100%')

@@ -25,9 +25,10 @@ import {
 import { CACHE_KEY, PRIVACY_POLICY_VERSION, PRIVACY_POLICY_URL } from '../common/Constants';
 import { CacheManager } from '../cache/CacheManager';
 import { UsageHabitsManager } from '../service/UsageHabitsManager';
+import { FontSizeManager } from '../service/FontSizeManager';
 
-/** 步骤总数（隐私 / 产品介绍 / 个性化） */
-const ONB_STEP_COUNT: number = 3;
+/** 步骤总数（隐私 / 产品介绍 / 个性化①外观与浏览 / 个性化②内容与阅读） */
+const ONB_STEP_COUNT: number = 4;
 /** F1 对向平移过场：收口定时（≈320ms × 1.3，规范 §6.1「过场收口」档） */
 const ONB_SETTLE_MS: number = 420;
 /** 收藏迷你卡「移入」胶囊呼吸触发延时（等分类卡弹出后开始） */
@@ -102,6 +103,10 @@ struct Onboarding {
   @State selImmersive: boolean = false;
   /** 吧主页默认进入：0 热门 / 1 最新（映射 setForumDefaultSort） */
   @State selForumSort: number = 0;
+  /** 仅推荐关注的吧（映射 UsageHabitsManager.setOnlyFollow；登录后生效） */
+  @State selOnlyFollow: boolean = false;
+  /** 字号档位 0~5（映射 FontSizeManager.setLevel；改档整页文字即时缩放） */
+  @State fontLevel: number = 2;
   /** 收藏迷你卡「移入」胶囊呼吸 scale（1.0 → 1.05 无限往返） */
   @State favBreath: number = 1.0;
   private favBreathStarted: boolean = false;
@@ -149,6 +154,14 @@ struct Onboarding {
     this.selDark = followSys ? 0 : (resolvedDark ? 2 : 1);
     this.selImmersive = manager.isImmersiveReading();
     this.selForumSort = manager.getForumDefaultSort();
+    this.selOnlyFollow = manager.isOnlyFollow();
+    // 字号管理器同样需 init 才读得到已存档位、写入才落盘（幂等；缺了会读成默认档且选完重启丢失）
+    try {
+      await FontSizeManager.getInstance().init(this.context);
+    } catch (e) {
+      // init 失败时保持默认档，选档仍可即时预览（仅不落盘）
+    }
+    this.fontLevel = FontSizeManager.getInstance().getLevel();
     // 隐私同意态（老用户重放：按钮「已同意，继续」）
     try {
       this.privacyAgreed =
@@ -313,6 +326,19 @@ struct Onboarding {
   private applyForumSortChoice(mode: number): void {
     UsageHabitsManager.getInstance().setForumDefaultSort(mode);
     this.selForumSort = mode;
+  }
+
+  /** 仅推荐关注的吧（映射既有键 homeOnlyFollow；登录后首页才生效） */
+  private applyOnlyFollowChoice(on: boolean): void {
+    UsageHabitsManager.getInstance().setOnlyFollow(on);
+    this.selOnlyFollow = on;
+  }
+
+  /** 字号档位（映射 FontSizeManager：写 AppStorage fontScale/fontLevel + 落盘；
+   *  本页所有文字走 fs(…, this.fontScale)，改档整页即时缩放） */
+  private applyFontLevel(level: number): void {
+    this.fontLevel = level;
+    FontSizeManager.getInstance().setLevel(level);
   }
 
   /** 第 1 页「同意并继续」：写 PRIVACY_AGREED 版本号（= Index 闸门单点接管）→ flushNow 保证冷启动可读 → 进第 2 页 */
@@ -499,7 +525,7 @@ struct Onboarding {
           // 圆点指示器（无渐变垫底——用户拍板方案 A：去掉整条遮罩，内容干净穿过；
           // 按钮官方材质保留，其模糊只作用于按钮本体内）
           Row({ space: 6 }) {
-            ForEach([0, 1, 2], (i: number) => {
+            ForEach([0, 1, 2, 3], (i: number) => {
               Row()
                 .width(this.stepIndex === i ? 18 : 6)
                 .height(6)
@@ -585,8 +611,10 @@ struct Onboarding {
       return '欢迎使用 TiebaPura';
     } else if (this.stepIndex === 1) {
       return '认识 TiebaPura';
-    } else {
+    } else if (this.stepIndex === 2) {
       return '个性化设置';
+    } else {
+      return '内容与阅读';
     }
   }
 
@@ -596,7 +624,7 @@ struct Onboarding {
     } else if (this.stepIndex === 1) {
       return '特点、收藏整理与多设备同步';
     } else {
-      return '先定个默认，随时可在「设置」中调整';
+      return '先定个默认，随时可改';
     }
   }
 
@@ -650,8 +678,10 @@ struct Onboarding {
       this.privacyBody(anim)
     } else if (this.stepIndex === 1) {
       this.introBody(anim)
-    } else {
+    } else if (this.stepIndex === 2) {
       this.settingsBody(anim)
+    } else {
+      this.readingBody(anim)
     }
   }
 
@@ -662,8 +692,10 @@ struct Onboarding {
       this.privacyBody(anim)
     } else if (step === 1) {
       this.introBody(anim)
-    } else {
+    } else if (step === 2) {
       this.settingsBody(anim)
+    } else {
+      this.readingBody(anim)
     }
   }
 
@@ -1265,6 +1297,189 @@ struct Onboarding {
       })
   }
 
+  // ===== 第 4 页 · 内容与阅读（仅推荐关注的吧 + 字体大小；全部映射既有键）=====
+
+  @Builder
+  readingBody(anim: boolean) {
+    OnbCard({
+      dark: this.isDark,
+      cardWidth: this.cardW(),
+      fx: this.appearFx(110, anim)
+    }) {
+      Column({ space: Spacing.md }) {
+        // 仅推荐关注的吧：三层分组（标题行 / 说明 + 示意 / 控件组），层距 12、组内 4
+        Column({ space: 12 }) {
+          Row({ space: Spacing.sm }) {
+            SymbolGlyph($r('sys.symbol.hand'))
+              .fontColor([Theme.brand()])
+              .fontSize(fs(16, this.fontScale))
+            Text('仅推荐关注的吧')
+              .fontSize(fs(15, this.fontScale))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Theme.textPrimary(this.isDark))
+          }
+            .width('100%')
+
+          Text('首页推荐流只显示你关注的吧（需登录）')
+            .fontSize(fs(12, this.fontScale))
+            .fontColor(Theme.textTertiary(this.isDark))
+            .width('100%')
+            .textAlign(TextAlign.Start)
+
+          // 迷你示意：两个「小屏幕」容器（左=全站推荐多色点，右=只看关注仅一颗点亮）
+          Row({ space: Spacing.md }) {
+            Column({ space: 8 }) {
+              Row({ space: 6 }) {
+                Row().width(10).height(10).borderRadius(5).backgroundColor(Theme.brand())
+                Row().width(10).height(10).borderRadius(5).backgroundColor(Theme.textTertiary(this.isDark))
+                Row().width(10).height(10).borderRadius(5).backgroundColor(Theme.divider(this.isDark))
+              }
+              Text('全站推荐')
+                .fontSize(fs(11, this.fontScale))
+                .fontColor(Theme.textTertiary(this.isDark))
+            }
+              .layoutWeight(1)
+              .height(56)
+              .borderRadius(10)
+              .backgroundColor(Theme.bg(this.isDark))
+              .justifyContent(FlexAlign.Center)
+              .alignItems(HorizontalAlign.Center)
+
+            Column({ space: 8 }) {
+              Row({ space: 6 }) {
+                Row().width(10).height(10).borderRadius(5).backgroundColor(Theme.brand())
+                Row().width(10).height(10).borderRadius(5).backgroundColor(Theme.divider(this.isDark))
+                Row().width(10).height(10).borderRadius(5).backgroundColor(Theme.divider(this.isDark))
+              }
+              Text('只看关注')
+                .fontSize(fs(11, this.fontScale))
+                .fontColor(Theme.textTertiary(this.isDark))
+            }
+              .layoutWeight(1)
+              .height(56)
+              .borderRadius(10)
+              .backgroundColor(Theme.bg(this.isDark))
+              .justifyContent(FlexAlign.Center)
+              .alignItems(HorizontalAlign.Center)
+          }
+            .width('100%')
+            .transition(this.appearFx(180, anim))
+
+          Column({ space: 4 }) {
+            this.optionRow('开启', (): boolean => {
+              return this.selOnlyFollow;
+            }, (): void => {
+              this.applyOnlyFollowChoice(true);
+            }, 235, anim)
+            this.optionRow('关闭', (): boolean => {
+              return !this.selOnlyFollow;
+            }, (): void => {
+              this.applyOnlyFollowChoice(false);
+            }, 290, anim)
+          }
+            .width('100%')
+        }
+          .width('100%')
+          .padding(14)
+          .backgroundColor(Theme.bgElevated(this.isDark))
+          .borderRadius(16)
+          .border({ width: 0.5, color: Theme.divider(this.isDark) })
+          .transition(this.appearFx(120, anim))
+
+        // 字体大小：胶囊轨道 6 档 + 档位标签胶囊 + 真预览区（改档整页与预览即时缩放）
+        Column({ space: 12 }) {
+          Row({ space: Spacing.sm }) {
+            SymbolGlyph($r('sys.symbol.textformat'))
+              .fontColor([Theme.brand()])
+              .fontSize(fs(16, this.fontScale))
+            Text('字体大小')
+              .fontSize(fs(15, this.fontScale))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Theme.textPrimary(this.isDark))
+            Blank()
+            // 档位标签胶囊（品牌 10% 底 + 品牌字，与轨道呼应）
+            Text(FontSizeManager.labelOf(this.fontLevel))
+              .fontSize(fs(12, this.fontScale))
+              .fontColor(Theme.brand())
+              .padding({ left: 10, right: 10, top: 3, bottom: 3 })
+              .backgroundColor(this.isDark ? '#333173FF' : '#1A3173FF')
+              .borderRadius(999)
+          }
+            .width('100%')
+
+          Column({ space: 8 }) {
+            // 胶囊轨道：底线 + 6 刻度（选中点品牌色放大，弹性(0.34,1) 220 档——形变类）
+            Stack() {
+              Row()
+                .width('100%')
+                .height(2)
+                .borderRadius(1)
+                .backgroundColor(Theme.divider(this.isDark))
+              Row() {
+                ForEach([0, 1, 2, 3, 4, 5], (lv: number) => {
+                  Column() {
+                    Row()
+                      .width(this.fontLevel === lv ? 16 : 8)
+                      .height(this.fontLevel === lv ? 16 : 8)
+                      .borderRadius(this.fontLevel === lv ? 8 : 4)
+                      .backgroundColor(this.fontLevel === lv ? Theme.brand() : Theme.textTertiary(this.isDark))
+                      .animation({ duration: 220, curve: curves.springMotion(0.34, 1) })
+                  }
+                    .layoutWeight(1)
+                    .height(32)
+                    .justifyContent(FlexAlign.Center)
+                    .onClick(() => {
+                      this.applyFontLevel(lv);
+                    })
+                }, (lv: number) => `onb_font_${lv}`)
+              }
+                .width('100%')
+            }
+              .width('100%')
+              .height(32)
+
+            Row() {
+              Text('极小')
+                .fontSize(fs(11, this.fontScale))
+                .fontColor(Theme.textTertiary(this.isDark))
+              Blank()
+              Text('极大')
+                .fontSize(fs(11, this.fontScale))
+                .fontColor(Theme.textTertiary(this.isDark))
+            }
+              .width('100%')
+          }
+            .width('100%')
+
+          // 真预览区：两行示例文字按当前字号渲染，改档时明显变大变小
+          Column({ space: 6 }) {
+            Text('帖子正文预览')
+              .fontSize(fs(14, this.fontScale))
+              .fontColor(Theme.textPrimary(this.isDark))
+              .width('100%')
+              .textAlign(TextAlign.Start)
+            Text('吧名 · 楼主 · 3 分钟前')
+              .fontSize(fs(12, this.fontScale))
+              .fontColor(Theme.textTertiary(this.isDark))
+              .width('100%')
+              .textAlign(TextAlign.Start)
+          }
+            .width('100%')
+            .padding(12)
+            .borderRadius(10)
+            .backgroundColor(Theme.bg(this.isDark))
+        }
+          .width('100%')
+          .padding(14)
+          .backgroundColor(Theme.bgElevated(this.isDark))
+          .borderRadius(16)
+          .border({ width: 0.5, color: Theme.divider(this.isDark) })
+          .transition(this.appearFx(170, anim))
+      }
+        .width('100%')
+    }
+  }
+
   // ===== 底部操作行（C3 空壳 Tabs tabBar 槽位，官方沉浸光感）=====
 
   /** 底部操作行：步骤驱动的按钮行（体内读 this.stepIndex，切步即时刷新） */
@@ -1308,7 +1523,7 @@ struct Onboarding {
             }
           })
         }
-        if (this.stepIndex === 2) {
+        if (this.stepIndex === 3) {
           OnbCapsuleBtn({
             label: '开始使用',
             primary: true,

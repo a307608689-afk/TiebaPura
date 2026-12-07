@@ -357,8 +357,8 @@ struct Index {
     // 进吧页已抽为自含组件（挂载即加载）：这里仅同步关注吧快照，供「我的」页关注吧统计使用
     this.loadFollowsForMine();
     if (this.loggedIn) {
-      this.loadUserStats();
-      this.loadFollowUserCount();
+      // 启动时拉一次统计（同时置位节流时间戳，60s 内切「我的」不重复请求）
+      this.maybeRefreshUserStats();
     }
     // 头部昵称校准：onPageShow 可能早于登录态初始化完成而跳过，
     // 这里在 init 完成后兜底执行一次（userProfileVerified 保证本会话只校准一次）
@@ -402,8 +402,13 @@ struct Index {
     PerfTrace.setPage('Index', this.perfTabName(this.selectedTab));
     this.refreshLoginState();
     if (this.loggedIn) {
-      this.loadUserStats();
-      this.loadFollowUserCount();
+      // 2026-12-06（返回掉帧根治）：不再在每次回到首页时拉用户统计——回包与 loading 写宿主
+      // @State 会触发 Index 整页 rebuild，真机 FSTAT 实测回包落地时刻与「返回后立刻滑」的
+      // 45~115ms 大帧毫秒级重合（api-DONE 24.447 vs 大帧 24.356~24.448）。统计改由「我的」
+      // Tab 可见时按节流刷新（switchTab / 此处返回我的页），首页返回路径零网络零宿主重建。
+      if (this.selectedTab === TabIndex.Mine) {
+        this.maybeRefreshUserStats();
+      }
     } else {
       this.userStats = { postCount: -1, agreeCount: -1 };
       this.followUserCount = -1;
@@ -414,6 +419,13 @@ struct Index {
     if (this.loggedIn && (!this.userProfileVerified || this.userName === '' || this.userName === '贴吧用户' || this.userAvatar === '')) {
       this.refreshUserProfile();
     }
+    // 转场保护窗（2026-12-06，与 ThreadList 同口径）：二级页 pop 返回宿主的退场转场（系统默认
+    // ~606ms）finalize 帧固定掉 100~220ms。置时间戳供两处消费：ThreadCard 暂缓整卡预载
+    //（CARD_PAGE_GUARD_MS）、HomeTab 冻结单列档窗口推进（armTransitionGuard）。首页无页面级
+    // onPageShow 钩子，故在宿主这里补；仅当前选中首页时置位，避免干扰其它 Tab 的返回路径。
+    if (this.selectedTab === TabIndex.Home) {
+      PerfTrace.notePageTransition();
+    }
     // 从详情页返回时：自增 homePageShownTick 通知自含组件 HomeTab 用详情页实时昵称回填列表（不触发网络）
     AppStorage.setOrCreate<number>('homePageShownTick', (AppStorage.get<number>('homePageShownTick') ?? 0) + 1);
     // 从其它页面返回（如 ThreadList/ThreadDetail 浏览后回退）时：自增 forumsRefreshRequest 通知进吧 Tab
@@ -423,6 +435,29 @@ struct Index {
     // @StorageLink('fontScale') 同步不会触发重绘（工程已知"离屏缓存不刷新"问题）→ 自增 fontTick，
     // 各 Tab @Watch 响应后显式回写 fontScale 触发本页依赖刷新（与 darkTick 深色联动同款模式）
     AppStorage.setOrCreate<number>('fontTick', (AppStorage.get<number>('fontTick') ?? 0) + 1);
+  }
+
+  /** 统计请求节流窗口（ms）：我的 Tab 内频繁往返不重复拉 */
+  private readonly STATS_MIN_INTERVAL_MS: number = 60_000;
+  /** 用户统计/关注数最近一次发起请求的时刻（0 = 本会话尚未拉过） */
+  private lastStatsFetchAt: number = 0;
+
+  /**
+   * 「我的」页统计按需刷新（2026-12-06 返回掉帧治理）：
+   * 只在我的 Tab 可见时调用（进 Tab / 从二级页返回我的页），60s 内不重复请求。
+   * 严禁挂到 onPageShow 的通用返回路径——首页返回时回包写宿主 @State，会与滚动帧撞车。
+   */
+  private maybeRefreshUserStats(): void {
+    if (!this.loggedIn) {
+      return;
+    }
+    const now: number = Date.now();
+    if (this.lastStatsFetchAt > 0 && now - this.lastStatsFetchAt < this.STATS_MIN_INTERVAL_MS) {
+      return;
+    }
+    this.lastStatsFetchAt = now;
+    this.loadUserStats();
+    this.loadFollowUserCount();
   }
 
   private async loadUserStats(): Promise<void> {
@@ -485,6 +520,8 @@ struct Index {
       });
       this.userProfileVerified = true;
       this.refreshLoginState();
+      // 校准后强刷一次统计，同步节流时间戳（避免紧接着切「我的」Tab 又发一轮）
+      this.lastStatsFetchAt = Date.now();
       await this.loadUserStats();
       await this.loadFollowUserCount();
     } catch (e) {
@@ -578,6 +615,10 @@ struct Index {
       // 应用内/外部（官网、官方 App）的关注变更都不刷新
       console.info(`[FORUMS-FOLLOW] index switchTab forums tickWillSet`);
       AppStorage.setOrCreate<number>('forumsRefreshRequest', (AppStorage.get<number>('forumsRefreshRequest') ?? 0) + 1);
+    }
+    if (index === TabIndex.Mine) {
+      // 切到我的页：统计与关注数在此刷新（60s 节流）——首页返回路径不再请求，见 onPageShow 注释
+      this.maybeRefreshUserStats();
     }
     // 初始位置（无动画赋值）：新页从 dir 方向侧外进入，旧页原位准备退场
     this.inOffset = dir * 100;
