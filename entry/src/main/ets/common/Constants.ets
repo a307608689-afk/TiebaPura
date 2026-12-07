@@ -331,7 +331,7 @@ export const CACHE_TTL: CacheTtls = {
 
 // 隐私政策（首启同意弹窗 + 应用市场「隐私政策网址」共用同一份在线政策）
 /** 隐私政策版本号：政策内容实质变更时同步递增，已同意旧版本的用户会重新收到同意弹窗 */
-export const PRIVACY_POLICY_VERSION: string = '1.0.0';
+export const PRIVACY_POLICY_VERSION: string = '2.0.0';
 /** 隐私政策在线地址（GitHub 渲染页；与仓库 docs/PRIVACY.md 同源） */
 export const PRIVACY_POLICY_URL: string =
   'https://github.com/a307608689-afk/TiebaPura/blob/main/docs/PRIVACY.md';
