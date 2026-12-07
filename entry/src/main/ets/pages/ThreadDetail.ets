@@ -1158,6 +1158,12 @@ struct ThreadDetail {
    * 换表 → 块重建、顺序当帧正确；加载更多（追加）纪元不变 → 尾块依然稳定，顿挫修复效果不丢。
    */
   @State floorEpoch: number = 0;
+  /**
+   * 多列分桶的「局部脏版本」（2026-12-07）：平板/横屏两列档的列 key 里带它。
+   * 手机单列已改为 List + LazyForEach（见 FloorList），局部更新走 floorDataSource 通知，
+   * 不需要块级 key 版本 —— 上一轮那套 chunkRev 在 List 路径上是死代码，已移除。
+   */
+  @State localRev: number = 0;
   // @State floors：楼层数据实体，Scroll + ForEach 全量渲染直接读取，赋值即驱动 UI 刷新
   private floorDataSource: FloorDataSource = new FloorDataSource();
   @State loadState: LoadState = LoadState.Loading;
@@ -1830,6 +1836,11 @@ struct ThreadDetail {
     if (!identical) {
       this.floorChunks = chunks;
     }
+  }
+
+  /** 多列档的局部脏标记（整列重建，仅平板/横屏两列使用；手机上该值不参与任何 key） */
+  private bumpLocalRev(): void {
+    this.localRev += 1;
   }
 
   /** 第 ci 块当前应渲染的楼层：整块已挂满返回原引用，尾块按挂载前缀截断 */
@@ -6085,7 +6096,7 @@ struct ThreadDetail {
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
-        }, (col: FloorItem[], colIdx: number) => `col_${this.floorEpoch}_${colIdx}_${col.length}_${col[0]?.floorId ?? 'e'}`)
+        }, (col: FloorItem[], colIdx: number) => `col_${this.floorEpoch}_${colIdx}_${col.length}_${col[0]?.floorId ?? 'e'}_${this.localRev}`)
       }
       .width('100%')
       .alignItems(VerticalAlign.Top)
@@ -8349,6 +8360,12 @@ struct ThreadDetail {
           level: f.level, ipLocation: f.ipLocation,
         };
       });
+      // 2026-12-07（回复"看不到、必须退出重进"根治）：单列已改为 List + LazyForEach(floorDataSource)，
+      // 界面读的是数据源、不是 this.floors —— 只改 floors 不会产生任何通知，所以卡片不更新。
+      // 这里同步通知数据源；LazyForEach 的 key 含 commentsTotal / comments.length，
+      // 通知一到只有这一张卡换 key 重建，其它楼层与滚动位置零影响。
+      this.floorDataSource.updateItem(idx, this.floors[idx]);
+      this.bumpLocalRev();
       return;
     }
     // 主楼回复：新楼层追加到列表末尾。网页端响应若不带 pid → 用本地临时 key 占位，
@@ -8370,8 +8387,12 @@ struct ThreadDetail {
     this.floors = [...this.floors, item];
     // P4 修复：本地插入的新楼层同样要进挂载前缀，否则渐进挂载下不可见
     this.mountFloorsUpTo(this.floors.length);
+    // 2026-12-07：同步数据源 —— 单列 List 走 LazyForEach(floorDataSource)，不通知就不会出现新卡。
+    // append 是增量通知（onDataAdd），只多挂这一张，不重置滚动、不重载整表。
+    this.floorDataSource.append([item]);
+    this.bumpLocalRev();
     if (newPid.length === 0) {
-      this.refreshNewFloorPidSilently(maxFloor + 1, localKey);
+      this.refreshNewFloorPidSilently(maxFloor + 1, localKey, content);
     }
   }
 
@@ -8380,20 +8401,40 @@ struct ThreadDetail {
    * 此时本地点位用临时 key 占位（点赞/回复按钮暂不可用）→ 延时重拉第一页楼层，
    * 按楼号匹配回填真实 floorId。找不到（翻页深处/接口失败）保持现状，零打扰。
    */
-  private refreshNewFloorPidSilently(floorNo: number, localKey: string): void {
+  private refreshNewFloorPidSilently(floorNo: number, localKey: string, content: string): void {
     setTimeout(() => {
-      this.startDetailRequest().then((result: ThreadDetailResult) => {
-        const matched: FloorItem | undefined =
-          result.floors.find((f: FloorItem) => f.floor === floorNo && (f.floorId ?? '').length > 0);
+      // 2026-12-07 跨页增强：当前不在末页时，回复实际落在「最后一页」，只拉第 1 页永远匹配不到。
+      // 末页/单页帖仍按楼号匹配；跨页时按「自己的内容 + 楼层号 ≥ 本地最大楼层 + 1」匹配（网页通道不给 pid）。
+      const onLastLoadedPage: boolean = this.currentPage >= this.totalFloorPage;
+      const targetPage: number = onLastLoadedPage ? 1 : Math.max(1, this.totalFloorPage);
+      const me = AuthManager.getInstance().getUser();
+      const myName: string = me !== null && me.name !== undefined ? me.name : '';
+      const request: Promise<ThreadDetailResult> = targetPage === 1
+        ? this.startDetailRequest()
+        : TiebaService.getInstance().fetchThreadDetail(
+            this.tid, targetPage, this.sortType, this.seeLz, this.forumId, this.commentRn, 0);
+      request.then((result: ThreadDetailResult) => {
+        const wanted: string = content.trim();
+        const matched: FloorItem | undefined = targetPage === 1
+          ? result.floors.find((f: FloorItem): boolean => f.floor === floorNo && (f.floorId ?? '').length > 0)
+          : result.floors.find((f: FloorItem): boolean =>
+              (f.floorId ?? '').length > 0
+              && f.floor >= floorNo
+              && f.contentText.trim() === wanted
+              && (myName.length === 0 || f.author === myName));
         if (matched === undefined) {
           return;
+        }
+        const idx: number = this.floors.findIndex((f: FloorItem): boolean => f.floorId === localKey);
+        if (idx < 0) {
+          return;   // 已被整表刷新替换掉，无需回填
         }
         this.floors = this.floors.map((f: FloorItem): FloorItem => {
           if (f.floorId !== localKey) {
             return f;
           }
           return {
-            floorId: matched.floorId, floor: f.floor, author: f.author,
+            floorId: matched.floorId, floor: matched.floor > 0 ? matched.floor : f.floor, author: f.author,
             authorAvatar: f.authorAvatar, authorId: matched.authorId ?? f.authorId,
             contentText: f.contentText, images: f.images, fragments: f.fragments,
             createTime: f.createTime, isAuthor: f.isAuthor,
@@ -8403,6 +8444,10 @@ struct ThreadDetail {
             level: f.level, ipLocation: f.ipLocation,
           };
         });
+        // 回填 pid 同样要通知数据源（LazyForEach key 含 floorId，换 key 才会重建这张卡 →
+        // 点赞/回复按钮从"占位不可用"变为可用）
+        this.floorDataSource.updateItem(idx, this.floors[idx]);
+        this.bumpLocalRev();
       }).catch(() => { /* 静默：补齐失败保持现状 */ });
     }, 1500);
   }

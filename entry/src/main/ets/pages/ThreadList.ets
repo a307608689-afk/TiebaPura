@@ -226,6 +226,14 @@ const THREAD_LIST_SORT_BAR_MAX_WIDTH: number = 244;
 const THREAD_LIST_EXP_BAR_MAX_WIDTH: number = 220;
 /** 系统弹窗宽度默认上限（vp）：平板 / 折叠展开下「屏幕宽 - 48」可达 900+vp 把弹窗拉成通栏，故显式封顶 */
 const THREAD_LIST_DIALOG_MAX_WIDTH: number = 400;
+/**
+ * 「长按精选进入精选分类页」首次提示的延时（ms，2026-12-07）：
+ * 必须晚于转场保护窗 PAGE_GUARD_MS(650) —— 弹窗构建 / 渲染不与进吧转场 finalize 帧、
+ * 首屏挂载帧抢预算（吧主页顿挫治理进行中）。用户已在滑动时顺延 GOOD_TIP_RETRY_MS。
+ */
+const GOOD_TIP_DELAY_MS: number = 800;
+/** 用户已在滑动时提示顺延的轮询间隔（ms） */
+const GOOD_TIP_RETRY_MS: number = 300;
 /** 列表底部让位（槽位路径）：加号钮顶 86（底距 30 + 56）+ 12 呼吸 = 98
  *  （刷新钮移除后最高点由刷新钮退回加号，故比原值 166 少 68、比更早的 244 少 146，
  *    列表可视区同步变大）。 */
@@ -492,6 +500,73 @@ struct ForumJumpDialogCard {
 }
 
 /**
+ * 「长按精选进入精选分类页」首次提示弹窗（系统 CustomDialog + API 26 沉浸光感）。
+ *
+ * 几何 / 材质 / 按钮样式与本页 ForumJumpDialogCard 逐项同源（宽 dialogCardWidth、圆角 32、
+ * 底部锚点 dy -110、遮罩 #06000000、systemMaterial(ImmMaterial.dialog())）；
+ * 玻璃层由宿主 options.systemMaterial 承担，卡内不自绘 backgroundColor / border /
+ * backgroundBlurStyle / shadow。
+ * 设备级一次性：仅吧主页首次进入时弹一次，由宿主写 CACHE_KEY.GOOD_LONGPRESS_TIP 后不再弹。
+ */
+@CustomDialog
+struct ForumGoodLongPressTipCard {
+  /** 系统弹窗必须声明 CustomDialogController 类型属性（ArkTS 编译期强校验） */
+  controller?: CustomDialogController;
+  @Link isDark: boolean;
+  @Link fontScale: number;
+  /** 「知道了」/ 点遮罩 / 返回键（宿主 onWillDismiss 与按钮共用） */
+  onDismiss: () => void = () => {};
+
+  build() {
+    Column() {
+      // 标题 + 说明
+      Column({ space: 6 }) {
+        Text('精选分类')
+          .fontSize(fs(17, this.fontScale))
+          .fontWeight(FontWeight.Bold)
+          .fontColor(Theme.textPrimary(this.isDark))
+          .textAlign(TextAlign.Center)
+        Text('长按底部的「精选」按钮，可进入精选分类页，按分类浏览本吧的精品帖。')
+          .fontSize(fs(13, this.fontScale))
+          .fontColor(Theme.textSecondary(this.isDark))
+          .lineHeight(fs(18, this.fontScale))
+          .textAlign(TextAlign.Center)
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Center)
+      .padding({ left: Spacing.lg, right: Spacing.lg, top: Spacing.lg, bottom: Spacing.md })
+
+      // 单按钮（竖排全宽，与本页跳转弹窗主按钮同源）
+      Column({ space: Spacing.sm }) {
+        Button() {
+          Text('知道了')
+            .fontSize(fs(15, this.fontScale))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Color.White)
+        }
+        .width('100%')
+        .height(44)
+        // 品牌蓝主按钮：材质 + 半透明底 + 同色浮起阴影（与本页跳转弹窗 / 收藏页确认弹窗同源）
+        .systemMaterial(ImmMaterial.accent(this.isDark))
+        .backgroundColor('#CC3173FF')
+        .borderRadius(Radius.full)
+        .shadow({
+          radius: 14,
+          color: this.isDark ? '#663173FF' : '#4D3173FF',
+          offsetY: 4
+        })
+        .accessibilityText('知道了')
+        .onClick(() => { this.onDismiss(); })
+      }
+      .width('100%')
+      .padding({ left: Spacing.lg, right: Spacing.lg, bottom: Spacing.lg })
+    }
+    .width('100%')
+    .padding({ top: Spacing.md })
+  }
+}
+
+/**
  * 吧内帖子列表 WaterFlow 数据源（§4.8 决策 13）：把「置顶卡 + 普通帖」合并为一个列表，
  * 通过 `threads` 的 `@Watch('onThreadsChanged')` 自动同步。
  * `reload()` 全量替换（刷新 / 切排序），`notifyAdd()` 尾部追加（加载更多）。
@@ -646,6 +721,13 @@ struct ThreadList {
   @State @Watch('onShowJumpChanged') showJumpDialog: boolean = false;
   /** 弹窗内的目标链接预览快照（打开前由宿主算好写入，弹窗内取不到宿主方法） */
   @State jumpUrlPreview: string = '';
+  /**
+   * 「长按精选进入精选分类页」首次提示显隐（系统 CustomDialog + API 26 沉浸光感）。
+   * 与本页另两个弹窗同机制：保留单一布尔状态，真正 open/close 由 @Watch 驱动。
+   */
+  @State @Watch('onShowGoodTipChanged') showGoodTip: boolean = false;
+  /** 首次提示延时器句柄（setTimeout 返回值，-1 = 空闲）：退页时必须清理 */
+  private goodTipTimer: number = -1;
   // 吧主页关注/取消关注进行中，防止重复点击
   @State forumFollowBusy: boolean = false;
   @State refreshing: boolean = false;
@@ -781,6 +863,11 @@ struct ThreadList {
     if (this.transitionGuardTimer !== -1) {
       clearTimeout(this.transitionGuardTimer);
       this.transitionGuardTimer = -1;
+    }
+    // 「长按精选」首次提示延时器（退页后不得再弹）
+    if (this.goodTipTimer !== -1) {
+      clearTimeout(this.goodTipTimer);
+      this.goodTipTimer = -1;
     }
     this.cancelSearchTimers();
   }
@@ -1200,6 +1287,8 @@ struct ThreadList {
     // 首次渲染已按当前字号完成，记录快照供 onPageShow 比较（避免首帧多一次强制重建）
     this.lastFontScaleApplied = this.fontScale;
     this.initLatestSortModeThenLoad();
+    // 「长按精选进入精选分类页」首次提示（设备级一次性；延时避开转场保护窗，见 GOOD_TIP_DELAY_MS）
+    this.maybeShowGoodLongPressTip();
   }
 
   /**
@@ -3665,6 +3754,86 @@ struct ThreadList {
 
   private closeJumpDialog(): void {
     this.showJumpDialog = false;
+  }
+
+  /**
+   * 「长按精选进入精选分类页」首次提示控制器（系统 CustomDialog，与 jumpDialogController 同构）：
+   * 底部锚点 + 上移 110、宽 dialogCardWidth()、systemMaterial 沉浸光感、customStyle=false
+   * （customStyle=true 时弹窗背景强制透明、圆角归 0 且材质不生效）。
+   * onWillDismiss 承接「点遮罩 / 返回键 / 侧滑」→ 与「知道了」共用 closeGoodTip。
+   */
+  private goodTipController: CustomDialogController = new CustomDialogController({
+    builder: ForumGoodLongPressTipCard({
+      isDark: $isDark,
+      fontScale: $fontScale,
+      onDismiss: () => { this.closeGoodTip(); }
+    }),
+    autoCancel: true,
+    alignment: DialogAlignment.Bottom,
+    offset: { dx: 0, dy: -110 },
+    maskColor: '#06000000',
+    cornerRadius: 32,
+    width: this.dialogCardWidth(),
+    customStyle: false,
+    systemMaterial: ImmMaterial.dialog(),
+    openAnimation: { duration: 220, curve: Curve.EaseOut },
+    closeAnimation: { duration: 200, curve: Curve.EaseInOut },
+    onWillDismiss: () => { this.closeGoodTip(); }
+  });
+
+  /**
+   * 首次进入吧主页的「长按精选」教育提示（设备级一次性，2026-12-07）：
+   * - 已提示过（CACHE_KEY.GOOD_LONGPRESS_TIP === '1'）直接 return，本会话与后续不再弹；
+   * - 读盘失败按未提示处理，但延时后仍只弹一次（写盘在 open 前完成）；
+   * - 弹出时机避开转场保护窗与用户滑动，见 GOOD_TIP_DELAY_MS 注释。
+   */
+  private async maybeShowGoodLongPressTip(): Promise<void> {
+    try {
+      const raw = await CacheManager.getInstance().get(CACHE_KEY.GOOD_LONGPRESS_TIP);
+      if (raw === '1') {
+        return;
+      }
+    } catch (_) {
+      // 读盘失败按未提示处理（不阻塞首屏）
+    }
+    this.armGoodTipTimer(GOOD_TIP_DELAY_MS);
+  }
+
+  /** 排一次提示延时（顺延时用 GOOD_TIP_RETRY_MS 重排，句柄唯一） */
+  private armGoodTipTimer(delayMs: number): void {
+    if (this.goodTipTimer !== -1) {
+      clearTimeout(this.goodTipTimer);
+      this.goodTipTimer = -1;
+    }
+    this.goodTipTimer = setTimeout(() => {
+      this.goodTipTimer = -1;
+      // 搜索态不弹（用户正在输入，弹窗会打断）
+      if (this.searchMode) {
+        return;
+      }
+      // 用户已在滑动：顺延，不与滚动帧抢预算
+      if (PerfTrace.isScrollingRecent(300)) {
+        this.armGoodTipTimer(GOOD_TIP_RETRY_MS);
+        return;
+      }
+      this.showGoodTip = true;
+    }, delayMs);
+  }
+
+  /** showGoodTip 变化即驱动系统弹窗 open/close（写盘在 open 前完成：一旦展示即视为已提示） */
+  onShowGoodTipChanged(): void {
+    if (this.showGoodTip) {
+      CacheManager.getInstance().put(CACHE_KEY.GOOD_LONGPRESS_TIP, '1').catch(() => {
+        // 落盘失败仅影响下次（可能再弹一次），不阻塞
+      });
+      this.goodTipController.open();
+    } else {
+      this.goodTipController.close();
+    }
+  }
+
+  private closeGoodTip(): void {
+    this.showGoodTip = false;
   }
 
   /** 官方 App 内吧主页直达链接：wapp 域（官方鸿蒙贴吧声明的 skills 不匹配 tieba.baidu.com） */

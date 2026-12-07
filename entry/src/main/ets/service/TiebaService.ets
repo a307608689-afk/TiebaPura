@@ -406,6 +406,22 @@ const PB_CLIENT_VERSION: string = '22.11.1.0';
 const PB_USER_AGENT: string = 'tieba/22.11.1.0';
 
 /**
+ * 网页写通道统一 UA（2026-12-07 防封第二批 Step 1）。
+ *
+ * 背景：`submitWrite`（主楼/楼层回复、发帖）此前**没有设置 UA**，落到
+ * `HttpClient.buildHeaders` 的默认值 `Mozilla/5.0 (Linux; HarmonyOS) AppleWebKit/537.36
+ * Chrome/120 Safari/537.36` —— 该串不是任何真实鸿蒙浏览器 UA（缺 Android/OpenHarmony 平台字段、
+ * 缺 (KHTML, like Gecko)、缺 ArkWeb/壳版本、缺机型），而同一账号的带图回复（apubpost /
+ * cooluploadpic）用的却是安卓真 UA，于是「同一分钟、同一 App、两种浏览器身份」。
+ *
+ * 现统一为本条（与 apubpost / cooluploadpic 逐字相同，单一真源），文中三处共用：
+ * submitWrite / uploadReplyPicture / publishImageReply。
+ *
+ * 回退：把 submitWrite 里的 'User-Agent' 一行删掉即回到旧行为（改前落在全局默认 UA）。
+ */
+const WEB_WRITE_UA: string = 'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36';
+
+/**
  * 吧主页「热门」榜（2026-09-30 路线 1）：服务端 `frs/page` 只有 sort_type 0（按最后回复时间）/ 1（按发帖时间）
  * 两档 —— 而 UI 的「热门」档原先直接用 0，于是与「最新·按回复时间」内容完全一致。
  * 现改为客户端热度榜：并发抓 `HOT_RANK_PAGES` 页 sort_type 0（时间序，覆盖最近活跃帖）→ 去重 →
@@ -4864,7 +4880,7 @@ export class TiebaService {
     const body = `pic=${encodeURIComponent(imageBase64)}`;
     const resp = await HttpClient.postEncoded(`https://tieba.baidu.com/mo/q/cooluploadpic?type=ajax&r=${r}`, body, {
       'Cookie': this.getWebCookie(),
-      'User-Agent': 'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36',
+      'User-Agent': WEB_WRITE_UA,
       'X-Requested-With': 'XMLHttpRequest',
       'Referer': `https://tieba.baidu.com/`,
       'Origin': 'https://tieba.baidu.com',
@@ -4962,7 +4978,7 @@ export class TiebaService {
     try {
       const resp = await HttpClient.postEncoded(`https://tieba.baidu.com/mo/q/apubpost?_t=${now}`, body, {
         'Cookie': this.getWebCookie(),
-        'User-Agent': 'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36',
+        'User-Agent': WEB_WRITE_UA,
         'X-Requested-With': 'XMLHttpRequest',
         'Referer': `https://tieba.baidu.com/p/${tid.trim()}?lp=5028&mo_device=1&is_jingpost=0&pn=1&`,
         'Origin': 'https://tieba.baidu.com',
@@ -5219,6 +5235,9 @@ export class TiebaService {
   private async submitWrite(url: string, form: WebWriteForm, actionName: string): Promise<PublishResult> {
     const response = await HttpClient.postEncoded(url, this.encodeWriteForm(form), {
       'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      // 2026-12-07：显式真 UA（此前缺失 → 落到全局默认的假鸿蒙 UA，见 WEB_WRITE_UA 注释）。
+      // 只加这一行，Referer / 表单参数保持原样（本批不做，避免一次改多处无法归因）。
+      'User-Agent': WEB_WRITE_UA,
       'Accept': 'application/json, text/plain, */*',
       'Origin': TIEBA_BASE,
       'Referer': `${TIEBA_BASE}/`,

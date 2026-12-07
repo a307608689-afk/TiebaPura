@@ -184,6 +184,11 @@ export interface CacheKeys {
    * 弹窗勾选与设置-使用习惯「回复风险提醒」开关双向挂钩，共用本键。
    */
   REPLY_NOTICE_OFF: string;
+  /**
+   * 吧主页「精选长按进入精选分类页」首次提示已展示标记（'1' = 已提示过；缺省 = 未提示）。
+   * 设备级一次性：不按吧、不按账号；仅吧主页首次进入时弹一次教育提示，无「不再提示」勾选、无设置页开关。
+   */
+  GOOD_LONGPRESS_TIP: string;
   /** 回复面板「我的收藏」表情：中文名用 | 分隔的 CSV（缺省空 = 无收藏），全局档（P1 不按账号分） */
   REPLY_EMOJI_FAVS: string;
   /** 回复面板「最近使用」表情：中文名 | 分隔、按时间倒序，上限 30（P2） */
@@ -278,6 +283,7 @@ export const CACHE_KEY: CacheKeys = {
   FORUM_DEFAULT_SORT: 'tieba_forum_default_sort',
   LATEST_SORT_MODE: 'tieba_latest_sort_mode',
   REPLY_NOTICE_OFF: 'tieba_reply_notice_off',
+  GOOD_LONGPRESS_TIP: 'tieba_good_longpress_tip',
   REPLY_EMOJI_FAVS: 'tieba_reply_emoji_favs',
   REPLY_EMOJI_RECENT: 'tieba_reply_emoji_recent',
   REPLY_MEME_RECENT: 'tieba_reply_meme_recent',

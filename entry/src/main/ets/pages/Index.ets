@@ -477,7 +477,12 @@ struct Index {
       this.userStats = await TiebaService.getInstance().fetchUserStats(userId);
     } catch (e) {
       this.statsError = true;
-      this.userStats = { postCount: -1, agreeCount: -1 };
+      // A+ 口径：已有旧值就保留（弱网/接口失败不再把数字打成 '--'），只有从未取到过才回落哨兵
+      if (this.userStats.postCount < 0) {
+        this.userStats = { postCount: -1, agreeCount: -1 };
+      }
+      // 失败不锁满 60s 节流：15s 后允许重试（避免弱网下每次返回「我的」都连打两个请求）
+      this.lastStatsFetchAt = Date.now() - (this.STATS_MIN_INTERVAL_MS - 15_000);
     } finally {
       this.statsLoading = false;
     }
@@ -493,7 +498,8 @@ struct Index {
       const result = await TiebaService.getInstance().fetchFollowUserList(0, 1);
       this.followUserCount = result.total > 0 ? result.total : result.list.length;
     } catch (e) {
-      this.followUserCount = -1;
+      // A+ 口径：保留上一次拿到的关注数（不清成 -1）；失败同样 15s 后可重试
+      this.lastStatsFetchAt = Date.now() - (this.STATS_MIN_INTERVAL_MS - 15_000);
     } finally {
       this.followUserLoading = false;
     }
@@ -543,6 +549,12 @@ struct Index {
     const loginKey: string = `${this.loggedIn ? '1' : '0'}|${user?.userId ?? ''}`;
     if (loginKey !== this.favLoginLastKey) {
       this.favLoginLastKey = loginKey;
+      // 登录态/账号变化：旧统计立即作废（A+ 后刷新不再闪 '…'，若不主动清，
+      // 换号会一直显示上一账号的数字直到新请求回包）→ 回落哨兵，新账号首发不被节流挡
+      this.userStats = { postCount: -1, agreeCount: -1 };
+      this.followUserCount = -1;
+      this.statsError = false;
+      this.lastStatsFetchAt = 0;
       AppStorage.setOrCreate<number>('favLoginRefresh', (AppStorage.get<number>('favLoginRefresh') ?? 0) + 1);
       // 通用登录事件（各子 Tab 页常驻组件订阅：登录/登出/换号时重同步账号数据并失效账号级缓存）
       AppStorage.setOrCreate<number>('tabLoginRefresh', (AppStorage.get<number>('tabLoginRefresh') ?? 0) + 1);

@@ -97,22 +97,22 @@ export struct MineTab {
     return total > 1 ? `${this.userName} · 另有 ${total - 1} 个账号` : '管理登录的账号';
   }
 
+  /**
+   * 统计数字展示（A+ 口径）：只要手里有值就显示值——后台刷新期间、刷新失败都不再遮蔽或清空旧值，
+   * 只有从未取到过（value < 0）时才用 '…'（加载中）/ '--'（已结束）占位。
+   * statsError 仅作记录，不参与显示（旧数字比 '--' 更有信息量）。
+   */
   private statText(value: number): string {
-    if (this.statsLoading) {
-      return '…';
-    }
-    if (value < 0 || this.statsError) {
-      return '--';
+    if (value < 0) {
+      return this.statsLoading ? '…' : '--';
     }
     return `${value}`;
   }
 
+  /** 关注用户数展示（同 A+ 口径：刷新中保持旧值，失败也保留上次拿到的数） */
   private followUserCountText(): string {
-    if (this.followUserLoading) {
-      return '…';
-    }
     if (this.followUserCount < 0) {
-      return '--';
+      return this.followUserLoading ? '…' : '--';
     }
     return `${this.followUserCount}`;
   }
