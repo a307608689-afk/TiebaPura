@@ -1,7 +1,7 @@
 # API 26 沉浸光感（Immersive Light Sense）官方能力全解
 
 > **定位**：本文是**官方能力的权威底稿**（what the platform actually provides），不掺工程实现建议。
-> 工程侧怎么用、有哪些历史坑 → 见 `docs/immersive-material-guide.md`；两篇配合看。
+> 工程侧怎么用、有哪些历史坑 → 见 `新API26沉浸光感经验汇总.md`；两篇配合看。
 > **取证日期**：2026-09-10
 > **取证方式**：华为文档中心是 Angular SPA，静态抓取拿不到正文——**在文档 URL 后加 `.md` 可直出 Markdown 正文**（例：`.../arkts-immersive-light-sense-component-adaptation.md`）。本文的官方结论同时用**本机 SDK 的 `.d.ts` 声明**做交叉验证，两者不一致处已单独标注。
 > **SDK 环境**：DevEco Studio 安装目录下的 `sdk/default`（即环境变量 `$DEVECO_SDK_HOME/default`；openharmony = ArkUI 侧，hms = HDS 侧）
@@ -157,7 +157,7 @@ Material inactive: out of scope. Use component in navigation title bar or Tabbar
 1. 把需要材质的组件放进 Navigation/NavDestination 标题栏，或 `BarPosition.End` 的底部 TabBar；
 2. 满足不了就**改用 `backgroundColor` 等通用属性**替代材质效果。
 
-> **结论（划重点）**：通用属性 `systemMaterial` 定义在 `CommonMethod` 上（`common.d.ts:23521`），**任何组件都能编译通过**，但**渲染层按 §4.1/§4.2 裁剪**。这是"能编译 ≠ 能渲染"的典型陷阱，也是本工程 `docs/immersive-material-guide.md` §10.1 旧表述需要更正的地方（见 §14.3）。
+> **结论（划重点）**：通用属性 `systemMaterial` 定义在 `CommonMethod` 上（`common.d.ts:23521`），**任何组件都能编译通过**，但**渲染层按 §4.1/§4.2 裁剪**。这是"能编译 ≠ 能渲染"的典型陷阱，也是本工程旧版指南（`immersive-material-guide.md`，未随工程入库）§10.1 的旧表述需要更正的地方（见 §14.3）。
 
 ---
 
@@ -539,7 +539,7 @@ entry/src/main/ets/common/Theme.ets:25-40（现状）
 > **复核结论 —— 低版本确实会被调用**：`ImmMaterial.*` 在本工程有 100+ 处**无条件**调用（`.systemMaterial(ImmMaterial.X())`，24 个文件），没有任何逐点判断。故新增 `createMaterial()` 统一构造：不支持 / 构造失败一律返回 `undefined` ——`common.d.ts:23511` 官方注释原文 *Setting it to **undefined** will make the component return to the no-material effect*，即「无材质」正是官方语义。`ImmMaterial.*` 与各 `ensureXxx()` 返回类型随之放宽为 `| undefined`，**所有调用点零改动**（`systemMaterial(material: SystemUiMaterial | undefined)` 与各 options 的 `systemMaterial?` 都接受 undefined）。
 > 顺带修复：`Index.ets` 底栏 `MaterialManager.isSupported() ? Color.Transparent : Theme.manualGlass(...)` 在 API 23~25 上原本会丢兜底色（门限一收紧即自动归位）。构建 `BUILD SUCCESSFUL`。
 
-**（2）`docs/immersive-material-guide.md` §10.1 表格中"组件通用属性：页面主体任意元素直接挂载即渲染"表述有误**
+**（2）旧版指南 `immersive-material-guide.md`（未随工程入库）§10.1 表格中"组件通用属性：页面主体任意元素直接挂载即渲染"表述有误**
 
 - 官方 §4 明确：**其他组件（含通用属性）只在 Navigation/NavDestination 标题栏 或 `BarPosition.End` 底部 TabBar 生效**；
 - 该文件 §10.3 已用真机 probe 得出正确结论（自绘弹窗挂材质仍不渲染），但 §10.1 的表格没同步，两处自相矛盾；
@@ -624,7 +624,7 @@ Navigation() {
 
 **判据更新（重要）**：**「页面主体一律无解」不再成立**。现行为 **① 顶部吸顶行 → 搬进 `title` 槽位吃官方材质；② 页面中部玻璃 / 搬不进去 → 真模糊兜底**。
 
-**工程侧完整记录**：`docs/新API26沉浸光感经验汇总.md` §1.5（判据）、§6.10（模板 + 几何对齐表 + 回归清单）、§9.3（待迁移页面清单）；工程指南模板 `docs/immersive-material-guide.md` §6.7。
+**工程侧完整记录**：`新API26沉浸光感经验汇总.md` §1.5（判据）、§6.10（模板 + 几何对齐表 + 回归清单）、§9.3（待迁移页面清单）；工程侧模板 `通用-沉浸顶栏三件套.md` §0 组合关系 + §1~§3。
 
 ---
 
@@ -655,5 +655,5 @@ Navigation() {
 - `sdk/default/hms/ets/api/@hms.hds.hdsMaterial.d.ets`（HDS 侧 `hdsMaterial`，`@since 6.1.0(23)`）
 
 **工程内关联文档**
-- `docs/immersive-material-guide.md`：工程实现指南（怎么用、历史坑、备选真模糊方案）
+- 旧版工程实现指南 `immersive-material-guide.md`（怎么用 / 历史坑 / 备选真模糊方案）——**该文件未随工程入库**，现行请看 `新API26沉浸光感经验汇总.md`
 - 本文：官方能力底稿（平台到底给什么、边界在哪）

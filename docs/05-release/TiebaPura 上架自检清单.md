@@ -10,27 +10,27 @@
 ## 一、阻断项（不过就别提交）
 
 - [x] **A1 隐私政策里不得出现「默示同意」表述**
-  已改：`docs/PRIVACY.md` 引言段，原来那句「一旦您开始使用本应用，即视为您已知悉并同意」已替换为「独立弹窗 + 主动点击同意」的显式授权描述。
+  已改：`PRIVACY.md` 引言段，原来那句「一旦您开始使用本应用，即视为您已知悉并同意」已替换为「独立弹窗 + 主动点击同意」的显式授权描述。
   原因：这与 `entry/src/main/ets/pages/Index.ets` 里「不点同意就 `terminateSelf`」的强制弹窗自相矛盾，且违反市场明示同意要求。
 
 - [x] **A2 不得声称「后台完全不发请求」**
-  已改：`docs/PRIVACY.md` 3.3 安全措施，改为限定在「您主动发起的一键签到 / 后台签到」期间。
+  已改：`PRIVACY.md` 3.3 安全措施，改为限定在「您主动发起的一键签到 / 后台签到」期间。
   原因：`entry/src/main/ets/service/AutoSignNotifier.ets` 会调 `backgroundTaskManager.startBackgroundRunning(..., BackgroundMode.DATA_TRANSFER, ...)`，即退到后台仍会发签到请求。
 
 - [x] **A3 第三方服务链接必须指向对应服务**
   已改：原 `ai.baidu.com/ai-doc/PRIVACY/WkQb6lW4d`（百度 **AI 产品线**的隐私政策）→ 换成 `https://www.baidu.com/duty/yinsiquan.html` + `https://tieba.baidu.com/tb/eula.html`（均已实测返回 200）。
-  两处：`docs/PRIVACY.md` 4.2 节、附录 B 表格。
+  两处：`PRIVACY.md` 4.2 节、附录 B 表格。
 
 - [x] **B1 通知能力必须披露**
-  已改：`docs/PRIVACY.md` 1.3 节新增「关于通知」段。
+  已改：`PRIVACY.md` 1.3 节新增「关于通知」段。
   原因：`AutoSignNotifier.ets` 会调 `notificationManager.requestEnableNotification()` + `publish()`。通知不属于 `requestPermissions`，是最容易漏披露的一项。
 
 - [x] **B2 变更通知方式必须与实现一致**
-  已改：`docs/PRIVACY.md` 八、本声明的变更，改为「递增政策版本号 + 重新展示同意弹窗」。
+  已改：`PRIVACY.md` 八、本声明的变更，改为「递增政策版本号 + 重新展示同意弹窗」。
   原因：实现是 `Index.ets` 的 `isPrivacyAgreed()` 比对 `CACHE_KEY.PRIVACY_AGREED` 与 `PRIVACY_POLICY_VERSION`，并没有「应用内通知」这条链路。
 
 - [x] **B3 补充可直达开发者的联系方式**
-  已改：`docs/PRIVACY.md` 九、联系我们，已补入开发者邮箱 `a307608689@gmail.com`，并置于 GitHub Issue 之前（审核员或用户可直达，不必注册 GitHub 账号）。
+  已改：`PRIVACY.md` 九、联系我们，已补入开发者邮箱 `a307608689@gmail.com`，并置于 GitHub Issue 之前（审核员或用户可直达，不必注册 GitHub 账号）。
 
 - [x] **上架包必须使用发布证书签名（链路已实测通过；归档物一度写错，已更正）**
   位置：`build-profile.json5` 的 `signingConfigs` 是空数组 `[]`，属**有意设计**——发布材料由 `hvigorfile.ts` 从 `tools/signing.local.json` 注入；该文件被 `.gitignore` 第 31 行 `/tools/` 排除，仓库内不含任何 p12 / cer / p7b。
@@ -77,7 +77,7 @@
 
 ## 二、三处一致性核对（弹窗 ↔ 政策 ↔ 后台）
 
-| 核对点 | App 内弹窗（`Index.ets` 的 `PrivacyCard`） | 在线政策（`docs/PRIVACY.md`） | 结论 |
+| 核对点 | App 内弹窗（`Index.ets` 的 `PrivacyCard`） | 在线政策（`PRIVACY.md`） | 结论 |
 | --- | --- | --- | --- |
 | 数据存储位置 | 「仅在您的设备本地保存……不上传至我们控制的服务器」 | 3.1 存储位置 | 一致 |
 | 数据发往哪里 | 「必要的请求参数会发送至百度贴吧官方接口」 | 4.2 必要的接口调用 | 一致 |
@@ -101,7 +101,7 @@
   全工程未调用 `@ohos.net.connection`（无网络状态判断），因此**不需要** `GET_NETWORK_INFO`。
 - [x] 保存图片未申请写相册权限，走 `SaveButton` 安全控件。
   位置：`pages/Favorite.ets`、`pages/ImagePreview.ets`；与政策 1.3「特别说明」一致。
-- [ ] 市场后台需为每个敏感权限填写「使用理由」，文案必须与 `docs/PRIVACY.md` 1.3 表格的「用途」列口径一致。可直接粘贴：
+- [ ] 市场后台需为每个敏感权限填写「使用理由」，文案必须与 `PRIVACY.md` 1.3 表格的「用途」列口径一致。可直接粘贴：
   - `ohos.permission.INTERNET` —— 用于访问百度贴吧官方接口、加载帖子正文与用户头像，是浏览功能所必需。本应用不使用该权限上传您的本地文件，也不会将数据发送至百度以外的任何服务器。
   - `ohos.permission.VIBRATE` —— 用于点赞、签到成功、收藏成功等操作的触觉反馈，仅在您主动触发对应操作时短暂震动，不用于提醒或营销。
   - `ohos.permission.KEEP_BACKGROUND_RUNNING` —— 仅在您主动发起「一键签到 / 后台签到」后启动长时任务（dataTransfer），用于避免应用退到后台时签到流程被系统中断；任务结束即停止，不用于任何其他后台行为。
@@ -120,11 +120,11 @@
 | 支持的最低系统版本 | `26.0.0` | `build-profile.json5` 的 `compatibleSdkVersion`（已与 `targetSdkVersion` 同为 `26.0.0`） |
 | 目标 API | `26.0.0` | `build-profile.json5` 的 `targetSdkVersion` |
 | 设备类型 | 仅手机 | `module.json5` 的 `deviceTypes`（仅 `phone`），后台勾选须一致 |
-| 隐私政策网址 | `https://github.com/a307608689-afk/TiebaPura/blob/main/docs/PRIVACY.md` | `common/Constants.ets` 的 `PRIVACY_POLICY_URL` |
+| 隐私政策网址 | `https://github.com/a307608689-afk/TiebaPura/blob/main/PRIVACY.md` | `common/Constants.ets` 的 `PRIVACY_POLICY_URL` |
 | 隐私权利（可选） | `https://github.com/a307608689-afk/TiebaPura/issues` | — |
 
 - [x] 后台填的隐私政策网址与 `Constants.ets` 的 `PRIVACY_POLICY_URL` 逐字符一致（填 `blob` 渲染页，不要填 `raw` 源码页）。
-  已核：`Constants.ets` 的值就是 `https://github.com/a307608689-afk/TiebaPura/blob/main/docs/PRIVACY.md`，与上表一字不差——提交时原样粘贴即可。
+  已核：`Constants.ets` 的值就是 `https://github.com/a307608689-afk/TiebaPura/blob/main/PRIVACY.md`，与上表一字不差——提交时原样粘贴即可。
 - [x] 应用图标已定稿：`AppScope/resources/base/media/app_icon.png` 存在（804106 字节）；如市场另有尺寸要求需单独出图。
 - [x] 三方依赖为空，与政策「不嵌入任何第三方 SDK」一致。
   已核：根 `oh-package.json5` 与 `entry/oh-package.json5` 的 `dependencies` 均为 `{}`，`devDependencies` / `dynamicDependencies` 亦为空。
@@ -154,9 +154,9 @@
 
 ## 六、每次版本迭代需重跑
 
-- [ ] **新增了权限？** 同步四处：`module.json5` 声明 → `docs/PRIVACY.md` 1.3 表格 → 弹窗文案（若有绝对化承诺需放宽）→ 后台权限使用理由。
-- [ ] **新增了第三方依赖？** 检查是否需要在 `docs/PRIVACY.md` 附录 B 的第三方服务清单披露；同时核对政策里「不嵌入任何第三方 SDK」这句是否还成立。
-- [ ] **改了数据处理行为？** 递增 `Constants.ets` 的 `PRIVACY_POLICY_VERSION`，并同步 `docs/PRIVACY.md` 首部的「最后更新」日期。
+- [ ] **新增了权限？** 同步四处：`module.json5` 声明 → `PRIVACY.md` 1.3 表格 → 弹窗文案（若有绝对化承诺需放宽）→ 后台权限使用理由。
+- [ ] **新增了第三方依赖？** 检查是否需要在 `PRIVACY.md` 附录 B 的第三方服务清单披露；同时核对政策里「不嵌入任何第三方 SDK」这句是否还成立。
+- [ ] **改了数据处理行为？** 递增 `Constants.ets` 的 `PRIVACY_POLICY_VERSION`，并同步 `PRIVACY.md` 首部的「最后更新」日期。
 - [ ] **改了应用版本？** 同步 `AppScope/app.json5` 的 `versionCode` / `versionName`、两个 `oh-package.json5`、以及政策首部的「适用版本」。
 - [ ] **政策文档改动后已推送到 GitHub**（否则线上 URL 仍是旧版）。
 
