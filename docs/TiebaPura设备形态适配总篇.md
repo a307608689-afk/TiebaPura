@@ -1,113 +1,144 @@
-# TiebaPura 平板适配
+# TiebaPura 设备形态适配总篇
 
-> 交付类型：适配方案文档（以产出方案为主；截至目前**已执行**：§4.6 H-F 死代码清理、§4.2 首页布局改造**落地并构建通过**（2026-09-13）；其余各节布局改动仍未开工）
-> 版本：v1（草稿）
-> 更新：2026-09-12 · §4.5 我的页新增适配方案（**待确认**，含 4 个待拍板点）；§4.4 消息页 **方案 A（`Scroll` + `Column` 内按行分组，不换容器）已拍板**；§4.3 改动六「候选收敛」小节（**方案一 / 方案三**留档待定）；**§4.6 宿主壳（`pages/Index.ets`）平板适配方案（已确认，3 个待拍板点已收敛：H-C 维持 480 零改动 / H-B 并入 `Theme.ets` / H-D 动态取并复用 `UserProfile` 既有安全区实现）**；**§六 补齐「重叠 / 错位 / 出屏」防御与验收清单，并新增 §6.2「文档更新自检流程」（强制，此后每次界面文档更新都先过六步自检并留痕）**；**§三 第 7 项改名「全吧搜索（首页入口）」并加命名澄清（区分页内搜索状态），§4.6 新增 H-F 死参数 / 死通道清理项（非布局，不阻塞已确认）**；**H-F 已于同日执行：`HomeTab.ets` / `Index.ets` / `Favorite.ets` 三处死代码删除，全工程检索 0 残留、lint 无新增诊断**；**§4.7 全吧搜索（`pages/Search.ets`）平板适配方案（已确认，5 个待拍板点已于同日收敛：横屏搜索框封顶 `Content.maxWidth = 1000vp` 居中 / 横竖屏判据用宽高比 / 搜贴用行数启发式估算 / 搜吧搜人顺序均分 / 窄列截断），§6.1 范围提醒同步把 `Search` 改为「例外做多列」**；**§4.7 已补记「前置依赖」小节：`Breakpoint.md` / `Content.maxWidth` 待 §4.6 H-B 落地，本节方案确认后暂不开工；§4.6 H-B 反向加「被依赖方提示」**；**§4.2 首页方案 5 点收敛（选型 A `WaterFlow` / 口径统一于判据层、不统一容器层 / 渐隐带夹取 `min(max(视口高×0.15,108),180)` / 卡片几何比例化限多列档生效 / §1.6 `deviceTypes` 前置 + 上架后台联动），§三 第 1 项转「已确认」，并设 `WaterFlow` 真机 A/B 门**；**§4.2 剩余两点补拍板（2026-09-12）：口径统一取「判据层统一」最优解（§4.2 决策 7，§4.6 H-B 据此升格为全局判据唯一收口点）；`deviceTypes` 处置定案（加 `"tablet"`、不加 `"2in1"`、不启用 EasyGo、上架后台联动 + 整体验收，见 §1.6），仍不开工**；**§4.6 新增 H-G「形态切换观感」：横竖屏切换**无过渡动画**为既定取舍（列数模板不可补间），三项增强已于同日**按推荐定案**（H-G-1 判据防抖采纳、并入 H-A / H-B 一次落地 / H-G-2 滚动锚定挂等效触发门 / H-G-3 单帧遮盖不做；观感项、非布局，不阻塞 H-A / H-B / H-D）**；**H-G-2 的门已改为「等效触发路径」（折叠屏展开旋转 / 模拟器 Tablet / 代码级量化 / 自由多窗拖宽，四路不通则按确定性推定兜底），并写明手机因「非大屏形态」无法复现列数变化、其它 App 的横竖屏素材对本门无效**；**H-G-2 随即由用户于同日拍板「直接走兜底推定」→ 按确定性推定**定案采纳**，状态由「条件确认」转「已确认（推定采纳）」，不再以实测为前置门，§4.7 风险 1 实测降级为**落地后复测项**，§4.6 表格 / 状态行 / 风险与回归项 / 风险自检 / 另列 / 涉及改动点与 §4.7 同步**。布局改动（H-A / H-B / H-D）未动。
-> 更新：2026-09-13 · **§4.8 吧内帖子列表（`pages/ThreadList.ets`）平板适配方案（已确认，选型 A「行分组」与 §4.4 同款，不换滚动容器；用户同日拍板）**；吧信息区「单列 + 头像/吧名/经验条左对齐 + 签到钮右对齐」经核实**现状已满足、几何零改动**（T-A）；帖子区与**本吧搜索态**均做多列（手机 1 / 平板竖 2 / 横 3），末行补等宽空位，`ThreadCard` 走 §4.2 决策 6 的 `cardColumns` 全局标记（本页 2 处调用点零改动）；滚动架构（`contentH` 测量 / 预加载判据 / 排序切换快照裁剪 / `onReachEnd` / 沉浸 `overlay`）**零改动**；§三 第 8 项转「已确认」，§6.1 范围提醒把 `ThreadList` 同步为**第二个多列例外页**（含 A2 / C2 表项），§6.2 二级页清单与已过检记录同步。**仍不开工**：受前置依赖阻塞（判据令牌待 §4.6 H-B、`cardColumns` 待 §4.2 决策 6）。另记一条**口径待收口项**：§4.2 / §4.4 用「`isWideFormDevice && pageWidth ≥ 600`」判多列档、§4.7 用「`pageWidth ≥ 840`」，两套阈值在折叠屏展开 750 一类形态上结论不同 → §4.8 不新增第三套，采用首页 / 消息页同款，§4.7 是否收敛记入 H-B 落地时的统一项。**手机端零回归已逐项核对：结论不影响**（三条硬约束已写进 §4.8：① `cardColumns` 必须无条件写 1、不能只在多列时写；② 列 = 1 时禁止套行分组容器，T-C / T-D / T-E 三处都要显式分支；③ `ThreadListSkeleton` 的 `columns` 默认 1 —— 该组件 5 处调用点跨 3 页，`UserProfile` 两处属单列二级页须保持现状）。**同日（用户要求「每次更新文档都进行这项检查」）把「手机端零回归核对」固化为强制自检：§6.1 新增 D 类表（D1~D6，章节标题加入「手机回归」）、§6.2「自检六步」升级为「七步」（第 7 步 = 会不会影响手机正常布局）、留痕模板新增 `D 手机回归` 行、结论挂钩表新增 D 档、二级页同样须过第 7 步。**
-> 更新：2026-09-13 · **§4.9 帖子详情（`pages/ThreadDetail.ets`）平板适配方案（2026-09-13 用户按推荐值拍板 → 已确认，本轮不开工）**：**竖屏** = 主楼满宽 + 回复区两列，**推「手写双列（列内独立堆叠）」而不是换 `WaterFlow`** —— 用户问的「跟首页一致」一致的是**观感**（列内独立堆叠、无行内对齐留白），而详情页换容器的代价与收益倒挂（`WaterFlow` 无 `header` 装不下主楼 / 楼层区本就是 `Scroll` + `ForEach` 全量渲染、换容器无虚拟化收益 / `overlay`-`blendMode`-`expandSafeArea`-定位锚点-`scroller` 全要重挂）；**横屏** = **左主楼 / 右回复两列分栏**（`layoutWeight 4 : 6`、左右双 `Scroll` 各自 `padding bottom 160`）；§三 第 9 项转「已出方案（待确认）」，§6.1 范围提醒新增**例外三**（`ThreadDetail` 移出「单列二级页」清单）并同步 C2 表项，§6.2 二级页清单同步、已过检记录追加一行。**手机端零回归已逐项核对：结论不影响**（形态闸门恒 1 列、不分栏、原 `ForEach` 一字不动、沉浸属性挂点不变）；**仍不开工**：受前置依赖阻塞（判据令牌待 §4.6 H-B）。4 个待拍板点：竖屏分列策略（**交替分列**）/ 骨架屏是否按列铺（**不做**）/ 横屏分栏比例（**4 : 6**）/ 横屏右栏窄列观感（**维持 2 列**、挂真机复核）—— **同日用户按推荐值全部拍板 → 状态转「已确认」**，并指示**楼中楼详情页沿用同一方案 → 新增 §4.10**。
-> 更新：2026-09-13 · **§4.10 楼中楼详情（`pages/SubPostDetail.ets`）平板适配方案（待确认，与 §4.9 同款）**：竖屏 = 父楼层卡满宽 + 楼中楼回复两列（列内独立堆叠）；横屏 = 左父楼层 / 右回复两列分栏（`layoutWeight 4 : 6`）。本页结构与 §4.9 一一对应（`ParentFloor` ≈ `PostHeader`、回复表头 ≈ `ReplySectionHeader`、`CommentItems` ≈ 楼层区），故方案与理由全部复用，仅记**6 处差异（执行红线）**：① 底部留白维持 `Spacing.xl`(20)，**不是 §4.9 的 160**（用户 2026-09-11 真机拍板回退值，抄错会多 140vp 空白）；② 本页**无底部悬浮层** → 无 160 让位依据；③ 装饰层只需上移 `overlay(BottomFadeOverlay)` + `blendMode`（**无** `backgroundColor` / `opacity`，底色在根 `Stack` 上）；④ 遮罩是 `height('100%')` **整区**遮罩而非固定 88 高带；⑤ 间距语言 = 8（`Spacing.sm`），列间距 / 栏间距都取 8（§4.9 是 12）；⑥ **卡内 8vp 追加间距用全局下标判定 → 分列后每列末条也多留 8vp（列底空洞）**，须抽 `CommentCard(comment, index, total)` 改列内下标（A 类 1 处）。§三 第 10 项转「已出方案（待确认）」，§6.1 范围提醒新增**例外四**（`SubPostDetail` 移出「单列二级页」清单、共同点改四页）、§6.2 二级页清单与已过检记录同步。**手机端零回归已逐项核对：结论不影响**；**不开工**（受 §4.6 H-B 前置阻塞）。
-> 更新：2026-09-13 · **§4.11 用户主页 / 个人内容页（`pages/UserProfile.ets`）平板适配方案（待确认）**：按用户指示「用户信息居中处理 + 下面内容竖屏两列、横屏三列」落地方案。① **范围判定**：全工程只有本页有「用户信息」区（大头像 76 / 昵称 / `ID·性别·IP` / 简介 / 关注·粉丝·获赞统计）→ 本节即指它；§三 第 11 项 `PersonalContent.ets`（「我的帖子 / 点赞 / 收藏 / 历史」）**无用户信息区**、容器同为 `List`，若也做多列可直接套用本节范式（命名澄清已写入 §三 与 §6.2）。② **用户信息居中**：核实 `Header()`（685-762）**现状已是完全居中**（`Column` 默认居中 + 文字 `width('100%') + textAlign(Center)` + 统计行 `justifyContent(Center)`）→ 结论为**零改动 + 三条保真约束**（头部永留通栏、居中基准 = 内容区宽即左右 `Spacing.lg` 16 不动、横屏推荐不引入 `Content.maxWidth`）。③ **多列写法 = 第五个例外页、第三套写法**：容器**本来就是 `List`**（带 `scroller` + `onReachEnd`），故**保留 `List` + `.lanes(列数, Spacing.sm)` + 把 `Header` 与尾部 160 占位迁进 `ListItemGroup.header/footer`**（与 §4.3 收藏页同范式；不进列、也不换 `Scroll`/`WaterFlow`）→ 末行不满天然不拉伸、**无需 `blankSlots()`**。列数 = 手机 1 / 平板竖 2 / 平板横 3；复用既有 `currentWidth`（122）+ 新增 `pageHeight` / `isLandscape` / `isWideFormDevice` / `profileColumns()`，`onAreaChange`（540-544）同点回填、`aboutToAppear` 同步取首帧宽高（补 `display` import）——⚠️ `isWideScreen`（840，服务底栏胶囊 480 封顶）**不得**复用为列数判据，两套并存各司其职。④ **执行红线**：单列档（含手机）**走原裸 `ListItem` 结构、不套 `ListItemGroup`**（D2）；`List.sticky` **保持默认 `None`**（否则 `Header` 吸顶）；底部 160 占位随列数不变、**不用 `lanes` 第三参 `margin`**。⑤ **同步落点**：§三 第 11 / 12 项、§6.1 范围提醒**例外五** + 「多列写法共三套」选用口径 + A1 / A5 / A6 / C2 表项、§6.2 D3 行 + 二级页清单、已过检记录。**另记（非布局）**：`bottomSafeHeight`（119 / 178）全页无读取点 → 底部让位实际由固定 160 承担，清理属可选（H-F 类）。**自检留痕**：A **有 3 处**（通栏项只占 1 格 / 首帧列数跳变 / `lanes` 行内高度差留白 ≈ ≤38vp）、B **无**、C **有 1 处**（折叠展开横屏 750 下三列 ≈ 234vp 窄列截断，推荐接受并并入 §4.8 口径收口项）、D **无**（含两条落地验证项：`lanes(1)` 等价性、`ListItemGroup` 内行间距）。**手机端零回归已逐项核对：结论不影响**；**不开工**（受 §4.6 H-B 前置阻塞）。
-> 更新：2026-09-13 · **§4.12 个人内容（`pages/PersonalContent.ets`）平板适配方案（待确认，与 §4.11 同范式 —— 用户拍板「两页采用同一方案」）**。① **范围**：本页 = 「我的」页三个入口（我的帖子 / 我的点赞 / 浏览历史）进去的内容归档页，**无用户信息区**（区别于 §4.11），故 §4.11 的「用户信息居中」三条约束在本页**不适用**，其余全盘复用；§4.11 标题同步收窄为「用户主页」（两页正式分节）。② **现状核实**：`List()` **无参数**（**无 `space`、无 `scroller`**），行间距由 `ContentCard` 自带 `.margin({bottom: Spacing.md})`(12) 承担；顶部让位 = 首项 `ListItem { Column().height(98) }` 空占位；**无尾部占位**（底部留白走 `List.padding` 的 `bottom Spacing.xl`(20)）；分页 = `onReachEnd` + `onScrollIndex`（距末尾 5 项预取）；4 个 mode（帖子 / 点赞 / 收藏 / 历史）共用同一个 `List`；三态是与 List **同级的分支**（天然通栏）；**无底部悬浮层**；**全文件无任何形态判定**（无 `pageWidth` / `isWideScreen` / `onAreaChange` / `deviceInfo` / `display`，检索 0 命中）→ 形态判定能力**从零建**。③ **写法 = 第三套的第 2 个实例**：容器本来就是 `List` → 保留 `List` + `.lanes(列数, Spacing.md)`（列间距 = 本页行间距 12，**与 §4.11 取 `Spacing.sm`(8) 不同源**，各与自身行间距同源）+ 顶部 98 占位迁 `ListItemGroup.header`（**通栏项只有 1 处**，§4.11 是 3 处）。④ **执行红线**：单列档走原裸 `ListItem` 结构、不套 `ListItemGroup`（D2）；`List.sticky` 保持默认 `None`；底部留白维持 **`Spacing.xl`(20)**（**不得照抄 §4.11 的 160**）；不用 `lanes` 第三参 `margin`；**不引入尾部占位**。⑤ **本页独有验证项**：`onScrollIndex` 的 `end` 在多列分支（child 由「98 占位 + N 个裸 `ListItem`」变为「1 个 `ListItemGroup`」）**是否仍为数据项索引**决定提前预取是否失效 → 若退化为组索引（恒 0），则只剩 `onReachEnd` 兜底（「滑到边界才加载」观感回归），须落地验证并备兜底写法。⑥ **同步落点**：§三 第 11 项、§4.11 标题与适用范围澄清、§6.1 **例外六** + A1 / A5 / A6 / C2 表项 + 「多列写法共三套」第 ③ 条、§6.2 二级页清单（底部让位数值清单扩为四页）+ 已过检记录。**自检留痕**：A **有 3 处**（通栏占位只占 1 格 / 首帧列数跳变〔本页无任何形态初值，不补必跳〕/ `lanes` 行内高度差留白 ≈ ≤38vp）、B **无**、C **有 1 处**（折叠展开横屏 750 三列卡内文本宽 ≈ 199vp → 底行长吧名挤压，`Row` 子项 `flexShrink 0` + 卡片无 `clip` + `List.clip(false)` → **溢出盖右列**；推荐规避 = 底行三 `Text` 补 `maxLines(1)` + `textOverflow`，吧名改 `layoutWeight(1)` 替 `Blank()`〔单列视觉等价〕）、D **无**（含三条落地验证项）。**手机端零回归已逐项核对：结论不影响**；**不开工**（受 §4.6 H-B 前置阻塞）。
-> 更新：2026-09-13 · **§4.11 用户主页（`UserProfile.ets`）/ §4.12 个人内容（`PersonalContent.ets`）—— 用户「按推荐值拍板，后续有需要才改」→ 两节全部转「已确认」**，共 10 个待拍板点 + 5 条落地验证项按推荐定案：① **列数口径沿用 `600`**（不新增第三套；折叠展开横屏 750 下三列偏窄的观感并入 §4.8 已记的「两套阈值收口项」，**后续如需改 840 只改判据层一处**）；② **横屏头部不限宽居中**（不引入 `Content.maxWidth`，避免 A4 头部与卡片咬合错位）；③ **骨架屏不按列铺**（§4.11 两处 `ThreadListSkeleton` 保持 `count: 5` 单列，不加 `columns`）；④ **`lanes` 行内高度差留白接受**（≈ ≤38vp）；⑤ **列间距各同源于自身行间距** —— §4.11 取 `Spacing.sm`(8)、§4.12 取 `Spacing.md`(12)；⑥ **§4.12 窄列底行溢出（C3）走规避 ②** —— 底行三 `Text` 补 `maxLines(1)` + `textOverflow`、吧名 `layoutWeight(1)` 替 `Blank()`（单列视觉等价，须真机逐点复核）；⑦ **`lanes(1)` 等价性若失败 → §4.11 / §4.12 两页一起改「双 `List` 双分支」**（不出现一页一套写法）；⑧ **§4.12 `onScrollIndex` 预取若失效 → 多列分支放宽预取阈值**（宁可提前取，保 `onReachEnd` 兜底，避免「滑到边界才加载」的观感回归）。**手机端零回归沿用两节已核结论：不影响**（形态闸门恒 1 列含手机横屏 / 分屏 / 自由多窗；列 = 1 走原裸 `ListItem` 结构、不套 `ListItemGroup`；§4.11 两处骨架屏不加 `columns`、§4.12 无骨架屏；两页均不写 `cardColumns`）；§三 第 11 / 12 项转「已确认」、§4.11 / §4.12 待拍板点小节标题与状态行同步、§6.2 已过检记录追加一行。**仍不开工**：受前置依赖阻塞（判据令牌待 §4.6 H-B 落地）。
-> 更新：2026-09-13 · **§4.10 楼中楼详情（`pages/SubPostDetail.ets`）按推荐确认 → 转「已确认」**（用户「按推荐确认」）：上表 #1~#5 全部按推荐采纳 —— 交替分列 / 骨架屏**不适用**（本页无骨架屏，日后若新增则 `columns` 默认必须 = 1）/ 分栏 **4 : 6** / 横屏右栏**维持 2 列**（挂真机复核）/ **抽 `CommentCard(comment, index, total)` @Builder（本页私有）** —— 用以消除「卡内 8vp 追加间距按全局下标判定 → 分列后每列末条多 8vp 的列底空洞」（A 类 1 处）。**三处本页专属差异仍为执行红线（非可选项）**：底部留白维持 `Spacing.xl`(20)（**不是 §4.9 的 160**，抄错会多 140vp 空白）、间距语言 8（列间距 / 栏间距都取 8）、装饰层只需 `overlay(BottomFadeOverlay)` + `blendMode` 两项（本页无 `backgroundColor` / `opacity`）。§三 第 10 项转「已确认」、§4.10 待拍板点表头（「结论」→「拍板结果」）与状态行同步、§6.2 已过检记录追加一行。**手机端零回归沿用已核结论：不影响**（恒 1 列 + 不分栏 + 原 `ForEach` 与间距判定一字不动 + 装饰层挂点不变；本页不写 `cardColumns`、`CommentCard` 为本页私有 Builder → 无 D1 / D3 / D6 残留面）。**仍不开工**：受前置依赖阻塞（判据令牌待 §4.6 H-B 落地）。
-> 更新：2026-09-13 · **§4.2 首页真机首测：方案 A（`WaterFlow`）被否决 → 已改**方案 B（`Scroll` + `Column` 内按行分组，不换容器）**并构建通过**。用户真机反馈「横竖都有严重错位 + 图片过大」：① 错位 = `WaterFlow` 各列独立堆叠、行内无顶对齐，大图把相邻列落差进一步拉大；② 图片过大 = 多列列宽变宽后 `aspectRatio(1.6)` 等比放大图高。**执行内容**：`HomeTab.ets` 两条 feed 由 `WaterFlow + FlowItem` 回退为 `Scroll + Column`，多列档新增行分组 `homeRows()` / `homeRowBlanks()` / `homeRowKey()`（末行补等宽 `Blank`，§6.1 A2），**单列档显式走原 `ForEach` 逐像素不变**（§4.8 硬约束②）；预加载判据由 `onScrollIndex` 回退为 `onAreaChange` 量内容高（`HOME_PREFETCH_DISTANCE = 1200`，恢复 `homeContentH` / `folContentH` / `folViewportH` / `homeLastPrefetchY` / `folLastPrefetchY`），`onHomeViewportAreaChange` 恢复按 feed 记录视口高；`Skeleton.ets` 多列分支由 `WaterFlow` 同步改为行分组（与真实列表同结构）。**保留项**：多列图片高度封顶（单图 `maxHeight 220` / 多图格 `2/4 张 140、其余 100`，见下方第 7 项）、`cardColumns` 全局标记、形态判定与首帧取宽高、渐隐带夹取。构建 `tools/build.ps1` → **BUILD SUCCESSFUL**；改动前备份 3 文件（`BACKUP_TS=20260913_planb`）。§三 第 1 项、§4.2 状态与落地清单、§6.2 已过检记录同步。
-> 更新：2026-09-13 · **§4.2 首页（`pages/HomeTab.ets`）平板适配已落地并构建通过**（用户指示「先试试落地首页，开工，同时进行备份，同时进行构建」；改动前先做 4 文件备份，`BACKUP_TS=20260913_141920`）。落地清单 8 项：① `entry/src/main/module.json5` 的 `deviceTypes` 加 `"tablet"`（§1.6 前置项；**不含 `"2in1"`**，上架后台联动仍待上架时执行）；② `common/Theme.ets` 新增 `Breakpoint`（`sm 600` / `md 840` / `lg 1440`）与全局列数标记键 `CARD_COLUMNS_KEY = 'cardColumns'`；③ `HomeTab.ets` 两条 feed（推荐流 / 关注流）由 `Scroll + Column + ForEach` 换为 `WaterFlow + FlowItem + ForEach`（`.columnsTemplate` 单列 `1fr` / 竖 2 `1fr 1fr` / 横 3 `1fr 1fr 1fr`，`.columnsGap` / `.rowsGap(Spacing.md)`、`.cachedCount(列数 × 3)`、`.padding({ bottom: 150 })`）；④ 预加载判据从 `onAreaChange` 量内容高改为 `onScrollIndex(first, last)` 按条目下标判定（`HOME_PREFETCH_ROWS = 2`，等价「还剩约 2 屏」，覆盖快速甩滑）；⑤ 新增形态判定与数列方法 `isWideFormDevice`（`deviceInfo.deviceType` `tablet` / `2in1` + `display.isFoldable()`，静态判一次）/ `isLandscape()` / `homeColumns()` / `homeColumnsTemplate()` / `syncCardColumns()` / `onHomeFormAreaChange()` / `updateFadeStop()` / `onHomeScrollIndex()`，并在 `aboutToAppear` 用 `display.getDefaultDisplaySync()` 同步取首帧宽高（与 §4.6 H-A 同源，防「先 1 列再跳 3 列」）；⑥ 顶部渐隐带停靠点由固定 `0.15` 改为按视口高夹取 `min(max(视口高 × 0.15, 108), 180)` 折算（决策 5）；⑦ `components/CommonComponents.ets` 的 `ThreadCard` 走 `@StorageProp('cardColumns')`，摘要 `maxLines(cardColumns > 1 ? 2 : 4)`、单图多列档 `aspectRatio(1.6)`、多图格多列档 `aspectRatio(1)`（决策 6，**严格限多列档生效，单列逐像素不变**）；⑧ `components/Skeleton.ets` 的 `ThreadListSkeleton` 增 `@Prop columns: number = 1`，`columns > 1` 走同列数 `WaterFlow` 铺放、默认 1 走原 `Column`。**跨页标记防残留**：`syncCardColumns()` **无条件写**（含单列写 1），`aboutToAppear` / `onPageShow` / `onAreaChange` 三处都写；`ThreadList.ets` 显式 `AppStorage.setOrCreate('cardColumns', 1)` 写回单列（本页多列未落地）。构建：`tools/build.ps1` → **BUILD SUCCESSFUL**。**仍挂一项真机验证**：`WaterFlow` 真机 A/B 前置门（长列表上下滚动确认卡片不消失，复用 `floor-vanish-viewport-fix` 验证路径；复现即回退方案 B，届时决策 6「摘要降 2 行」由可选转必做）。§三 第 1 项状态转「已落地（构建通过）」、§4.2 状态行与「落地清单」同步、§6.2 已过检记录追加一行。
-> 更新：2026-09-13 · **§4.2 首页多列档「行等高 + 互动栏底对齐」落地并构建通过**（用户「先试试吧，我希望内容顶对齐 + 互动栏底对齐」）→ 新增 **§4.2 决策 8**：多列档行分组容器由 `Row` 改为 `Flex({ direction: FlexDirection.Row, alignItems: ItemAlign.Stretch, space: { main: LengthMetrics.vp(Spacing.md) } })`（**`Row.alignItems` 只接受 `VerticalAlign`、枚举无 `Stretch`，想拉伸交叉轴必须换 `Flex` + `ItemAlign.Stretch`**）；`ThreadCard` 根 `Column` 内、内容区与操作栏之间**按 `cardColumns > 1` 插 `Blank()` 弹性垫片**（`Blank` 在 `Column` 中自动占满剩余高度）吸收「内容自然高 < 行高」的差值 → **内容顶对齐 + 互动栏底对齐**，差量落在卡内中部而非卡外底部；`ThreadListSkeleton` 多列分支同步改 `Flex` + `Stretch`，`ThreadCardSkeleton` 增 `@Prop stretch`（默认 `false`，首页骨架传 `true` 使纸面 `height('100%')`）→ 骨架期与内容期等高形态一致，消除加载完成瞬间的布局跳动。**单列手机路径零改动**（`cardColumns === 1` 不插垫片、不套 `Flex`、`stretch` 保持默认 `false`）。构建 `tools/build.ps1` → **BUILD SUCCESSFUL**；改动前备份 3 文件（`BACKUP_TS=20260913_stretch`）。§4.2 决策 8 与落地清单 #3/#7/#8、§6.1 **A7**、§6.2 已过检记录同步。
-> 更新：2026-09-13 · **§4.2 首页多列档「行等高 + 互动栏底对齐」真机实测失败并已回退**（用户反馈「不仅没有拉伸对齐，最高卡按钮还消失了」）：立即用 `BACKUP_TS=20260913_planb` 还原三文件（`HomeTab.ets` / `CommonComponents.ets` / `Skeleton.ets`）到无拉伸方案 B 状态；撤销 `Flex` + `ItemAlign.Stretch`、撤销 `ThreadCard` 内 `Blank()` 垫片、撤销骨架 `@Prop stretch`；`tools/build.ps1` → **BUILD SUCCESSFUL**。行内高度差留白恢复为 A6「接受」。文档同步：§4.2 决策 8 改为「已尝试并回退」、状态行与落地清单 #3/#7/#8 与末尾 A/B/C/D 留痕、§6.1 A6/A7、§6.1「多列写法共三套」第 ① 条、§6.2 已过检记录追加回退行。
-> 更新：2026-09-13 · **§4.2 首页横屏列数由 3 收为 2（用户取「方案 A」：只改列数，不动容器与卡片内部）+ 构建通过**。起因：方案 B 行分组下「同行『9 图卡（图片区 300vp）vs 无图文本卡（0）』高度差可达 ~400vp」，横屏 3 列时被大图进一步放大，用户真机观感为「大量错位」。**执行内容**：`HomeTab.ets` 的 `homeColumns()` 返回值由 `this.isLandscape() ? 3 : 2` 改为 `2` —— 大屏（平板 / 折叠展开）**横竖屏统一 2 列**，手机 / 窄窗仍恒 1 列（首行 `isWideFormDevice` 闸门未动）；已无调用点的 `isLandscape()` 一并删除，`pageHeight` 保留（供将来「仅横屏另给口径」复用）。容器（`Scroll` + `Column` + 行分组 `Row`）、卡片几何（摘要 2 行 / 单图 220 封顶 / 多图格 100·140 封顶）、骨架屏、预加载、`cardColumns` 全局标记**全部零改动**；列数消费方（`homeRows()` / `homeRowBlanks()` / `cachedCount` / 骨架 `columns`）自动跟随单点判据。**说明**：行内高度差留白（A6）仍按「接受」—— 2 列只降低「极端组合」出现概率、不消除落差；若要彻底消除须回到「定高 + 裁内容」或「列内独立堆叠」。构建 `tools/build.ps1` → **BUILD SUCCESSFUL**；改动前备份 `HomeTab.ets`（`BACKUP_TS=20260913_landscape2col`）。§三 第 1 项、§4.2 需求 / 决策 9 / 状态行 / 落地清单 / 留痕、§6.1 A6、§6.2 已过检记录同步。
-> 更新：2026-09-13 · **§4.2 首页横屏列数 2 → 3（撤销决策 9，用户拍板「现在方案 B，横屏还是改为三列」）+ 构建通过**。`HomeTab.ets`：恢复 `isLandscape()`（`pageWidth > pageHeight` 宽高比判定，不用宽度阈值）并把 `homeColumns()` 末行改回 `this.isLandscape() ? 3 : 2`（大屏横屏 3 / 竖屏 2；手机 / 窄窗仍恒 1 列，首行 `isWideFormDevice` 闸门未动）；容器（`Scroll` + `Column` + 行分组 `Row` + `VerticalAlign.Top`）、卡片几何、骨架屏、预加载、`cardColumns` 全局标记**全部零改动**（列数消费方 `homeRows()` / `homeRowBlanks()` / 骨架 `columns` 经 `homeColumns()` 单点取值自动跟随）；行内高度差留白（A6）仍按「接受」。`tools/build.ps1` → **BUILD SUCCESSFUL**（45s）；改动前备份 `HomeTab_20260913_restore3col.ets`。还原后与「横屏 3 列」基线文件 `HomeTab_20260913_landscape2col.ets` 逐行比对**仅剩注释差异**（无逻辑残留）。§三 第 1 项、§4.2 需求 / 决策 9（加撤销说明）/ 新增**决策 10** / 状态行 / 落地清单 #3 #5 / 留痕、§6.1 A6 与「多列写法共三套」第 ① 条、§6.2 已过检记录同步。
-> 更新：2026-09-13 · **§4.2 首页多列档「行等高 + 互动栏底对齐」经最小 Demo 实证后二次落地（新增决策 11）+ 构建通过**：决策 8 的失败根因已定位为**缺卡根 `height('100%')`**（`Flex` 的 `ItemAlign.Stretch` 只把交叉轴「建议尺寸」交给子项，子项未声明 `100%` 仍按内容高度渲染），故本轮先建**独立最小验证页 `pages/PilotStretch.ets`**（6 组容器/高度对照 + `onAreaChange` 尺寸探针 + 胶囊点击计数）在真机实测：① `Row` 无高度 `680×302 / 680×142`（现状留空）② `Row` + `height('100%')` `440×1328 / 440×1328`（行被 `Scroll` 撑高，弃）③ `Flex(Stretch)` 无高度 `440×302 / 440×142`（容器单独拉不动）④ `Flex(Stretch)` + `height('100%')` `680×848 / 680×848`（等高成立）⑤ ④ + `Blank()`、⑥ ④ + `SpaceBetween` 均等高、三胶囊可见且可点；随后清理 Demo（删页 + `main_pages.json` 注销 + `EntryAbility.loadContent` 切回 `pages/Index`）并落地 `HomeTab.ets`（两条 feed 行容器 `Row` → `Flex({ alignItems: ItemAlign.Stretch, space: { main: LengthMetrics.vp(Spacing.md) } })` + 卡片调用点 `.height('100%')`）、`CommonComponents.ets`（`ThreadCard` 按 `cardColumns > 1` 在内容区与操作栏之间插 `Blank()`）、`Skeleton.ets`（多列分支同步换 `Flex` + `Stretch` + `ThreadCardSkeleton` 增 `@Prop stretch`，默认 `false`）；§4.2 新增决策 11 + 状态行/落地清单 #3·#7·#8/待办/风险自检四行、§6.1 A6 与 A7 表项（A7 由「不可照搬」修正为「**有条件可行、三条件缺一不可**」）与「多列写法共三套」第 ① 条、§6.2 已过检记录同步；`tools/build.ps1` → **BUILD SUCCESSFUL**；**待真机验收 4 项**（矮卡是否等高底齐 / 最高卡操作栏三胶囊是否可见可点 / 末行补位后卡宽是否一致 / 手机单列逐像素不变）。
-> 更新：2026-09-13 · **§4.2 决策 11 二次修正**：用户真机验证发现 `Blank()` 与 `SpaceBetween` 在复杂卡内均失效（多宫格卡操作栏丢失、纯文本卡被 `Scroll` 无限高度异常拉长）→ 最终改为「内容区 `.layoutWeight(1)` 占满剩余空间 + 根 `Column` `.constraintSize({ maxHeight: 560 })` 上限护栏」，保持行容器 `Flex(Stretch)` + 卡片调用点 `.height('100%')` 不变；文档 §4.2 决策 11 / 落地清单 #7 / 风险自检 C 行 / §6.1 A6·A7 与「多列写法共三套」第 ① 条、§6.2 已过检记录同步刷新；`tools/build.ps1` → **BUILD SUCCESSFUL**。
-> 更新：2026-09-13 · **§4.2 决策 12「`WaterFlow` 瀑布流」全面落地**：最小验证页 `pages/PilotWaterFlow.ets`（30 条混合图数真实卡片）真机通过后删除，`EntryAbility` 入口切回 `pages/Index`；`HomeTab.ets` 推荐流 + 关注流多列分支统一改为 `WaterFlow` + `LazyForEach`（`ThreadDataSource` + `@Watch` 自动同步），支持**竖屏 3 列 / 横屏 4 列**动态切换（`display.on('change')` + `checkFormChange()` 兜底），`columnsTemplate` 动态绑定、骨架同列数；`ThreadCard` / `HomeTab` 已删除为 Flex 方案加的 `layoutWeight` / `maxHeight` / `height('100%')`；§4.2 决策 12 + 待办 / 风险自检四行、§6.2 已过检记录同步刷新；`tools/build.ps1` → **BUILD SUCCESSFUL**；**待真机验收**（竖屏 3 / 横屏 4 切换 + 快速滚动稳定性 + 多宫格卡操作栏 + 手机单列回归）。
-> 更新：2026-09-13 · **§4.8 吧内帖子列表（`ThreadList.ets`）已落地 + 构建通过**：① **列数口径改为跟首页一致 = 竖屏 3 列 / 横屏 4 列**（替换原「竖 2 / 横 3」草案）；② **置顶区纳入多列网格**（不再保持「整块通栏卡」——「置顶」标签行仍通栏，`PinnedThreadItem` 包 `Column().layoutWeight(1)` + 独立 `bgCard`/`borderRadius(26)` 入行分组、末行补空位键前缀 `pin_gap_`）；③ 前置依赖（`Breakpoint` / `CARD_COLUMNS_KEY`）**已全部解除**，可开工；④ **新增 T-F「平板下三项不拉伸」**：吧头经验条 `constraintSize({ maxWidth ≈ 220 })` 不拉伸（并补 `Blank()` 让签到钮仍贴右缘）、底部排序底栏 `sortBarWidth()` 加 `244` 上限不拉伸、右下 FAB 几何本身固定（`80×56` / 右缘 24 / 底距 30）；⑤ **FAB 位置锚点选 B + 整体居中**（用户拍板「按 B」后追加「不能居中对齐吗」）：新增 `BottomGroupShell()` 把「底栏 + 缝 12 + FAB」合并为**单个 `Row`**（净宽 336vp），**多列档整体居中、单列档保持现状左对齐 + 左缘 24**（手机 360 恰好占满，居中必须条件化，否则手机左移 12vp），替换原两处独立悬浮层调用，平板下不再分居两端。§4.8 需求 / T-B 列数函数 / T-C（新增置顶网格代码骨架）/ T-D / **T-F（含 B 方案实现骨架）** / 断点阈值 / 已拍板点表（5 项全部收敛、无待拍板）/ 风险自检（A 补空位 3 处、C 4 列窄列评估、T-F 签到钮左移护栏 + 组合 Row 消除两端错位面）/ 状态同步刷新。**代码已执行**：`ThreadList.ets` 落地 T-B/C/D/E/F 六项（新增 `threadColumns()` / `syncCardColumns()` / `onListFormAreaChange()` / `threadRows()` / `threadBlankSlots()` / `BottomGroupShell()` + 常量 `THREAD_LIST_SORT_BAR_MAX_WIDTH` / `THREAD_LIST_EXP_BAR_MAX_WIDTH`）；`tools/build.ps1` → **BUILD SUCCESSFUL**（1m01s）；**待真机验收**。
-> 更新：2026-09-13 · **§4.10 楼中楼详情同步 §4.9 二次拍板（仅更新文档，不开工）**：用户指示「楼中楼一起改」→ §4.10 与 §4.9 对齐（回复区 `WaterFlow` 三列瀑布流 / 宫格不拉伸不放大 + 左对齐 / 横屏左栏按「帖子本身宽度」），一次方案的「手写双列 / 4 : 6」作废，新增 **SP-G ~ SP-K**。**与 §4.9 的三处不可照抄点**：① **`sections` 段数 = 2**（本页**无「加载更多」UI / 无触底哨兵**，省略 §4.9 的段 2）；② **间距语言 = `Spacing.sm`(8)**（不是 `Spacing.md`12）；③ **卡内追加间距判定要重算**（现状用**全局下标** `commentIndex < length - 1`，多列后每列末条会多留 8vp → 列底空洞，改法：间距挪到 `rowsGap` / 传列内下标）。另：`syncSections()` 挂点必须**多一处** —— `locateNotifyTarget()` 追加 `commentsState` 时同步（本页唯一列表增长路径，漏了会 `itemsCount` 不匹配导致整页无法滚动）；SP-H 定位锚点 `spc_` 随卡进 `FlowItem`；SP-J 本页 `ImageGrid` 是独立实现需单独加 `maxWidth`；SP-K 沉浸层只有 `overlay` + `blendMode` **两项**且遮罩是 `height('100%')` 整区形态，**两项同层同迁**后需真机复验底部渐隐。待拍板点 5 / 6 / 7 **沿用 §4.9 拍板值**。§4.10 状态行同步更正「§4.6 H-B 已非阻塞」。**代码未改**。
-> 更新：2026-09-13 · **§4.9 帖子详情二次拍板（仅更新文档，不开工）**：用户同日二次拍板 —— **竖屏**「帖子内容不动 + **宫格图不拉伸不放大、左对齐** + 回复区改用**首页 `WaterFlow` 瀑布流、三列**」；**横屏**「左帖 / 右回复，回复区**三列瀑布流**，**帖子区域宽度 = 帖子本身宽度**（不再 4 : 6）」。文档新增 **DT-G ~ DT-J**：DT-G 用 `WaterFlow({ scroller, sections })` + `WaterFlowSections` 让「顶栏让位 + 主楼 + 回复表头」与「触底哨兵」跨列、楼层三列（含 5 条硬约束，最要命的是**各段 `itemsCount` 累计和必须严格等于子节点数，否则整页无法滚动** → 哨兵必须恒渲染）；DT-H 楼层定位 `.id` 随卡进 `FlowItem`；DT-I 横屏左栏改**固定宽度**取代 4 : 6；DT-J `ImageGrid` 加 `.constraintSize({ maxWidth })` 实现**不拉伸 + 自动左对齐**（一改三处共用调用点，手机档不生效 → 零回归）。一次方案的「**手写双列**」「**4 : 6**」随之作废；新增待拍板点 5（左栏宽度，建议 420）/ 6（宫格上限，建议 336）/ 7（右栏三列窄列观感）；状态行更正：**§4.6 H-B 已非阻塞**（§4.8 已用本地判据落地，可直接照抄）；§4.10 加同步提醒（本页是否沿用待确认，且本页**无触底哨兵 → DT-G 段 2 应省略**）。**代码未改**。
-> 更新：2026-09-13 · **§4.8 T-I 吧头多列档居中（当日回退）**：用户先要求「吧头改成居中对齐」→ `ForumHeaderBuilder` 外层 `Row` 加 `.constraintSize({ maxWidth: this.threadColumns() > 1 ? THREAD_LIST_HEADER_MAX_WIDTH : 99999 })`（常量 480）。**只加一行即可居中**：父层 `Column` 交叉轴默认 `HorizontalAlign.Center`，内容块限宽后自动居中，无需改嵌套 / 加 `justifyContent`。**同日用户拍板「还是回退到左对齐吧」→ 已移除该限制与常量，吧头恢复左对齐铺满**（改造前观感，手机 / 平板一致）。技术路径已验证可行，留待将来复用。`tools/build.ps1` → **BUILD SUCCESSFUL**；**待真机验收**。
-> 更新：2026-09-13 · **§4.8 T-H 吧主页「更多」弹窗几何统一**：用户真机反馈平板下弹窗被拉成通栏、纵向位置与全站其余弹窗不一致（要求「弹窗不要拉伸，调到跟首页置顶弹窗一个高度位置（手机模式也一样调位）」）→ `ThreadList.dialogCardWidth()` 改为 `max(200, min(400, 屏幕宽 − 48))`（新增 `THREAD_LIST_DIALOG_MAX_WIDTH = 400`，即系统弹窗默认宽度上限；手机档 `360 − 48 = 312 < 400` **逐像素不变**），`moreSheetController` 的 `offset.dy` 由 **-30 → -110**（与 `Favorite` 六处、`ForumsTab` 两处置顶弹窗统一；`ThreadDetail` 的 -140 有专属理由、勿动）。**遗留**：其余页面的 `dialogCardWidth()` 仍未封顶，平板下同样偏宽，如需全局统一可再开一轮。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m09s）；**待真机验收**。
-> 更新：2026-09-13 · **§4.8 T-G 转场适配（吧头静止且不被遮挡）**：用户真机反馈平板下「最新 / 热门 / 精选」左右切换**闪一下直接过去 + 一瞬间画面重叠**，追加要求「转场时吧头不要跟着切换」，再反馈「吧头被遮挡后再出现」→ 多列档换 `WaterFlow` 时漏了排序过场配套：① 多列档缺新页位移（单列档挂在「列表区 Stack」）；② `captureExitSnapshot()` 恢复**单列 / 多列同款**裁剪（裁掉吧头，否则旧页快照带着吧头滑出、与静止吧头重叠）；③ 多列档骨架屏补 `skeletonOpacity`；④ **位移最终改为逐张帖子卡片**（`.translate({ x: this.sortShiftX() })`，`sortShiftX()` 把 `inOffset` 的 ±100 百分比语义按根容器实测宽换算 vp）→ `WaterFlow` 容器与吧头**完全静止**。**首版「容器整页位移 + 吧头等量反向位移」已被证伪并弃用**：`WaterFlow` 是虚拟滚动容器、自带渲染区，反向位移后的吧头落在该区之外会被裁掉 → 真机表现为「吧头被遮挡后再出现」。同批修掉两个同源数据缺陷：`syncListDataSource()` 改为**逐项比对前缀**判定「尾部追加」（原先只比长度，切排序 / 刷新变长会误判 → 前段不重建、内容错乱），`HomeTab` 同源处一并改 `syncSource()`；`syncSections()` 加 `lastSectionKey` 去重。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m03s）；**待真机验收**。
-> 更新：2026-09-13 · **§4.8 T-G「吧内帖子列表多列档改 `WaterFlow` 瀑布流」**：用户真机反馈行分组仍拉伸置顶卡、留白大 → 多列档改为与首页同款 `WaterFlow({ scroller, sections })` + 静态 `FlowItem`（吧头）+ `LazyForEach(this.listDataSource)`（帖子）；**用 `WaterFlowSections` 让吧头跨列并随内容滚动**（用户追加要求「吧头不要固定在顶部，随内容流动」）：section 0 = 吧头（`crossCount 1` 独占整行）、section 1 = 主体（`crossCount 3/4` 多列）；**置顶卡作为瀑布流普通格子、不拉伸**（取消「置顶」通栏标签行与整块通栏卡）；新增 `ThreadListDataSource`、`waterFlowThreads()`、`syncListDataSource()`、`syncSections()`（挂 `onThreadsChanged` / `onLoadStateChanged` / 形态变化，保证 `itemsCount` 与子节点数一致）；单列档 / 搜索态保持原 `Scroll` 结构逐像素不变；`tools/build.ps1` → **BUILD SUCCESSFUL**（1m02s）；**待真机验收**。
-> 更新：2026-09-13 · **§4.9 / §4.10 真机错位修复**：用户真机反馈帖子详情页**竖屏 / 横屏回复区均有明显卡片重叠、横屏第三列溢出屏幕**（附截图），要求参考首页瀑布流（成品）修复 → 根因 = 两页 `ImageGrid` 都是「`Grid`（可滚动容器）嵌 `FlowItem` 且只有格高 120、**无总高**」，布局期 Grid 自测量高与渲染期不一致 → WaterFlow 按错高摆放后续 FlowItem → 重叠（首页成品无此问题，因首页卡片所有图片尺寸测量期即终值）。修复：① `ImageGrid` **显式总高**（行数 × 120 + 行间隙）；② `capMaxWidth` 参数 —— 仅通栏 / 左栏卡传 true（336 封顶），列内卡传 false（`'100%'` 跟随列宽）；③ 横屏右栏 `WaterFlow` 补 `.width('100%')` 防列宽按接近全屏值计算溢出。`tools/build.ps1` → **BUILD SUCCESSFUL**（55s）；**lint 0**；**待真机复验**（竖 / 横屏回复区无重叠、横屏第三列不出屏、图片点击预览正常、手机单列逐像素不变）。
-> 更新：2026-09-13 · **全量收口：设置页与全部二级页渐显带平板收窄（公共函数 `tabletTopFadeStop`）**：用户要求「软件设置 + 所有二级菜单」一并修复 → 全局检索定位 **11 处残留**（Settings / AutoSignSettings / UsageHabitsPage / ShieldSettings / FontSizePage / BlacklistManager / PersonalizedPage / Follow / FollowList / PersonalContent / SubPostDetail——楼中楼页的整区比例式渐显一并收口）。**收口为公共函数** `Theme.tabletTopFadeStop(coverVp)`（形态判定 deviceType tablet/2in1/isFoldable + 屏幕长边折算 + 失败回退 0.15，单点维护），各页仅两行改动：Theme import 追加 + 渐变中间 stop 写 `tabletTopFadeStop(98)`（各二级页顶部固定区均 98）。**手机全部回退原 0.15 逐像素不变**（函数内形态闸门）。此前五 Tab 页（HomeTab 动态公式 / ForumsTab / MessagesTab / Message / MineTab / Favorite=132）与本轮 11 页共 **17 处**渐显全部平板收窄；ThreadDetail / 楼中楼 TopFadeBand 为固定 88 高不受影响。Theme.ets 补 `display` import。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m14s）；**lint 0**；**待真机复验**（平板各二级页渐显只到顶栏底缘、手机全量逐像素不变）。
-> 更新：2026-09-13 · **§4.8 吧内帖子列表渐显带平板收窄（同五页批次）**：用户反馈吧内页同况 → ThreadList 的 `BottomFadeOverlay()`（写死 0.15，多列 WaterFlow 与单列 Scroll 两处挂点共用）接 `topFadeStop()`：平板 = `min(0.15, THREAD_LIST_HEADER_TOP_SPACE(90) / pageHeight)`（吧头让位 90 折算；pageHeight 为实时窗口高，横竖屏都准；**分母不用 viewportH**——那是 Scroll 视口高、已被顶栏与底栏让位吃掉，与窗口高不等，见 §4.8 字段注释），手机 0.15。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m23s）；**lint 0**；**待真机复验**（平板吧内页渐显只到吧头顶缘、手机不变）。
-> 更新：2026-09-13 · **§4.2 / 消息页渐显带收窄补漏（首页与消息页首轮未生效的根因）**：用户反馈首页与消息页仍覆盖过深 → ① **首页**：`updateFadeStop()` / `fadeStop` 是**无消费点的历史遗留**（§4.2 决策 5 时代残留），首页真正的渐显是自带的 `BottomFadeOverlay()`（写死 0.15，两条 feed 各挂一次）→ 已接 `topFadeStop()`（平板 = `HOME_TITLE_BAR_HEIGHT(108) / pageHeight` 实时窗口高，手机 0.15）；`updateFadeStop` / `fadeStop` / `HOME_FADE_MIN/MAX` 保留为无害遗留（后续 H-F 类清理项）。② **消息页**：底部 Tab 的消息页实际是 **`MessagesTab.ets`**（通知中心），首轮误改的 `Message.ets` 是另一路由页 → MessagesTab 已补同款收窄（isWideFormDevice + fadeCoverVp 长边 + topFadeStop 98 折算）。`tools/build.ps1` → **BUILD SUCCESSFUL**（56s）；**lint 0**；**待真机复验**（平板竖屏首页两条 feed 与消息页渐显只到顶栏底缘；手机不变）。
-> 更新：2026-09-13 · **五个 Tab 页顶部渐显带平板收窄（只覆盖顶部按钮与标题）**：用户真机反馈平板竖屏下首页 / 进吧 / 收藏 / 消息 / 我的五页的顶部满宽渐显带覆盖过深（到首页第一个卡片用户名位置），要求只覆盖顶部按钮与标题 → 根因 = 各页渐显 stop 按比例（0.15 / 0.20 / 动态夹取 [108,180]），平板竖屏 800vp 下即 120~160vp，远超顶栏 98。**修复（形态分档，手机零变化）**：① **HomeTab**：`updateFadeStop()` 平板档 raw 直接取 `HOME_TITLE_BAR_HEIGHT`(108)，手机维持 `vh × 0.15` 夹取；② **ForumsTab / Message / MineTab**：各新增 `isWideFormDevice` + `fadeCoverVp`（屏幕长边，aboutToAppear 取）+ `topFadeStop()`（平板 = `min(0.15, 98/长边)`，手机 0.15），`BottomFadeOverlay` 中间 stop 改走该方法；③ **Favorite**：同款但覆盖基准 = **132vp**（TopBar 98 + 分段切换区至 132，避免分段区下沿内容突兀变实），手机 0.20。补 import：ForumsTab / Favorite 加 `deviceInfo`，Message / MineTab 加 `deviceInfo + display`。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m00s）；**lint 0**；**待真机复验**（平板竖屏五页渐显只到顶栏底缘〔收藏到分段区底〕、卡片内容清晰；手机五页渐显逐像素不变；平板横屏渐显同步收窄）。
-> 更新：2026-09-14 · **渐显带修复经验沉淀为新文档 `docs/fade-band-fullwidth-fix.md`**：四轮排查（挂点回迁 / 容器显式宽 / Refresh 全宽 / 弃 DST_IN 改背景色渐变条）+ 硬切教训 + 快速排查清单 + 层级表，后续其它页面渐显带同类问题直接套用；README 维护文档清单同步登记。
-> 更新：2026-09-17 · **§4.9 帖子详情页横屏「主楼卡 = 回复卡等宽」（用户拍板，构建通过）**：`splitMainWidth()` 由「大折叠 屏宽/3、平板固定 420」改为**平板也取屏宽/3**（大折叠先例推广；推导：主楼卡宽 = L−24〔左16/右8 内距〕，回复每列 = (R−24−12)/2，R = W−L−12〔分栏缝 12〕，相等 ⇔ L = W/3 恰好凑平）→ 横屏分栏下主楼卡与回复列等宽。**竖屏不做**（用户二次拍板「竖屏不用」——曾短暂落地主楼限宽包裹，即日撤销；竖屏主楼保持满宽通栏）。`DETAIL_MAIN_WIDTH(420)` 降级为 currentWidth 未就绪时的回退值。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m08s）；**lint 0**。
-> 更新：2026-09-17 · **§4.9 帖子详情页横屏回复区改回 2 列（用户二次拍板，构建通过）**：昨日全站统一「竖 2 / 横 3」时详情页平板分支曾改 `isLandscape() ? 3 : 2`（横屏分栏右栏 3 列），用户实测后回调——**平板横竖屏均 2 列**（与 09-16 首拍同值；横屏分栏右栏 2 列）。其余 11 处页面「竖 2 / 横 3」不变。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m07s）；**lint 0**。
-> 更新：2026-09-17 · **全站平板列数统一「竖 2 / 横 3」（原竖 3 / 横 4 作废，构建通过）**：用户拍板 12 处页面列表列数统一改值。改动点（各页列数函数 `isLandscape ? 4 : 3` → `? 3 : 2`，注释同步）：① 首页 `HomeTab.updateColumns`（`w>h?4:3` → `w>h?3:2`；**阔直屏 `3/1` 与大折叠 `3` 分支不动**）；② 进吧页 `ForumsTab`（平板竖 2 与手机竖屏 2 同值，横 3）；③ 收藏页 `Favorite.favColumns`（收藏夹列表 / 点开列表 / 搜索态 / 吧分类 / 自定义分类全走此函数自动跟随）；④ 消息页 `MessagesTab`；⑤ 个人内容四页（我的帖子 / 我的收藏 / 我的点赞 / 浏览历史）`PersonalContent.pcColumns`；⑥ 他人信息页 `UserProfile.profileColumns`；⑦ 吧主页（含吧搜索页）`ThreadList.threadColumns`；⑧ 帖子详情页 `ThreadDetail.replyColumns` 平板分支 `2` → **`isLandscape() ? 3 : 2`**（昨日「横竖屏均 2」作废；横屏分栏右栏 3 列）；⑨ 全局搜索页 `Search.searchColumns`。方案 B 分桶 / 列模板 / 骨架列数 / 宫格 336 封顶等全部经列数函数自动跟随；手机档闸门（≥600）与各形态分支（阔直屏 / 大折叠）零改动。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m13s）；**lint 0**；**待真机复验**（12 处竖 2 / 横 3、旋转实时切换、翻页不跳位、手机档逐像素不变）。
-> 更新：2026-09-17 · **小窗 / 分屏 / 自由多窗适配（列数判定真源统一为「窗口」，构建通过）**：背景 = 平板横屏持机开自由小窗时，各页按 `display.getDefaultDisplaySync()`（物理屏）判横竖屏 → 窄小窗仍渲染 3 列（截图实证）。收口 12 文件：① **8 个列数页**（HomeTab / ForumsTab / MessagesTab / Favorite / PersonalContent / Search / ThreadList / UserProfile）列数函数**首行插窗口宽度闸门**（`pageWidth > 0 && pageWidth < 600` → 手机档；ForumsTab 手机档 = 2 列、阔直屏 = 1 列），置于大折叠恒 3 / 阔直屏竖 1 横 3 等**设备恒值分支之前**（原恒值分支会绕过宽度兜底）；② **窗口尺寸真源 display → 窗口**：HomeTab `checkFormChange` / Search·PersonalContent·UserProfile `refreshFormMetrics` / ThreadList `onListFormAreaChange` 改「窗口实值优先（onAreaChange 入参）、display 仅首帧兜底」，HomeTab `updateColumns` 的 `cardColumns` 下发改经 `homeColumns()` 闸门（不再裸写 this.columns）；③ **详情页** ThreadDetail / SubPostDetail `replyColumns` 同款窗口闸门（splitMode 既有 `currentWidth ≥ Breakpoint.sm` 判据天然安全、不动）；④ ThreadDetail `dialogCardWidth` 改窗口实宽优先（小窗内 400 封顶不再溢出窗口）；⑤ Index / UserProfile `isWideScreen` 的大折叠 / Pura X Max 设备恒值项补 `width ≥ 600` 条件（窄窗回落手机底栏 / 黑名单弹窗档）。**不做迟滞带**（大折叠竖屏窗口宽 ~630 紧贴 600，640 进档会回归既有 3 列）。全屏各档逐档对账**等价**（手机 / 平板 / 阔直屏 / 大折叠列数与底栏零变化）。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m18s）；**lint 0**；**待真机验证**（平板小窗 1 列、拉宽 ≥600 升多列、拖拽跨 600 翻档、全屏各档回归）。
-> 更新：2026-09-17 · **小窗三档中间档改两列（用户看小窗实拍三档后拍板，构建通过）**：小窗三档（小 / 中 / 大）中，中间档窗口宽落在 600~840、却吃平板档 3 列（每列 ~200vp 挤爆，截图实证）。9 个文件末档由「按窗口宽高比 竖 2 / 横 3」改为**按窗口宽度分档**：`≥840 → 3 列 / 600~840 → 2 列 / <600 → 手机档`（复用 `Breakpoint` sm/md 令牌）：① 8 个列数页（HomeTab〔不再吃 display 推导的 this.columns〕/ ForumsTab / MessagesTab / Favorite / PersonalContent / Search / ThreadList / UserProfile）；② 楼中楼 SubPostDetail `replyColumns` 同口径（≥840 恒 3 → 分档；ThreadDetail 因 09-16「平板横竖屏均 2」本就恒 2 不受影响）。**全屏零回归**：平板全屏竖 ~800 → 2、横 ~1280 → 3，与改前同值；阔直屏横 3（~830，宽屏分支在前）与**大折叠恒 3**（09-15 拍板竖横均 3）均不受分档影响。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m18s）；**lint 0**；**待真机验证**（中间档小窗 2 列、拉到最大档 3 列、全屏各档回归）。
-> 更新：2026-09-17 · **中档小窗仍 3 列真机反馈修复（HomeTab 列模板绕过闸门，构建通过）**：真机复核发现中档窗口仍 3 列——根因 = HomeTab 两条 feed 的 `WaterFlow.columnsTemplate` **直接绑 `this.columns`**（display 推导值，小窗下恒 3），而分支入口 `homeColumns() > 1` 已按窗口闸门放行 2 列档 → 「入口 2 列、模板 3 列」错位；小窗 1 列未露馅是因为 `<600` 走单列 Scroll 分支不经模板。修复：新增 `homeColumnsTemplate()`（与 `homeColumns()` 单点同源），推荐流 / 关注流两处调用点换用；全工程检索确认其余页列模板均走列数函数（ForumsTab `columnsTemplateOf(forumColumns())` 等），无同款隐患。**教训入档：列数消费方（模板 / 骨架 / 行分组 / cachedCount）一律走列数函数，禁止直绑 this.columns**。`tools/build.ps1` → **BUILD SUCCESSFUL**（34.7s）；**待真机验证**（中档小窗 2 列）。
-> 更新：2026-09-17 · **列数档位回归「按窗口横竖屏」——竖 2 / 横 3（宽度分档作废，构建通过）**：用户复看小窗三档后把上一轮的**按窗口宽度分档**（`≥840→3 / 600~840→2 / <600→手机档`）整体回退为**按窗口横竖屏**：`isLandscape ? 3 : 2`（**竖屏一律 2 列**，「≥840 竖屏 3 列」作废；`<600` 窄窗仍在首行闸门回手机档）。改动 **9 文件 10 处列数函数**：① 8 个列数页（HomeTab〔`updateColumns` 按 display 横竖屏把 3/2 写入 `this.columns`，`homeColumns()` 只加闸门不再吃 `Breakpoint.md`〕/ ForumsTab / MessagesTab / Favorite / PersonalContent / Search / ThreadList / UserProfile）；② 楼中楼 SubPostDetail `replyColumns`（由二次拍板的「≥840 恒 3」同口径改 `isLandscape() ? 3 : 2`）。**设备形态分支与手机闸门零改动**（阔直屏竖 1 横 3 / 大折叠竖 2 横 3 / Pura X Max / `<600` 手机档仍在各自分支处先行返回）；**ThreadDetail 回复区维持 09-16「平板横竖屏均 2 列」拍板**，不受本档影响（其 `replyColumns` 三次口径下仍是 `return 2`）。`tools/build.ps1` → **BUILD SUCCESSFUL**；**lint 0**；**待真机复验**（平板竖屏 2 列、横屏 3 列、旋转实时切换、自由多窗随宽高比翻档〔横扁小窗→3 / 竖高小窗→2〕、手机档逐像素不变）。
-> 更新：2026-09-17 · **§4.9 宫格单格高收口（大折叠 / Pura X Max 防拉伸补全，构建通过）**：`gridCellHeight()`（大折叠 / Pura X Max 展开 = 72、其它形态 = 120）此前只用在 `Grid` **总高**表达式上，而 `GridItem` 内的 `Stack` 与 `ThreadGridImage` 仍硬编码 `.height(120)` → 那两类形态「总高按 72 行算、格子按 120 渲染」自相矛盾，72 档的防拉伸实际未生效（表现 = 图被撑高 / 行高被顶开）。改为**一处 `gridCellHeight()` 三处同源**：内层 `Stack`、`ThreadGridImage`、`Grid` 总高，外加楼层卡估算器 `imgRows × 格高` 项与两处注释。**手机档 / 平板 / 阔直屏 = 120 逐像素不变**；阔直屏回复单列不在 72 档、不受影响。`tools/build.ps1` → **BUILD SUCCESSFUL**（34.5s）；**lint 0**；**待真机复验**（大折叠展开态、Pura X Max 展开态宫格比例，手机 / 平板回归）。
-> 更新：2026-09-16 · **三页底栏平板档统一 400 = 弹窗宽度（构建通过）**：用户拍板「平板横竖屏底栏宽度 = 各页弹窗宽度」，三处一次落地——① **首页**（§4.2/§4.6）：`pillWidth()` 宽屏档 `480 → 400`（原「大折叠 400 / 平板 480」双值合并为恒 400，与置顶弹窗 `dialogCardWidth` 400 同宽），LegacyShell 兜底壳同步；② **他人信息页**（§4.11）：同款合并 → 400（与黑名单弹窗 `panelWidth` 400 同宽）；③ **帖子详情页**（§4.9）：`DETAIL_DOCK_TABLET_WIDTH` **592 → 400**（与跳转官方弹窗 `dialogCardWidth` 400 同宽，原「592 现有基础宽一倍」作废；底栏加宽 592 时校准的排序壳左移微调值 -40 **可能失准，真机复核项**）。三页手机档「屏宽−48/−64」逐像素不变；大折叠展开档原 400 不变（合并进统一值）。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m17s）；**lint 0**；**待真机复验**（三页底栏 400 居中横竖屏一致、详情页排序胶囊与底栏左缘对齐〔微调值复核〕、手机档逐像素不变）。
-> 更新：2026-09-16 · **§4.9 帖子详情页回复区改恒 2 列 + 宫格图片不拉伸（构建通过）**：用户拍板「平板竖屏和横屏回复区域都改成两列，宫格图片不要拉伸」。① **列数**：`replyColumns()` 平板分支恒 3 → **恒 2**（横竖屏同值；阔直屏恒 1 / 大折叠 2 / 手机 1 各分支不动，平板与现有大折叠档同值但判据独立保留）；方案 B 分桶 / 估算列宽自动跟随。② **宫格不拉伸**：楼层卡 / 楼中楼卡 `ImageGrid` `capMaxWidth` false → **true（336 封顶）**——2 列后列宽 ≈494 > 336，跟随列宽会格宽 164 vs 格高 120 横向拉伸；封顶后格宽 108/120 ≈ 手机档比例，且 3 列 / 单列档列宽 ≤336 封顶不生效逐像素不变；两处卡容器均已 `alignItems Start` → 限宽后宫格靠左（主楼通栏卡 capMaxWidth 本就 true 不动）。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m23s）；**lint 0**；**待真机复验**（竖 / 横屏回复区 2 列、带图楼层宫格 336 左对齐不拉伸、分栏横屏右栏 2 列、手机与阔直屏 / 大折叠各档逐像素不变）。
-> 更新：2026-09-15 · **§4.9 帖子详情页「跳转到官方贴吧」弹窗不拉伸（构建通过）**：用户拍板 → `dialogCardWidth()` 补 **400 封顶**（T-H 同款 `max(200, min(400, 屏宽−48))`）——原实现只有下限 200 无封顶，平板屏宽下弹窗拉成通栏（原注释臆测的「系统默认 400 上限兜底」实测未兜住）。手机档 312 < 400 逐像素不变。**遗留提示**：本页 `LinkConfirmDialog`（链接跳转确认自绘浮层）同为通栏宽度，未在本次拍板范围，同况待拍板。`tools/build.ps1` → **BUILD SUCCESSFUL**（27s）；**lint 0**。
-> 更新：2026-09-15 · **§4.11 他人信息页平板适配落地（用户重定方案，构建通过）**：用户重新拍板 2 项并当场落地——① **发布的帖子 + 关注的吧都采用首页同款瀑布流竖 3 / 横 4**（原 §4.11「`List + lanes` 竖 2 / 横 3」方案作废）：判据从零建补齐（`isWideFormDevice` + `refreshFormMetrics()` 首帧/onAreaChange 兜底 + `profileColumns()` 闸门+≥600+横4/竖3；`isWideScreen`(840) 系底部浮槽胶囊旧判据保留不动）；两 Tab 均改**列内独立堆叠**——`ListItem > Row({space:8}) > ForEach(列索引) > Column.layoutWeight(1)`（§4.12 修复后结构：列外必须有横排 Row、内层直读 `bucketColumns(...)[colIdx]`），通用 `bucketColumns<T>()` 方案 B（阈值 240，LikeCard 等高小卡恒为纯轮转）；间距语言 = List space 8 全同源（卡片无 margin，列内 8 = 列间 8 天然一致）；`Header` / 顶部 98 占位 / 底部 160 占位保持通栏；`onReachEnd` 分页 / 骨架（columns 默认 1 红线）/ 沉浸挂点零改动。② **弹窗不拉伸**：取消关注 / 拉黑确认两处自绘浮层卡片 `calc(100%−48vp)` → **`panelWidth()` = max(200, min(400, 屏宽−48))**（T-H 同款，手机 312 逐像素不变）；排序菜单 bindMenu 宽 180 固定不受影响；LegacyShell 底部胶囊（API<26 兜底）非弹窗不动。原 §4.11 「用户信息居中已满足零改动」结论维持。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m03s）；**lint 0**；**待真机复验**（两 Tab 竖 3 / 横 4 瀑布流、弹窗居中 400 不拉伸、翻页不跳位、手机单列与弹窗 312 逐像素不变、折叠屏展开↔折叠切换）。
-> 更新：2026-09-15 · **§4.7 全吧搜索平板适配落地（用户重定方案，构建通过）**：用户不按原 §4.7 方案（横屏搜索框封顶 1000 / 宽高比判据等），重新拍板 3 项并当场落地——① **底栏不拉伸**：`pillWidth()` 形态分档，平板档封顶 **480**（与首页底栏平板档同口径，同为 icon+文字三钮栏），手机档「屏宽−48」逐像素不变；② **搜吧 / 搜人页竖 3 / 横 4 列**：`ForumResults` / `UserResults` 相关吧列表、用户列表改**列内独立堆叠**（推荐位 exact 卡、空态、ModuleFooter 保持通栏）；③ **搜贴页首页同款瀑布流竖 3 / 横 4**：`PostResults` 改列内独立堆叠 + **方案 B 带滞回最短列分桶**（通用 `bucketColumns<T>()`，阈值 240；估算器按多列档口径——PostCard 标题/摘要 ≤2 行、Forum/User 卡头像行+slogan/intro ≤1 行）。判据从零建（§4.12 模板）：`isWideFormDevice` + `refreshFormMetrics()`（aboutToAppear 首帧 + 根容器 onAreaChange 兜底）+ `searchColumns()`（闸门 + ≥600 + 横 4 / 竖 3）；结构照收藏页五轮教训（外层 ForEach 遍历列索引、内层直读 `bucketColumns(...)[colIdx]`）。三个模块共居 `Tabs+TabContent` 滚动容器（非 List），无 ListItem 迁移、无骨架/预加载改动；模块对滑动画 / 沉浸属性零改动。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m12s）；**lint 0**；**待真机复验**（搜吧/搜人/搜贴三模块 3/4 列、底栏 480 居中不拉伸、翻页不跳位、手机单列逐像素不变；另注：搜吧/搜人数据当前因旧 web 端点停摆必空——多列空态即空态居中，不受影响）。
-> 更新：2026-09-14 · **§4.12 间距统一（上下 = 左右 = 6vp，模拟器验收通过）**：用户反馈多列档卡片「上下间距跟左右间距不一致」→ 根因 = `ContentCard` 自带 `.margin({ bottom: Spacing.md })(12)`（单列时代承担行间距）叠加列内 `space 6` → 上下 18 vs 左右 6。修复：`ContentCard` 加 `bottomMargin` 参数——**单列档传 `Spacing.md`(12) 逐像素不变**、**多列档传 0**（间距全交外层 `Column({ space: 6 })` 承担 → 上下 = 左右 = 6）；分桶估算器同步（去 `+12` 底距、列内间距 `Spacing.md` → 6 与渲染同源）。`tools/build.ps1` → **BUILD SUCCESSFUL**（32s）；**lint 0**；hdc 装包 + 自动导航截图验收：**我的点赞页上下左右间距一致**。
-> 更新：2026-09-14 · **§4.12 个人内容三界面瀑布流落地 + 模拟器装包验收通过（修「漏横排 Row」布局 bug）**：用户拍板「三个界面采用首页一样的瀑布流，竖屏 3 列 / 横屏 4 列」→ **推翻 2026-09-13 的 `List + lanes` 竖 2 / 横 3 方案**，改**列内独立堆叠 + 方案 B 分桶**（同 §4.9/4.10/§4.8 T-D 范式）。**首版 bug（模拟器装包实测揪出）**：`cols=4` 判据已生效但渲染仍通栏——多列分支把 4 列直接纵向塞进 4 个 `ListItem`，**漏了横排 `Row` 容器**（对比 §4.8 T-D 搜索页实现有 `Row({space:6})`）→ 修复：`ListItem > Row({space:6}) > ForEach(列索引) > Column.layoutWeight(1)`；连带修预加载判据（多列下内容区只有 1 个 ListItem，`end >= 列数-1` 永不成立 → 改 `end >= 1`）。**验收（hdc 全自动：install -r → aa start → uitest 点击导航 → snapshot 截图）**：我的点赞 / 我的帖子 / 浏览历史三页**横屏四列瀑布流全部正常**（各列底部收敛、卡内底行窄列无溢出）；诊断日志确证 `type=tablet w=1440 land=true cols=4`、首帧 `cols=1` 由 `onAreaChange` 兜底回填——判据链工作正常（用户此前「没变化」根因 = 模拟器跑旧包，本轮已装最新 HAP）。临时诊断日志已删、`tools/` 临时截图已清；干净包（29s）已重装模拟器。**剩余复验**：竖屏三列、折叠屏展开↔折叠切换、翻页不跳位、手机单列逐像素不变。
-> 更新：2026-09-14 · **§4.8 T-D 二次更正：吧内搜索结果改「列内独立堆叠 + 方案 B 分桶」瀑布流（落地 + 构建通过）**：用户要求搜索结果「跟首页一样的瀑布流」→ 原「行分组 + 末行补空位」把矮卡下方留白拉大（有无图 / 图多图少交错时尤甚）。落地（仅动 `SearchResultsBuilder` 多列分支）：① 新增 `searchColumnsData()`（方案 B 带滞回最短列，阈值 `THREAD_SEARCH_COL_BALANCE_THRESHOLD=240`）+ `estimateSearchCardHeight()`（按 `cardColumns>1` 渲染口径：标题/摘要行数 + 单图 `min(w/1.6,220)` + 宫格 `⌈n/3⌉×min(w/3,140)`）+ `searchColIndexes()`；② 多列分支改列内独立堆叠（外层遍历列索引、内层**直读状态源** `searchColumnsData()[colIdx]`——收藏页五轮教训：外层稳定 key 复用 + 内层用传入 col = 更新断链）；新增卡片 160ms 淡入。**容器不变**：搜索态在外层 `Scroll` 内（WaterFlow 嵌 Scroll 是滚动劫持反模式），预加载 / 触底 / 自动续载全部原样；`cardColumns` 全局标记已无条件下发无需处理。§4.8 T-D 小节二次更正。`tools/build.ps1` → **BUILD SUCCESSFUL**（48s）；**lint 0**；**待真机复验**（搜索结果三/四列瀑布流、长列被补位填平、翻批不跳位不闪、单列手机不变）。
-> 更新：2026-09-14 · **§4.1 进吧页平板适配开工落地（竖 3 / 横 4，构建通过待真机验收）**：用户拍板（① 最小单列宽保护不启用；② 「创建吧」卡片随流不独占；③ 顺带修弹窗封顶 + 渐显带满宽）。落地：① 列数基础设施（`pageWidth/pageHeight/isLandscape`，aboutToAppear 首帧 + 根 onAreaChange 兜底；`forumColumns()` 大屏横 4 / 竖 3、闸门 + 600 门槛、手机 2 列不变；`columnsTemplateOf()`）；② `columnsTemplate` 换 `columnsTemplateOf(forumColumns())`；③ 顺带 1：两处弹窗 `dialogCardWidth()` 封顶 400（T-H 同款，手机档 312 < 400 逐像素不变）；④ 顺带 2：顶部渐显带**弃整页 DST_IN 遮罩**（`BottomFadeOverlay`/`topFadeStop`/`fadeCoverVp` 死代码删除），改 `TopFadeBand` 背景色渐变条（高 98 = 顶栏按钮 + 标题，挂页面层列表之后、悬浮 TopBar 之前——官方 title 槽位路径 TopBar 更高不受影响），按 `docs/fade-band-fullwidth-fix.md` 经验杜绝右缘缺块。`tools/build.ps1` → **BUILD SUCCESSFUL**（29s）；**lint 0**；模拟器已装包，**待真机复验**（平板竖 3 / 横 4、折叠态回 2、手机 2 列逐像素不变、弹窗 400 封顶、渐显带满宽只盖顶栏）。
-> 更新：2026-09-14 · **§4.6 宿主底栏平板横屏档（用户反馈：横屏底栏内部偏高、图标文字上下留空多）**：底栏几何由「手机 / 宽屏」两档扩为**三档**——新增**平板横屏档**（`BAR_H_WIDE_LAND=62` / `BAR_RADIUS_WIDE_LAND=31` / `ITEM_H_WIDE_LAND=50` / `ITEM_RADIUS_WIDE_LAND=25` / `PAD_V_WIDE_LAND=4`），由新增判据 `isWideLandscape()`（`isWideScreen && currentWidth > currentHeight`）驱动；**平板竖屏档（74/37/58/29/6）与手机档（66/33/54/27/4）完全不动**。同步新增 `@State currentHeight`（根 `onAreaChange` 写入）。`tools/build.ps1` → **BUILD SUCCESSFUL**（29s）；**lint 0**；模拟器已装包，**待横屏复验**（若仍觉留空可把 62 再降到 56，圆角同步 28）。
-> 更新：2026-09-14 · **§4.4 五轮（加载体验优化回归修复，实测已通）**：优化"列 key 稳定化"后翻页又失效——外层 ForEach 复用列容器时，**内层拿到的还是旧的 col 数组**（数据源是外层传入值）→ 数据更新而 UI 不动（`contentH` 又恒定 1753）。修法：外层 ForEach **只遍历列索引**（`colIndexes()`，key = `ncolgrp_${colIdx}` 稳定复用），内层数据源**直接读 @State 分桶数组** `shownReplyCols[colIdx]`（每次 build 重新取值 → 增量生效）。**实测（hdc + 模拟器）**：reach end → 加载成功且 **contentH 1753 → 3064 → 4293** 持续增长，page 2→5 连续翻页 ✓。**踩坑模式（记）**：外层 ForEach 稳定 key 复用 + 内层用外层传入的数据 = 更新断链；嵌套 ForEach 的内层必须直读状态源。最终优化保留：加载前 syncAll 仅空列表执行（静默加载）、新增卡片 160ms 淡入、Scroller 记录/恢复滚动位置。诊断日志已全部移除，`tools/build.ps1` → **BUILD SUCCESSFUL**（28s）；**lint 0**；模拟器已装最终包，**待用户复验闪屏观感**。
-> 更新：2026-09-14 · **§4.4 加载体验优化（翻页不再闪）**：① 加载**前**的 `syncAll()` 改为**仅空列表时执行**（列表态不看 loadState，提前同步只多一次整体重建 = 用户看到的"闪一下"），已有内容时静默加载、结果返回后一次性同步；② 分桶外层 ForEach 的 key 由 `colIdx+col.length+首元素id` 改为 **`colIdx+列数`**——数据追加时列容器复用、只增量渲染尾部卡片，杜绝"整列销毁重建"；③ 新增卡片加 `TransitionEffect.OPACITY` 160ms 淡入；④ 两个子 Tab 各配 `Scroller` + `onScroll` 记录 / `onAppear` 恢复滚动位置，加载后 UI 重建仍在原位置续接（不跳）。`tools/build.ps1` → **BUILD SUCCESSFUL**（25s）；**lint 0**；模拟器已装包，**待用户复验**（滑动到分页点是否还有闪屏 / 位置是否跳）。
-> 更新：2026-09-14 · **§4.4 翻页修复四轮（真因：`@Builder` 参数按值传递，实测已修复）**：三轮结论有误（误把"截图"当证据，实际硬指标 `contentH` 仍恒定 1753）→ 继续 hilog 实证定位真因：**`@Builder` 参数按值传递**——`this.NotifyColumnsBlock(tab === Reply ? colsA : colsB)` 传的是**三元表达式**，ArkUI 规则下按值传递**只有传入"状态变量本身"才触发刷新，表达式不触发** → 分桶数据更新了但多列块永不重建（界面永远第一页）。修复：**多列 Row 内联进 TabPane**（build 上下文直接读 @State，依赖可靠建立），废弃 `NotifyColumnsBlock` @Builder。**实测（hdc + 模拟器，硬指标）**：进消息页 `contentH=1753` → 滑动翻页后 **`contentH=5728`**（内容高度增长 3 倍多 = 新卡片真实渲染）。诊断日志已移除，最终包已装模拟器启动。`tools/build.ps1` → **BUILD SUCCESSFUL**（28s）；**lint 0**。**教训（新增）**：① 列表渲染数据**禁止经 @Builder 参数传递**（尤其表达式），必须内联或改用 `@Component` / `$$` 按引用；② 验证 UI 是否更新要看**可量化的布局指标日志**（内容高度 / 节点数），不能靠"看起来对"。
-> 更新：2026-09-14 · **§4.4 翻页修复三轮（hilog 实证定位真因：镜像更新未驱动渲染）**：加 `[NotifyPager]` 诊断日志 + hdc 连模拟器（Matex7，已登录）实测滑动复现——**数据层完全正常**（page 1→10、listLen 0→175、hasMore=false），但 **UI 停在第一页**（内容高度恒 1753、`notifyColumnsData` 不再被调用）→ 真因 = `@State` 镜像（shownReply）替换后，**TabPane（@Builder 经 Tabs/TabContent 嵌套 + `mirrorOf()` 方法间接取值）未被触发重渲染**。修复（数据驱动兜底）：分桶结果**主动算好写入独立 `@State`**（`shownReplyCols` / `shownAtCols`，在 `syncAll` 内随镜像同步计算），`NotifyColumnsBlock` 数据源直接读该 @State 数组（不再经方法间接取镜像）→ 装包实测翻页链路全通（bucket src=20→120、page 3→7 连续加载、UI 渲染出后续页卡片，截图实证）。诊断日志已全部移除，模拟器已装最终包。**经验**：@Builder（尤其经 Tabs/TabContent 嵌套）内通过方法间接读取 @State 的更新触发不可靠，列表类渲染数据应显式写入 @State（分桶结果 / IDataSource 同思路）。`tools/build.ps1` → **BUILD SUCCESSFUL**（29s）；**lint 0**。
-> 更新：2026-09-14 · **§4.4 翻页修复二轮（数据驱动续拉）**：一轮的 onAreaChange 方案失效——`minHeight '100%'` 撑满下内容高度恒定、onAreaChange 首次触发又撞上第一页 Loading（被防重挡掉）→ 此后高度不变永不再触发。改为**数据驱动**：内容高 / 视口高记入字段（onAreaChange 写入），`loadMessages` 每页完成后**主动判断**内容高 < 视口 + 150 即续拉下一页（递归每页一次、hasMore=false / Loading 双重防重终止）；onAreaChange 触发时也同步判断兜底。**经验**：依赖布局回调的自动续拉在 minHeight 撑满场景会失效（高度不变 = 回调不来），续拉判断必须挂在数据加载完成点。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m05s）；**lint 0**。
-> 更新：2026-09-14 · **§4.4 真机修复（平板翻页卡死）**：平板 3/4 列把一页 20 条摊薄后内容可能**填不满视口** → Scroll 无可滚距离、`onReachEnd` 一次都不触发 → 卡在第一页（手机单列 20 条必超屏故正常）。修复：多列分支内容 Column 挂 `onAreaChange`——内容高未超视口（+150 让位余量）即自动续拉 `loadMessages`，直到填满或没有更多（`loadState Loading` / `hasMore=false` 内部双重防重，无死循环）。`tools/build.ps1` → **BUILD SUCCESSFUL**（54s）；**lint 0**；**待真机复验**（平板进入两子 Tab 自动连续加载填满一屏、滚到底继续翻页、消息少的分类不无限请求）。
-> 更新：2026-09-14 · **§4.4 消息页平板适配落地（回复 / 提到我的多列，构建通过待真机验收）**：用户拍板「回复和提到我的都采取首页一样的瀑布流，竖屏三列，横屏四列」。按本页 floor-vanish 实证（§4.4 现状注释：沉浸布局 + 虚拟滚动(List)有视口剔除误删风险，已改 Scroll 全量渲染）→ 瀑布流以**观感等价的「列内独立堆叠 + 方案 B 带滞回最短列分桶」**实现（Scroll 全量渲染，**禁止回归 WaterFlow/List 虚拟滚动**），未用 WaterFlow 容器。落地：① 基础设施 `pageWidth/pageHeight`（aboutToAppear 首帧 + NotifyContent 根 Column onAreaChange）、`isLandscape()`、`notifyColumns()`（闸门 + 600 门槛，竖 3 / 横 4）；② `notifyColumnsData()` 分桶（阈值 240）+ `estimateMessageCardHeight()`（昵称行基线 64 + 标题 1 行 + 正文 ≤3 行 fs14 + 引用 ≤2 行 + 吧名行，文本列宽 = 列宽 − 头像 44 − 间距 − padding）；③ `NotifyColumnsBlock()` 列内独立堆叠 Row；④ `TabPane` 双分支——多列 Scroll（含 minHeight '100%' 贴顶修复口径、NOTIFY_TOP_PAD 让位、底部 150、onReachEnd 平移）/ 单列原样逐像素不变。手机档闸门恒 1 列走原结构。`tools/build.ps1` → **BUILD SUCCESSFUL**（30s）；**lint 0**；**待真机验收**（平板竖 3 / 横 4 两子 Tab、列均衡、翻页不跳位、渐显带满宽、手机单列逐像素回归、折叠屏展开↔折叠）。
-> 更新：2026-09-14 · **§4.3 渐显带四修（去全实段消硬切）**：用户反馈背景色条方案「内容到顶栏像被硬切」——首版渐变 [bg,0]→[bg,0.5]→[透明,1] 的前半段全实背景色让内容一进条顶就被盖死。改 **[bg,0]→[transparent,1] 线性渐变**（顶部即开始渐现，与首页挖洞式「内容从顶栏下渐现」观感一致）。`tools/build.ps1` → **BUILD SUCCESSFUL**（29s）；**lint 0**。
-> 更新：2026-09-17 · **§6.8 分类变更跨页回流（数据链路修复，几何零改动）**：用户报「详情页长按收藏 → 面板内新建分类 / 选分类 → 完成 → 打开收藏页，自定义分类列表仍不刷新，须重启 App 才出现」。根因 = 收藏页是 Index 内**常驻 @Component**（非 @Entry，`onPageShow` 不回调；`refreshFromCache()` 也只重读收藏项、从不重读分类），而 `categories` / `mappings` 只在该页 `loadAll()`（aboutToAppear / 换号）里读一次 → 外部落库没有任何回流通路。修法 = 新增 AppStorage 广播 token **`favCatChanged`**：写方自增——`FavCategoryPicker.commitCreate()`（面板内新建分类落库后）与 `ThreadDetail.applyPickCategory()`（完成归类落库后）；订阅方 = 收藏页 `@StorageLink('favCatChanged') @Watch('onCatChanged')` → `reloadCategories()` 重读 `loadCategories` + `loadMappings`（纯本地零网络，不动收藏列表那条 refreshFromCache 线），并在当前停留的自定义分类已被删时回落分类根视图。收藏页自身 CRUD / 移入（@Link 回写）不广播，保持零变化。`tools/build.ps1` → **BUILD SUCCESSFUL**；**lint 0**；**待真机复验**。
-> 更新：2026-09-17 · **§4.3 收藏归类面板「新建分类」行加号列对齐（纯面板内几何微调）**：用户要求「新建分类的加号跟勾选圆左对齐，文字也跟着调整」→ 收起态由「20 透明占位（对齐勾选圆）+ 44 图标圆（加号）+ 文字」改为「20 宽列内居中加号（与勾选圆同列、同视觉中心）+ 文字随之前移一列」，删掉 44 图标圆（加号不再占第二列）；加号列高取 44 与分类行图标圆等高 → 行高（padding 16×2 + 44）不变，行不塌；加号不设品牌色底圆，与「已勾选」实心勾选圆区分。展开态（输入行 + 取消 / 保存）与其余条目几何、材质、文案零改动。`tools/build.ps1` → **BUILD SUCCESSFUL**；**lint 0**；**待真机复验**。
-> 更新：2026-09-17 · **§4.3 收藏归类面板抽为共用组件 + 详情页长按收藏钮入口 + 新建分类重名拦截（功能改动，几何零改动）**：① 新增 `components/FavCategoryPicker.ets` 作单一来源（面板 UI / 勾选互斥 / 新建分类校验；**不碰持久化**，落库交宿主 `onDone`），收藏页原根节点 `.bindSheet` 与 `MovePanelContent` 整体迁入（62% 高 / 遮罩 `#66000000` / 顶部圆角 24 / `ImmMaterial.sheet()` / 无拖拽条逐项不变），「完成」由 `Favorite.applyMove(checked)` 承接；② **详情页新增长按入口**：收藏钮短按行为不变，长按 350ms 弹同一面板（`ThreadDetail.openCategoryPicker`），「完成」走 `applyPickCategory`——未收藏则先按短按同链路收藏、再替换式归类；**下滑 / 点遮罩关闭 = 零副作用**（写库全在 onDone）；③ **重名拦截**：面板内新建、分类管理页新建 / 改名、重命名弹窗三处统一「该分类已存在」（改名排除自身）。`tools/build.ps1` → **BUILD SUCCESSFUL**（39s）；**待真机验收**（详情页长按弹面板并收藏归类、关闭无痕、收藏页移入面板行为与几何逐像素不变、重名提示、手机 / 平板 / 折叠各形态）。
-> 更新：2026-09-18 · **§4.3 收藏归类面板新增常驻搜索框（用户指定「放在面板最顶端」，含面板高度变更）+ 顶端留白对齐左右 + 卡片圆角增大**：用户提出「自定义分类多起来后，希望用搜索快速找到分类并移入」并圈定落点为**面板上沿之上那条横带**（该处原属系统遮罩、应用塞不进内容）→ 方案定「**面板整体加高一条搜索框 + 搜索框置顶**」：① `components/FavCategoryPicker.ets` 面板最顶端插入常驻搜索框（`sys.symbol.magnifyingglass` + `TextInput`，胶囊 40 高、宽 `calc(100% - 32vp)`，与标题行 / 列表同取 `Spacing.lg` 左右外边距；材质与列表条目**同源** `ImmMaterial.cardAction()` + 半透明底 `#B3FFFFFF` / `#B31B1E24`）；② 新增 `@State query` + `filteredRows()`（空串原样返回 → 「未分类恒首位 + 分类顺序」零变化；有词按名称大小写不敏感子串匹配）+ `noMatch()` 空态（列表内插一条 160 高「未找到相关分类」提示，**不替掉整个 List** → 下方常驻「新建分类」入口不被挤掉）；③ `resetCreateState()` 更名 `resetInputs()`（关闭面板一并回收搜索词）；④ **顶端留白 `8 → Spacing.lg`(16)**（同日第二轮，用户真机看图后要求「上间距与左右间距一致、成同心圆观感」）：外层 Column 的 `padding({ top: 8 })` 改为 `Spacing.lg`，与搜索框 / 标题行 / 列表同取左右 `Spacing.lg` → **上 / 左 / 右三边等距**，胶囊圆角（full，40 高 → r20）嵌在面板圆角（r24）内成同心观感；⑤ **面板高度 `62% → 67% → 75%`**（同日两轮，第二轮为用户真机看图后拍板加大）：新增内容净高 ≈ 52vp（框 40 + 与标题行间距 `Spacing.xs` 4 + 顶端留白 +8），远小于档位放大值 → **列表可视区不降反增**，遮罩只剩顶部一条，**高度与留白都是本次的刻意变更而非回归**；⑥ **卡片圆角 `Radius.lg`(16) → 组件内常量 `PICKER_CARD_RADIUS`(20)**（同日第三轮，用户要求「移入分类下面收藏夹卡片的圆角增大，并给出可微调的参数」）：三处卡片（分类条目行 / 新建分类输入行 / 「＋ 新建分类」入口行）改为共用文件级常量 `const PICKER_CARD_RADIUS: number = 20`，**改这一个数即三处同步**（**不引全局 `Radius.lg`**：面板卡片要比全局卡片更饱满且要能随时回调，全局 token 不动以免波及其它页）；取值依据 = 与面板顶部搜索胶囊同值（40 高全圆角 → r20）、与面板自身顶圆角（系统半模态 24）成 24 / 20 / 20 的递减梯度；卡高 76（内容 44 + 上下 padding 16×2）→ 半径上限 38 才变胶囊，20 仍在圆角矩形区间，可调档位 16 / 20 / 24；⑦ 刻意不设 `defaultFocus`（打开面板默认不起键盘，列表浏览不被遮挡）。**遗留（挂真机门）**：面板 **75%** + 键盘 ≈38% 已远超整窗，系统顶起 / 压缩 sheet 时最顶端的搜索框有被顶出屏的风险 —— 复现即回退「搜索框挪到标题行之下 + 高度回调 62%」或「高度退回 67%」（已写入代码注释）。`tools/build.ps1` → **BUILD SUCCESSFUL**；**lint 0**；**待真机验收**。
-> 更新：2026-09-14 · **§4.3 渐显带终版方案（弃整页 DST_IN 遮罩，改 Stack 顶层背景色渐变条）**：Refresh 全宽修复后手机仍缺块（平板正常）→ 判定「整页 DST_IN 遮罩 + blendMode OFFSCREEN」的**离屏层宽度在手机上解析异常**，挂点怎么调都不可靠 → **弃用该方案**：`BottomFadeOverlay`（整页 DST_IN）删除，新增 **`TopFadeBand`**——FavContent Stack 顶层满宽（zIndex 8）**背景色渐变条**（高 132 = TopBar 98 + 分段区 ~34；`Theme.bg` → 透明三段渐变，ThreadList TopFadeBand 成品同款思路；下层是纯背景色故视觉等价渐隐），宽度跟随 Stack（全宽已被页面背景实证），彻底不依赖列表宿主宽度解析；8 处列表上的 `.overlay(BottomFadeOverlay)` + `.blendMode` 全部移除（expandSafeArea / clip 保留）。层级：盖列表内容，低于 EditBar(15) / 兜底胶囊行(13)，槽位顶栏在 Navigation title 层更高；`hitTestBehavior(None)` 不挡交互。`tools/build.ps1` → **BUILD SUCCESSFUL**（31s）；**lint 0**；**待真机复验**（四界面渐显带满宽无缺块、只盖按钮与标题区、暗色模式渐变色同步、点击不被遮挡）。
-> 更新：2026-09-14 · **§4.3 渐显带三次修复（Refresh 显式全宽，缺块真因）**：用户再次截图实证四界面渐显带右缘均有竖直分界线（右侧无渐隐）。真因：四个列表的 `Refresh` 均未挂显式宽度 → 内部 `width('100%')` 相对 Refresh 测量成循环、解析为**内容固有宽** → 遮罩 / 列表不满屏。修复：4 处 `Refresh` 统一补 `.width('100%')`（挂在 Refresh 链上，与 onRefreshing 同层）。**教训**：`Refresh` / `Tabs` 等包裹型容器作滚动列表宿主时必须显式 `width('100%')`，不得依赖百分比子项反向撑宽。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m02s）；**lint 0**。
-> 更新：2026-09-14 · **§4.3 渐显带二次修复（滚动条 + 覆盖区收窄）**：① ForumThreadsView 的 Scroll 丢失 `.scrollBar(BarState.Off)`（改写时被吞）→ 默认滚动条绘制在遮罩之上 → 右缘竖条 + 渐显带「右边缺一块」观感，已补；② `topFadeStop()` 手机原按视口高 20%（≈160vp > 首卡顶 110vp）盖到首卡 → **全设备统一收窄**为 `min(0.20, 132 / 长边)`（只盖顶部按钮 / 标题 + 分段切换区，用户要求），fadeCoverVp 未就绪回退 0.20。`tools/build.ps1` → **BUILD SUCCESSFUL**（56s）；**lint 0**。
-> 更新：2026-09-14 · **§4.3 手机端三处修复（渐显带 / 同步提示间距 / 搜索态回归 List）**：① **同步提示贴卡**——`ListItemGroup` 组内项不吃 List space，header（占位 + 同步提示）与首卡零间距 → `FolderListHeader` / `CategoryListHeader` 根 Column 加 `margin bottom 12` 补偿；② **渐显带漏边 + 盖到内容**——遮罩 / 沉浸挂带 padding 的包裹 Column（真机驳回方案）→ **恢复挂滚动层本身**（padding 同层，与原 List 逐项同口径），两个点开列表多列分支落实；③ **搜索态手机档回归 List 单列**（原 WaterFlow 单列属虚拟滚动容器，同有 floor-vanish 风险 + 手机零回归红线），多列走 Scroll 全量渲染。**挂点纪律（新增）**：渐显遮罩 / blendMode / expandSafeArea / padding 必须与滚动容器同层，禁止再上移到外层包裹容器。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m17s）；**lint 0**。
-> 更新：2026-09-14 · **§4.3 方案四入口补充：长按分类卡唤起排序面板**：用户要求平板下长按自定义分类卡也能触发排序 → 手势挂**主列表多列分支的 ListItem**（`LongPressGesture` 350ms → `openCategorySortPanel()`；不挂卡片本体——手机单列 editMode 长按拖拽会与卡片手势抢事件、面板内长按须留给拖拽）；抽出共用入口方法 `openCategorySortPanel()`（切 Custom + 持久化 + rebuild + Haptic + 开面板），排序菜单「自定义排序」与长按两入口共用；未分类卡与面板内不启用手势。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m06s）；**lint 0**。
-> 更新：2026-09-14 · **§4.3 Scroll 改造两处残留修复**：① 自定义分类点开列表多列分支改 Scroll 时**包裹 Column 的修饰链被替换丢失**（padding / 遮罩 / 沉浸全无）→ 卡片贴屏幕边缘 → 补回 `width/layoutWeight/padding(lg)/clip(false)/expandSafeArea/overlay/blendMode`；② 吧分类点开列表出现**双 98 占位**（包裹 Column 旧占位 + Scroll 内新占位）→ 顶部留空翻倍 → 删外层旧占位（Scroll 内保留）。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m09s）；**lint 0**。
-> 更新：2026-09-14 · **§4.3 floor-vanish 同源问题修复（两个帖子列表 WaterFlow → Scroll 全量渲染）**：用户真机反馈吧分类点开列表与自定义分类点开列表都出现 `docs/floor-vanish-viewport-fix.md` 记录的「卡片整层消失」——`WaterFlow` 与 `List` 同属虚拟滚动容器，在「`clip(false)` + `expandSafeArea` 沉浸 + 底部悬浮 Tab」场景下视口剔除错位（文档已实证与懒加载无关、换 Scroll 全量渲染必然绕过）。按文档结论修复：两列表多列分支 `WaterFlow` → **`Scroll` + `Column` 全量渲染 + 「列内独立堆叠」分桶**（`PostColumnsBlock`：`i % 列数` 轮转 + 滞回最短列补位，阈值 240，方案 B 与 §4.9 ThreadDetail 同款；估算器 = 标题 ≤2 行 + 摘要 ≤3 行 + 基线）；`CategoryThreadsView` 分页改 **`Scroll.onReachEnd`** 驱动（文档 §5：全量渲染下懒回收哨兵失效）；顶部 98 让位 / 底部 90 占位 / loadingMore 回归滚动内容内（全量渲染无「占 1 格」问题），遮罩 / 沉浸挂包裹 Column 不变；前缀稳定分桶翻页不跳位。**容器分叉终版**：等高收藏夹列表 = `List + lanes`；可变高帖子列表（吧收藏 / 分类内 / 搜索态）= `Scroll + 列内独立堆叠`。手机档原 List 单列不变。`tools/build.ps1` → **BUILD SUCCESSFUL**（59s）；**lint 0**；**待真机复验**（滚到底不再整层消失、多列无行内留白、翻页不跳位、拖拽面板不受影响、手机单列回归）。
-> 更新：2026-09-14 · **§4.3 改动六 B 二次更正 + 落地（分类内帖子列表改瀑布流）**：用户核实分类内帖子（`PostCard`）高度同样不一致 → 多列分支由 `lanes` 改 **`WaterFlow`**（与 ForumThreadsView 同口径：让位 / 占位移出流、空态替换整流、遮罩挂包裹 Column、`onReachEnd` 留在流上）。**连带**：`editMode / onItemDragStart` 拖拽 API 为 List 专有、WaterFlow 不支持 → 帖子自定义排序**收进半屏排序面板**（方案四同款）：面板按当前视图分流（`selectedCategoryId` 空 = 分类卡 / 非空 = 帖子，单列 `List` 长按拖拽 + `ThreadDragPreview`，`prepend=1` + 独立 `panelThreadScroller`）；**打开面板即切 Custom**（与手机点该项语义一致，且面板内 PostCard 长按让位于拖拽）。手机档不变。`tools/build.ps1` → **BUILD SUCCESSFUL**（60s）；**lint 0**。
-> 更新：2026-09-14 · **§4.3 真机第三处修复（点开列表渐显带 / 底部沉浸）**：`BottomFadeOverlay` 是整页 DST_IN 透明度遮罩（顶部 `topFadeStop()` 以上渐隐）——原挂 List 时首子项是 98 让位占位 → 渐隐只吃占位区；换 `WaterFlow` 后遮罩误挂流上、首项变卡片 → 渐隐盖到第一行卡 + 底部让位区失去渐隐露出硬边。修复：`overlay(BottomFadeOverlay)` / `blendMode(SRC_OVER, OFFSCREEN)` / `expandSafeArea` 从 `WaterFlow` 上移到包裹 `Column`（其首尾正是顶部 98 让位与底部 90 占位 → 渐隐带与让位区重新对齐），点开列表与搜索态两处同改。`tools/build.ps1` → **BUILD SUCCESSFUL**（58s）；**lint 0**。
-> 更新：2026-09-14 · **§4.3 真机两处修复（落地当日）**：① **卡片行距贴紧**——`List({ space })` 不作用于 `ListItemGroup` 组内项，收组后行距全丢（手机档同受影响）→ 三处组体（收藏夹 / 自定义分类 / 分类内帖子）卡片 `ListItem` 加 `margin({ bottom: Spacing.md })` 补回等值行距；② **自定义分类"没适配"**——新建卡 / 未分类卡原在通栏 header（恒整行），0 自定义分类时整页只见两张整行卡 → 移进组体参与 lanes 分列，header 只留占位 / 同步提示。`tools/build.ps1` → **BUILD SUCCESSFUL**（59s）；**lint 0**。
-> 更新：2026-09-14 · **§4.3 收藏页平板适配开工落地（改动一~七全部完成，构建通过、待真机验收）**：① 胶囊平板左对齐（两处同步）；② 收藏夹列表 `lanes(3/4)` + `ListItemGroup` 收纳通栏项；③ 点开的帖子列表 `WaterFlow`（3/4 列、通栏项移出流、无 sections）；④ 形态基础设施（`favColumns()` 竖 3 横 4 / 首帧初值 / onAreaChange）；⑤ 搜索框内嵌返回钮（两处）+ 搜索态 `WaterFlow`；⑥ **拖拽方案四落地**：回调抽共享方法参数化（prepend / Scroller），平板主列表多列浏览无拖拽，**半屏排序面板**（`bindSheet` + `ImmMaterial.sheet()`，面板内单列复用拖拽状态机、长按保留、入口不变），`CategoryThreadsView` 多列 lanes 拖拽保留（索引基准组内 0 起）；壳由讨论时的 `CustomDialog` 更正为 `bindSheet`（§6.8 实证半模态为官方 A 档槽位）；⑦ 弹窗六处 `dialogCardWidth()` 封顶 400。§6.2 留痕（A 有 2 处已规避；B/C/D 无）。`tools/build.ps1` → **BUILD SUCCESSFUL**（31s）；**lint 0**；**待真机验收**（平板竖 3 横 4 四个列表 + 胶囊左对齐 + 弹窗不拉伸 + 面板长按拖拽 + 搜索框对齐 + 手机逐像素回归 + 折叠屏展开↔折叠）。
-> 更新：2026-09-14 · **§4.3 容器二次更正（更新文档，不开工）**：用户复核发现**收藏夹点开后的列表卡片高度不一致**（`PostCard` 高度随文本行数可变，首轮「宽度和高度都一致」的判断不成立）→ 改动三由 `lanes` **二次更正为 `WaterFlow` 瀑布流**；收藏夹列表（`FolderCard` 等高 80）维持 `lanes` 不变 → 两列表容器**有意分叉**（等高 `lanes` / 可变高 `WaterFlow`）。执行要点 4 条：通栏项（顶部 98 让位 / 底部 90 占位）移出流 + 空态替换整流；流内仅帖子一种格子**无需 `sections`**（§4.9/4.10 段计数竞态坑天然规避）；`PostCard` 无宫格区无 Grid 高度坑；无 scroller / `onReachEnd` / 分页零牵动。§6.2 留痕（A 有 1 处已规避；B/C/D 无）。**代码未改**。
-> 更新：2026-09-14 · **§4.3 收藏页全量拍板转「已确认」（更新文档，不开工）**：用户拍板 4 项——① **列数竖 3 / 横 4**（收藏夹列表 / 点开的帖子列表 / 搜索态同口径，原「竖 2 / 横 3」作废）；② 容器（**同日二次更正**：收藏夹列表 `List + lanes`、点开的帖子列表 `WaterFlow` 瀑布流，见上条）；③ **拖拽采用方案四**（排序收进半屏 CustomDialog 面板：入口不变、面板内单列复用现有拖拽状态机 → 长按保留 + `ImmMaterial.dialog()` 沉浸光感 + 零重写；宽 `min(屏宽−48, 520)` / 高约 60% 屏；方案一 / 三出局留档）；④ **弹窗不拉伸**：六处 `dialogCardWidth()` 封顶 T-H 同款 `max(200, min(400, 屏宽−48))`，手机档 312 < 400 逐像素不变。§4.3 全部相关小节 + §三 第 3 项转「已确认」；§6.2 七步自检留痕。**代码未改，待开工**。
-> 更新：2026-09-14 · **§4.3 收藏页增量讨论并入（更新文档，不开工）**：① 改动六拖拽候选新增**方案四**——排序收进**半屏 CustomDialog 面板**（入口不变：平板档点排序菜单「自定义排序」= 开面板；面板内**单列 `List` 完整复用现有拖拽状态机** → 长按触发与手机逐像素一致、拖拽零重写；宽 `min(屏宽−48, 520)` / 高约 60% 屏 / `ImmMaterial.dialog()` **官方沉浸光感成立**〔CustomDialog 是官方认可弹窗宿主，`bindSheet` 非官方槽位、页面自绘浮层 `out of scope` 均排除〕；主列表多列纯浏览、长按回归置顶语义），候选一 / 三 / 四留档待拍板；② 增量讨论 4 条：弹窗六处 `dialogCardWidth()` 封顶顺带项（T-H 同款）/ 帖子卡多列容器补「列内独立堆叠 + 方案 B 分桶」备选（默认仍推 `lanes`）/ 骨架屏 `columns` 默认 1 红线 / 拖拽常数 80/92 脆弱点备忘；§6.2 七步自检留痕（A/B/C/D 全无）。**代码未改**。
-> 更新：2026-09-14 · **§4.9 / §4.10 回复区多列「列均衡」分桶（方案 B：带滞回的最短列）**：用户真机反馈「连续一列短卡 / 一列长卡时某一列被拉得特别长」，要求空位自动补位但**看上去遵从顺序**。原先轮转分桶（`i % 列数`）只保序不看高度 → 列尾差无界。改为**带滞回的最短列**：默认照常轮转（保序观感），仅当轮转目标列与最短列的**估算高差 > 240vp**（≈一张短卡高，`DETAIL_COL_BALANCE_THRESHOLD` / `SUBPOST_COL_BALANCE_THRESHOLD`）才改投最短列补位 → 小波动不乱序、失衡被钳回一卡以内。高度为**确定性估算**（正文行数×行高 + 图片宫格显式总高 + 楼中楼条 + 常数底数 128/96，同步可算、无测量循环，常数误差在列高差中抵消）；分桶为**前缀稳定贪心**：翻页追加从头重算、旧卡落列不变（不跳位），楼层 / 楼中楼定位 id 随卡走零改动。改动仅 `floorColumnsData()` / `commentColumnsData()` 两函数 + 各一估算器 + 阈值常量；单列档 / 定位 / 高亮 / 分页零改动。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m02s）；**lint 0**；**待真机复验**（长列被补位填平、横向楼层号基本递增、翻页加载不跳位、手机单列逐像素不变）。
-> 更新：2026-09-14 · **§4.9 平板底栏宽度加倍（592vp，跳转框跟随拉伸）**：用户要求「平板下帖子详细页底栏在现有基础宽一倍，里面跳转框也一起跟着拉伸，正序 / 只看全部按钮跟着调整保持与底栏左对齐」→ **单点改动** `dockPillWidth()` 平板档封顶 `DETAIL_DOCK_MAX_WIDTH(296)` → **`DETAIL_DOCK_TABLET_WIDTH`(592 = 296 × 2)**；手机档保持原「屏宽 − 64」公式逐像素不变（教训红线：平板档封顶值严禁作用于手机档）。**自动跟随链（无需额外改动）**：① 官方岛 barWidth 三档 = dockPillWidth() → 岛宽 592；② 岛内跳转框（原回复框）`layoutWeight(1)` 随岛宽自动拉伸；③ 排序壳左缘公式 `(currentWidth − dockPillWidth())/2 − 16` 自动跟随新宽度 → 与岛左对齐（-16 真机微调项保留，如宽度变化后有偏差只调该值）。**跳转框内部注意**：岛宽 592 下「跳转到官方贴吧」胶囊被拉长属预期（用户点名要拉伸）；文案截断情况同步复查。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m03s）；**lint 0**；**待真机复验**（平板底栏 592 居中、跳转框拉伸无裁切、排序胶囊与底栏左缘对齐、手机底栏 329 逐像素不变）。
-> 更新：2026-09-13 · **字号调节平板不生效修复（fontTick 全局广播，darkTick 同款模式）**：用户真机反馈平板上「设置-个性化-字体大小调节无法生效」，现象定位（用户确认）= **字号设置页内预览正常变化，返回后其他页面文字压根没变** → 根因 = 常驻 Tab 页处于挂载态，字号页覆盖期间 `@StorageLink('fontScale')` 虽同步了状态但**离屏缓存不重绘**（FontSizePage 注释自证的工程已知问题；Tab 页是 @Component 无 onPageShow，FontSizePage 靠自增 fontSizeTick 绕过而 Tab 页没有等价机制；darkTick 深色有广播、字号没有）。**修复 = fontTick 全局广播**：① `FontSizePage` 三处字号写入（selectLevel + 两处 pan）同步自增 `AppStorage 'fontTick'`；② 宿主 `Index.onPageShow` 返回时也自增 fontTick（覆盖"返回瞬间刷新当前 Tab"）；③ 五个常驻 Tab 页（HomeTab / ForumsTab / FavoriteTab / MessagesTab / MineTab）各加 `@StorageLink('fontTick') @Watch('onFontTick')`，回调显式回写 `this.fontScale = AppStorage.get('fontScale')` → 触发本页全部 `fs(x, fontScale)` 依赖刷新。**顺手修复**：FontSizePage `selectLevel`（点击圆点）此前只写 AppStorage 不经 FontSizeManager.setLevel → **不持久化、重启丢档**，已补。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m02s）；**lint 0**；**待真机复验**（平板调字号返回后五 Tab 页字体立即生效；切 Tab 后其他页也生效；重启后档位保持；手机行为不变）。
-> 更新：2026-09-13 · **§4.9 岛壳解耦方案已回退（用户拍板：底栏保持居中）**：「平板横屏岛 / 排序壳与帖子卡左对齐」的岛壳解耦方案（内容层移出 Tabs + `FloatingIslandOnly` 纯岛壳 + 排序壳左缘 16）已按用户要求**整体回退**——底栏岛恢复**居中**于屏幕（官方沉浸材质不变），排序壳恢复公式定位 `-16`（横屏分栏修正，回撤至解耦前的值）。`FloatingIslandOnly` 死代码已删除。**经验留存**：官方岛水平定位可行路径 = 「内容层移出 Tabs + 空 TabContent 岛壳跟随容器」（本轮已实现并构建通过，被产品决策回退而非技术失败），将来若要岛靠左 / 靠右可按此复刻。当前底栏 / 排序壳状态 = 解耦前（宽度分档 296/329 + 补偿 8 两端统一 + 横屏垂直呼吸 14 + 排序壳 -16）。
-> 更新：2026-09-13 · **§4.9 平板横屏：底栏岛 / 排序壳与帖子卡左对齐（岛壳解耦）**〔**已回退，见上一条**〕：用户要求平板横屏下底栏与排序按钮跟帖子卡片左对齐 → **根因 = 官方岛恒居中于其 Tabs**（barFloatingStyle 无水平偏移字段，web 查证），而原结构里 Tabs 全宽且**内容层装在 Tabs 的 TabContent 内** → 岛无法水平定位。**解法 = 平板把内容层移出官方岛**（`materialSupported && isWideFormDevice` 分支）：① `ContentLayer` 直放 Stack（与兜底路径同构，沉浸属性由内部自持）；② 新增 `FloatingIslandOnly()` —— **空 TabContent + tabBar + floatingStyle** 的纯岛壳（SortPillShell 已验证「空 TabContent + tabBar」模式可行；floatingStyle 悬浮条视觉与 TabContent 内容无关），属性与 ImmersiveDockShell 逐项一致（barHeight 66 / barBottomMargin 30+nudge / systemMaterial，无 barOverlap——TabContent 空时无布局作用）、height 固定 66；③ 岛壳装进对齐容器：横屏（splitMode）宽 = `dockPillWidth() + Spacing.lg×2` → 岛居中其中 → **岛左缘 = 16 = 帖子卡左缘**；竖屏宽 100% → 岛居中 = 原观感；④ 排序壳横屏左缘同步 = `Spacing.lg`（与岛 / 帖子卡对齐），竖屏 / 手机维持公式（手机 32 逐像素不变）；横屏垂直呼吸 14 保留。**手机分支（`materialSupported && !isWideFormDevice`）原结构零变化**；官方沉浸材质（systemMaterial）完整保留。`tools/build.ps1` → **BUILD SUCCESSFUL**（30s）；**lint 0**；**待真机复验**（平板横屏：岛 / 排序 / 帖子卡三者左缘对齐于 16；平板竖屏：岛居中如常；**空 TabContent + floatingStyle 的官方材质是否正常渲染**〔关键验证项〕；手机零变化）。
-> 更新：2026-09-13 · **§4.10 楼中楼横屏分栏：左栏父楼层卡与右栏第一排卡片顶对齐（同 §4.9 幽灵占位）**：楼中楼页与帖子详情页同款处理 —— 左栏（`scrollerLeft`）首项加 `ReplyHeaderGhost()` 幽灵表头占位（与本页真表头「N 条楼中楼回复」**同几何**：15 号 bold + padding top 4 / bottom 0，随字号缩放同步），左栏 Column 改 `Column({ space: Spacing.sm })`（本页间距语言 8）与右栏同构 → 父楼层卡顶 ≡ 右栏第一排回复卡顶。仅横屏分栏分支，竖屏 / 手机零变化。`tools/build.ps1` → **BUILD SUCCESSFUL**（55s）；**lint 0**；**待真机复验**。
-> 更新：2026-09-13 · **§4.9 横屏分栏：左栏主楼卡与右栏第一排卡片顶对齐**：用户真机反馈平板横屏下两者顶部错位 → 根因 = 右栏第一排卡片上方有「回复 N 条」表头（≈26vp，随字号缩放）+ `space 12`，左栏主楼卡直接顶格 → 主楼卡顶比右栏卡片顶高约一截。**修复 = 左栏（`scrollerLeft`）首项加「幽灵表头占位」`ReplyHeaderGhost()`**：与 `ReplySectionHeader` **同几何**的透明占位行（结构 / 字号 16 / padding 逐项一致，仅文字为空格 → 撑高等高、字号缩放自动同步），左栏 Column 改 `Column({ space: Spacing.md })` 与右栏同构 → 主楼卡顶 ≡ 右栏第一排卡片顶。仅横屏分栏分支（左栏），竖屏 / 手机零变化。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m03s）；**lint 0**；**待真机复验**（平板横屏两栏首排顶部对齐、字号放大后仍同步、竖屏手机不变）。
-> 更新：2026-09-13 · **§4.9 平板横屏排序壳左移修正（对齐底栏最左侧）**：用户真机对比（横屏偏右 / 竖屏正常）→ 撤销「同宽盒居中」结构（横屏下仍有偏差），简化回**公式定位 + 横屏实测左移修正**：`SortPillShell` 外层 Row 恢复 `justifyContent(Start)` + `padding.left = max(0, (currentWidth − 底栏宽)/2 − (splitMode ? 28 : 0))` —— 横屏分栏下官方岛视觉左缘与公式值存在系统级偏差（真机实测壳偏右 ≈26vp），额外左移 **28vp**；竖屏 / 手机不修正（手机 32 逐像素不变）。**28 为真机微调项**（注释已标注：偏差变化时只调这一个值）。垂直呼吸维持横屏 +14。`tools/build.ps1` → **BUILD SUCCESSFUL**（58s）；**lint 0**；**待真机复验**（平板横屏排序胶囊左缘与底栏最左对齐、竖屏与手机不变；若 28 不够 / 过头，报一个大概差值即可单点微调）。
-> 更新：2026-09-13 · **§4.9 排序壳与底栏对齐改「同宽盒锚定」+ 横屏垂直呼吸**〔**已撤销，见上一条**〕：用户真机反馈平板横屏「正序 / 只看全部与底栏贴在一起、且没跟底栏左对齐」（竖屏正常）→ ① **水平**：原「`(屏宽 − 底栏宽) / 2` padding 公式」依赖 currentWidth 与官方岛内边距的假设，横屏下出现 ~10vp 级偏差；改为**结构性同源锚定** —— `SortPillShell` 外层全宽 Row `justifyContent(Center)` 居中一个**与岛同宽（`dockPillWidth()`）的盒子**，官方岛（barWidth 同值）同样由系统居中 → **盒与岛完全同位**，壳在盒内 `Start`（左对齐）→ **壳左缘 ≡ 岛左缘**，任意屏宽 / 横竖屏自动成立；手机档盒宽 = 手机「屏宽 − 64」居中 → 壳左缘 32 与原公式一致 → **逐像素不变**。② **垂直**：横屏分栏（`splitMode()`）下排序行 margin bottom 追加 **14vp 呼吸**（96 → 110），竖屏 / 手机维持 96。`tools/build.ps1` → **BUILD SUCCESSFUL**（54s）；**lint 0**；**待真机复验**（平板横屏排序胶囊左缘与底栏左缘对齐、与底栏间距有呼吸感、竖屏与手机不变）。
-> 更新：2026-09-13 · **§4.9 自绘方案已回退（用户要求保留官方沉浸材质）+ 悬浮条首帧重排触发**：用户明确「不考虑自绘方案，改回官方沉浸材质」→ 已撤销 `materialSupported && !isWideFormDevice` 分档，恢复无条件官方岛。首帧不齐的修复改用**「模拟旋转重排」**：旋转之所以能修好首帧不齐，本质是布局参数变化触发了系统对悬浮条的重排 → 应用层等效复刻：新增 `@State dockNudge`，`aboutToAppear` 后 300ms 置 1，令 `barFloatingStyle.barBottomMargin` 产生一次 **0.5vp 微变**（30 → 30.5，视觉不可察）→ 触发系统重排 → 槽内内容对齐。手机同样 nudge 一次（0.5vp 无感）。`tools/build.ps1` → **BUILD SUCCESSFUL**（25s）；**lint 0**；**待真机复验**（平板首帧进入 ≤300ms 内底栏自动对齐〔可能有一瞬不齐后跳正〕、旋转后仍正常、手机底栏无感变化）。**若 0.5vp 微变不足以触发重排**（旋转的重排可能由窗口尺寸变化驱动而非 margin），备选：改触发 `barHeight` 微变 / 延后 Tabs 挂载时机 / 提官方工单。
-> 更新：2026-09-13 · **§4.9 平板底栏切换自绘兜底路径（绕开官方悬浮岛槽位首帧时序问题）**〔**已回退，用户要求保留官方沉浸材质**〕：用户反馈「还是一样」（`FloatingDock` 加 `justifyContent(Center)` 兜底无效）→ 判定问题在**官方 Tabs 悬浮条组件内部的槽位布局时序**（首帧槽内内容不随岛视觉居中，旋转触发系统重排才正常；应用层两次兜底——岛内内容居中声明、槽内容居中——均无法触达官方组件内部布局）。**决策 = 平板 / 大屏形态（`isWideFormDevice`）底栏改走自绘兜底路径**：`DetailRoot` 分支条件 `materialSupported` → `materialSupported && !isWideFormDevice`，平板走 `ContentLayer + BottomDock`（纯手写：`CommentBar(false)` 玻璃大胶囊 296 居中 + `ReplyControls` 同宽左缘对齐 + 补偿 8，几何完全可控、无官方组件玄学）；**手机维持官方岛**（`materialSupported && !isWideFormDevice`）零变化。**取舍（须知）**：平板底栏玻璃从官方沉浸材质变为自绘 `segGlass` + `backgroundBlurStyle(Regular)` 真磨砂（观感略异但同一套设计语言，收藏页等自绘路径同款）；官方 Navigation 标题栏槽位（顶部）平板**保留**不受影响。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m02s）；**lint 0**；**待真机复验**（平板首帧横竖屏底栏内容居中协调、无裁切；手机底栏官方岛不变）。
-> 更新：2026-09-13 · **§4.9 底栏首帧不齐（旋转后才正常）修复**〔**已被下一条的自绘方案取代**〕：用户真机反馈平板「**第一次点进去**底栏内容不齐，旋转一下就正常」→ 根因 = 官方悬浮条槽位的**首帧布局时序**：槽高可能被系统临时算大（含安全区等），而 `FloatingDock` 内容 Column 默认主轴 `Start`（顶对齐）→ 内容 Row(66) 顶在槽顶、岛视觉胶囊居中于槽 → 内容整体偏上；点赞/收藏/发送（42 高）与跳转胶囊（46 高）偏移量随高度略异 → 视觉"参差不齐"；旋转触发官方岛重排、槽高算准（=66）后 Start 与居中等价 → 恢复正常。**修复 = `FloatingDock` Column 加 `.justifyContent(FlexAlign.Center)`**：无论槽首帧多高，内容 Row(66) 始终居中于槽、与官方岛视觉胶囊（同样居中于槽）**永远重合**，首帧即正确；槽高正常（=66）时与顶对齐等价 → **手机零变化**。`tools/build.ps1` → **BUILD SUCCESSFUL**（51s）；**lint 0**；**待真机复验**（平板首帧进入横竖屏底栏内容即居中、旋转后仍正常、手机首帧与旋转后不变）。
-> 更新：2026-09-13 · **§4.9 底栏垂直补偿撤销分档、恢复两端统一（平板偏上复现）**：用户真机反馈平板（横竖屏）底栏内「点赞 / 收藏 / 跳转 / 发送明显没中心对齐」→ 根因 = 上一轮按指示做的「补偿仅平板移除」让**官方悬浮岛的系统留白（上多下少，与形态无关——同一系统组件）在平板原样复现**：内容整体偏上，且各元素高度不同（42/46/42）偏移量略异 → 视觉"参差不齐"。**修正 = 补偿恢复两端统一 `bottom: 8`**（内容区上移 4vp 贴合官方岛视觉中心）；手机档本就是 8 → **零变化**。**判断链复盘**：当初分档的动机（"手机被改"）实为底栏宽度收窄（已单独修正），补偿共用本身无辜——**先定位真根因再决定是否分档，不要把无辜的共用样式一并差异化**。`tools/build.ps1` → **BUILD SUCCESSFUL**（25s）；**lint 0**；**待真机复验**（平板底栏内容垂直居中协调、手机底栏不变）。
-> 更新：2026-09-13 · **§4.9 手机底栏宽度收窄 —— 根因修正（「手机基线 360」假设错误）**：用户真机对比截图证实手机底栏变窄 → 根因 = 封顶 296 基于「手机屏宽 = 360」的**错误假设**；用户手机为 393vp 类主流机型，改造前 `calc(100% − 64vp)` / 「屏宽 − 64」= **329**，被写死的 296 上限**实实在在砍掉 33vp**（git diff 核对：代码改动本身如记录，错在假设不在实现）。**修正 = 封顶改形态分档**：`dockPillWidth()` 手机（`!isWideFormDevice`，含横屏 / 分屏 / 窄窗）保持原「屏宽 − 64」（下限 240）**逐像素回到改造前**；仅平板 / 大屏形态封顶 `DETAIL_DOCK_MAX_WIDTH`(296) 防通栏。消费方（官方岛 barWidth / 兜底 `CommentBar(false)` / `ReplyControls` / `SortPillShell` 定位）全部经此单点一次生效；`SortPillShell` 的动态左缘在手机档自动回到 `(屏宽−329)/2`… 即原 32（公式与原写死值在手机档恒等）。**教训（二次强化，升级为红线）：「手机基线」类写死值一律不得作用于手机档 —— 屏宽存在 360 / 393 / 384 等多档，任何针对手机的宽度收敛都必须以「屏宽 − 常数」原式保留，差异化只走 `isWideFormDevice` 闸门。**`tools/build.ps1` → **BUILD SUCCESSFUL**（26s）；**lint 0**；**待真机复验**（手机底栏恢复 329 宽与旧截图一致、平板底栏仍 296 居中不拉伸）。
-> 更新：2026-09-13 · **§4.9 底栏垂直补偿形态分档（手机恢复原样）**：按用户指示把「垂直居中补偿」做成**仅平板生效** —— island Row padding 改为 `bottom: isWideFormDevice ? 0 : 8`：**手机恢复原补偿**（bottom 8，逐像素回到本轮改动前），**平板（大屏形态）无补偿**、内容由 `alignItems(Center)` 绝对居中于岛的 Y 轴几何中线。同时完成**手机底栏宽度核查**：`dockPillWidth()` / 兜底 `CommentBar(false)` / 兜底 `ReplyControls` / `SortPillShell` 左缘四项在手机档（360）改造前后数值全部为 296 / 32 —— **宽度从未被改**（所有封顶都以手机基线 296 为上限、手机恰好命中不生效）；用户感知的"手机变了"实为 padding 补偿移除导致的内容位置变化，本次分档后手机完整复原。**教训强化：共用样式差异化必须走形态闸门（isWideFormDevice），不得默认共用后事后补救。** `tools/build.ps1` → **BUILD SUCCESSFUL**（1m02s）；**lint 0**；**待真机复验**（手机底栏与改动前逐像素一致〔含内容位置〕、平板底栏内容居中于岛中线）。
-> 更新：2026-09-13 · **§4.9 底栏岛内内容 Y 轴中线对齐**：用户真机反馈底栏内部内容不在岛的中线上 → 根因 = 历史遗留的「垂直居中补偿」（`padding({ top: 0, bottom: 8 })`，当初为贴官方悬浮胶囊「系统留白上多下少」的视觉中心而调）把内容区压成 58 高并**整体上移 4vp** → 内容不在岛的几何中线。**移除该补偿**（padding 只留左右 0），内容在 66 高 Row 内由 `alignItems(Center)` 绝对居中。**⚠️ 此样式为官方岛路径共用（手机 / 平板同一份）→ 两端同时回正中线**（手机底栏内容会下移 4vp 回中线；与上一次「平板改动波及手机」性质不同——这是用户点名的对齐修正，两端同一问题同一修法，已在汇报中明示）。`tools/build.ps1` → **BUILD SUCCESSFUL**（54s）；**lint 0**；**待真机复验**（平板底栏内容是否居中于岛中线、手机底栏同步回正后观感是否可接受〔若官方岛材质留白导致视觉仍偏，再按需微调并形态分档〕）。
-> 更新：2026-09-13 · **§4.9 底栏岛内内容限宽改动 —— 已回退（用户驳回）**：该改动把 `CommentBar(true)`（官方岛路径）内容 Row 由 `.width('100%')` 改为 `.width(dockPillWidth() − 16)`，本意为修「跳转胶囊 / 发送钮被岛缘裁切」。**回退原因 = 破坏手机零回归**：`dockPillWidth()` 在手机档即 296 → 减 16 后手机底栏内容宽由「全屏 100%」变成 280，手机布局被改动（用户明确驳回）。同批的 chevron `.flexShrink(0)` 一并回退。**教训（务必记住）：凡以 `dockPillWidth()` 一类「手机档也有值」的量为基准做减法，都会波及手机 → 平板专属限宽必须走形态闸门或只在多列/大屏分支内生效。** 当前底栏状态回退到「封顶 296 居中 + 岛内内容 width('100%')」。
-> 更新：2026-09-13 · **§4.9 底栏岛内内容裁切修复（排版对齐手机）**〔**已回退，见上一条**〕：用户反馈平板下「跳转」胶囊 / 发送钮被岛缘裁切 → **根因 = `barFloatingStyle.barWidth` 只决定「岛」的视觉宽度，tabBar 槽位内内容的布局宽仍是全屏** —— `CommentBar(true)` 原 `.width('100%')` 按全屏铺开，超出居中的 296 岛 → 两侧溢出被裁。修复：岛内 Row 宽度改为 **`dockPillWidth() − 16`**（扣除宿主 `FloatingDock` Column 的左右 padding 8×8），宿主 Column 默认交叉轴居中 → 内容与岛**精确重合**；「跳转」胶囊 `layoutWeight(1)` + 既有省略号在 296 内自适应（排版与手机一致）；顺带给跳转 chevron 补 `.flexShrink(0)` 防压缩。`tools/build.ps1` → **BUILD SUCCESSFUL**（52s）；**lint 0**；**待真机复验**（平板底栏内跳转框 / 蓝色发送钮完整在岛内、内容分布与手机一致、手机档逐像素不变〔手机 296−16=280 内布局微变需复核〕）。
-> 更新：2026-09-13 · **§4.9 排序胶囊随居中底栏对齐 + 岛内内容居中**：底栏封顶 296 居中后，排序胶囊（正序/只看全部）原钉死左缘 32 会与居中的底栏"分离" → ① 官方壳路径 `SortPillShell` 定位 `padding.left` 由写死 32 改为**动态 `(屏宽 − 底栏宽) / 2`**（排序壳左缘 = 底栏左缘，同一条竖线；手机档 (360−296)/2 = 32 **逐像素不变**）；② 兜底路径 `ReplyControls` 宽度 `calc(100% − 64vp)` → **`dockPillWidth()`**（与评论条同宽同左缘，父 `BottomDock` 的 `align(Bottom)` 使两行左缘天然对齐）；③ 官方岛内 `CommentBar(true)` Row 显式声明 `justifyContent(Center)` + `alignItems(Center)`（岛宽 296 内内容分布与手机同构：固定宽钮 + 跳转胶囊 `layoutWeight(1)` 撑满）。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m07s）；**lint 0**；**待真机复验**（平板下排序胶囊左缘是否与底栏左缘对齐、底栏内容是否与手机同观感、手机档逐像素不变）。
-> 更新：2026-09-13 · **§4.9 底栏不拉伸（保持手机宽度并居中）**：用户反馈平板下底部悬浮栏被拉成通栏 → 两处宽度来源同时封顶到**手机基线 296vp**（新增 `DETAIL_DOCK_MAX_WIDTH = 296`，= 手机 360 − 64）：① 官方悬浮岛 `dockPillWidth()` 原为「屏宽 − 64」（1024 下 960vp）→ 改为 `min(屏宽−64, 296)`（下限 240 保留），`barFloatingStyle.barWidth` 三档全部走它；② 兜底路径 `CommentBar(false)` 原 `.width('calc(100% - 64vp)')` → 改 `.width(this.dockPillWidth())`，父 `BottomDock` 的 `Column.align(Alignment.Bottom)` 使固定宽子项天然**水平居中**（官方悬浮条由 barWidth 决定宽、官方居中）。**手机档 360 − 64 = 296 恰好等于上限 → 逐像素不变**。`tools/build.ps1` → **BUILD SUCCESSFUL**（52s）；**lint 0**；**待真机复验**（平板下底栏是否为 296 宽且居中、官方悬浮岛是否居中〔若偏左需另加居中处理〕、排序胶囊与底栏的左右对齐关系是否可接受）。
-> 更新：2026-09-13 · **§4.9 / §4.10 内容少时被垂直居中修复（Scroll 小内容默认居中）**：用户真机反馈「竖屏内容少时主楼悬在页面中部、上方大片空白；回复多时正常自上而下」→ 根因 = **`Scroll` 对「小于视口的内容」默认垂直居中**（「列内独立堆叠」改造重写竖屏分支时引入；内容超出视口时该行为不显现）。**`Scroll` 没有 `alignment` 属性**（写成 `.alignment(Alignment.Top)` 会报 `Property 'alignment' does not exist on type 'ScrollAttribute'`）→ 正确写法 = 给 Scroll 的**内层 Column** 加 `.constraintSize({ minHeight: '100%' })`：列恒占满视口高、Column 默认主轴 Start → 内容自上而下；内容多时 minHeight 不生效、滚动照常。两页共 **6 处** Scroll 全部补齐（ThreadDetail 竖屏 / 横屏左栏 / 横屏右栏 + SubPostDetail 同三处）。`tools/build.ps1` → **BUILD SUCCESSFUL**（52s）；**lint 0**；**待真机复验**（内容少的帖子 / 楼中楼主楼是否顶在顶栏让位之下、横屏两栏内容少时是否各自顶对齐、内容多时滚动正常）。
-> 更新：2026-09-13 · **§4.9 / §4.10 横竖屏切换二次优化（消除"闪一下"）**：首版把 `contentOpacity` **瞬间归零**再淡入，那「内容啪地消失」的一帧正是用户新反馈的闪烁；且重建本身同步完成，并不需要提前隐藏。改为**三段全动画、无瞬间跳变**（`applySplitSwitch()`）：① `animateTo` 淡出 100ms（渐变非瞬变）→ ② `onFinish` 里才写 `isSplit`（结构切换与全量重建发生在内容不可见期，用户看不见）→ ③ 淡入 160ms。`isSplit` 的 `@Watch` 相应移除（改由该方法手动驱动）；未就绪（首屏 / 无数据）直接切、不参与动画，避开首屏 fadeIn。`tools/build.ps1` → **BUILD SUCCESSFUL**（53s）；**lint 0**；**待真机复验**（切换是否"暗一下再亮起"的柔和过渡、无空白帧闪烁、快速连转不叠加）。
-> 更新：2026-09-13 · **§4.9 / §4.10 横竖屏切换平滑化（形态切换不再"卡一下"）**：用户反馈「横屏切竖屏会卡一下（左帖子右回复）才切到上帖子下回复，反之同理」→ 根因 = 横竖屏是**两套组件树**，切换必然全量重建楼层/回复卡（主线程耗时），且旋转过程中 `currentWidth` / `pageHeight` 每帧变化会让布局分支反复求值、可能多次重建。优化两条（两页同款）：① **固化分栏结果** —— 新增 `@State @Watch('onSplitChanged') isSplit`（缓存 `splitMode()` 结果），`aboutToAppear` 首帧固化、`onAreaChange` 里**只在结果真正变化时才写**，布局分支统一读 `isSplit`（不再直接调 `splitMode()`）→ 一次旋转只切一次，且横屏冷启动直接走分栏（不会先竖后跳）；② **把「硬切 + 重建」掩盖为平滑淡入** —— `onSplitChanged()` 先把内容层 `contentOpacity` 置 0、下一帧 `animateTo` 180ms 淡入到 1（仅内容已就绪时执行，避开首屏 fadeIn），根 `Stack` 已有 `backgroundColor` 故淡入不露底；楼中楼页新增 `@State contentOpacity` 并在横屏外层 `Column` / 竖屏 `Scroll` 两处同层挂载。`tools/build.ps1` → **BUILD SUCCESSFUL**（55s）；**lint 0**；**待真机复验**（横↔竖切换是否顺滑无顿挫、快速连转不叠加、内容淡入不闪底、手机旋转不受影响）。
-> 更新：2026-09-13 · **§4.9 / §4.10 错位修复二（最终方案）：弃用 `WaterFlow` + `WaterFlowSections`，改「列内独立堆叠」**。用户复验反馈**仍有同样错位**（跨列文字 / 卡片重叠 / 溢出仍在）→ 首轮「`ImageGrid` 显式总高」未打中根因；结合截图新证据（楼层卡正文**横向跨越列边界**，即内容按全宽测量渲染、却被按三列摆放）定位真凶 = **`WaterFlowSections` 段计数与 `ForEach` 展开的引擎级竞态**（真机两轮复现，吧头跨列那轮也踩过「静态 FlowItem + LazyForEach 混用不稳」同类坑）。**改造**：① 两页滚动容器全部回归 **`Scroll` + `Column`**（竖屏整页 / 横屏右栏）—— 通栏项（让位 + 主楼 + 回复表头 + 哨兵）天然通栏、楼层定位 `.id` / `onReachEnd` / `overlay` / `blendMode` / `backgroundColor` / `opacity` 全部回到改造前**已验证的 Scroll 挂点**（`thread_scroll_content` / `subpost_scroll_content` 不变）；② 多列观感改 **`i % 3` 交替分桶的三列 `Row`（列内独立堆叠）** —— 瀑布流的观感本质（无行分组行内对齐留白），新增 `floorColumnsData()` / `FloorColumnsBlock()` / `FloorCardItem()`（§4.9）与 `commentColumnsData()` / `CommentColumnsBlock()` / `CommentCardItem()`（§4.10），单列档走原 `ForEach` 逐像素回归；③ 删除 `sections` / `syncSections` / `onFloorsChanged` / `onCommentsChanged` / `FloorFlowItems` / `FooterFlowItem` / `CommentFlowItems` / `lastSectionKey` 全部死代码（哨兵改普通节点 `FooterSentinel`）；④ 首轮的 `ImageGrid` 显式总高 + `capMaxWidth` 保留（对首页成品口径、无副作用）。**为什么改后不会再错位**：不再有虚拟容器的段排放 —— 普通 `Scroll` + `Column` + `Row` 布局全部同步确定，与手机单列同一条已长期验证的渲染路径。`tools/build.ps1` → **BUILD SUCCESSFUL**（23s 增量）；**lint 0**；**待真机复验**（竖 / 横屏回复区无重叠无跨列、三列观感是否紧凑、楼层定位 / 触底翻页 / 顶部底部渐隐带 / 手机单列逐像素回归）。
-> 更新：2026-09-13 · **§4.9 帖子详情（`ThreadDetail.ets`）+ §4.10 楼中楼详情（`SubPostDetail.ets`）已落地（构建通过、待真机验收，承接"被打断的任务"）**。**§4.9 DT-A / DT-G / DT-H / DT-I / DT-J**：`isLandscape()` / `replyColumns()` / `splitMode()` + `DetailRoot.onAreaChange` 同点取高 + `aboutToAppear` 首帧同步取值；整页 `WaterFlow({ scroller: this.scroller, sections: this.sections })` 三段（让位+主楼+回复表头 / 楼层 / 哨兵）+ `FloorFlowItems()` + `FooterFlowItem()`（哨兵恒渲染）；楼层定位 `.id('floor_' + floorId)` + 高亮底 + 圆角 26 + `clip(true)` **四项一起进 FlowItem**；横屏分栏左栏固定 `DETAIL_MAIN_WIDTH = 420` + `scrollerLeft` 独立、右栏 `WaterFlow` 保留全部机制 → 楼层定位零改动；`ImageGrid` 一改三处共用调用点加 `.constraintSize({ maxWidth: DETAIL_IMAGE_GRID_MAX_WIDTH = 336 })` → 手机档 296 < 336 不生效（零回归）；沉沁四项上移到分栏外层 `Column`（与右栏 `WaterFlow` 同渲染层配对 → 真机复验顶部渐隐）；拍板值采用：#5 `DETAIL_MAIN_WIDTH = 420` / #6 `DETAIL_IMAGE_GRID_MAX_WIDTH = 336` / #7 维持右栏三列 + 真机复核。**§4.10 SP-A / SP-B / SP-D / SP-E / SP-G ~ SP-K**：判据函数 / `syncSections()`（**两段** = 让位+父楼层+回复表头 / 回复三列；与 §4.9 三段不同——本页无「加载更多」UI、无触底哨兵）+ 三挂点（`aboutToAppear` / `onCommentsChanged` / 形态变化，`locateNotifyTarget()` 追加 `commentsState` 由 `@Watch` 自动触发 → `itemsCount` 与子节点数严格一致）；`CommentFlowItems()`：空态补 0 高占位、`ForEach` 渲染所有 `FlowItem`；楼中楼定位 `.id('spc_' + commentId)` 随卡进 `FlowItem`、`flashHighlightComment()` 公式（`targetY - 120`）零改动；横屏左栏固定 `SUBPOST_MAIN_WIDTH = 420`（与 §4.9 同口径）；本页 `ImageGrid`（独立实现）单独加 `.constraintSize({ maxWidth: SUBPOST_IMAGE_GRID_MAX_WIDTH = 336 })`；分栏时 `overlay(BottomFadeOverlay)` + `blendMode(SRC_OVER, OFFSCREEN)` **两项**上移到外层 `Column`（根 `Stack` 的 `backgroundColor(Theme.bg)` 留在原处——差异 3）→ 真机复验底部渐隐。**三处不可照抄点（执行红线）兑现**：① 底部留白 = `Spacing.xl`(20)（不是 §4.9 的 160）；② 间距语言 = `Spacing.sm`(8)（不是 `Spacing.md`12）；③ 卡内间距判定重算（推荐写法：把间距挪到 `WaterFlow.rowsGap(Spacing.sm * 2)`、卡内追加的 8vp 按列内下标判断）。**§三 第 9 / 10 项状态列**：移除「受 §4.6 H-B 前置阻塞」标记，改为「已落地（构建通过、待真机验收）」；§4.9 / §4.10 状态行同步刷新、§6.1 / §6.2 视需要跟进。`tools/build.ps1` → **BUILD SUCCESSFUL**（53s）；**lint 0**；**待真机验收**：① 横屏分栏左栏 420 / 右栏三列窄列观感；② 竖屏三列在 1024 下的紧凑性 + 楼层定位 `getRectangleById` 可读时机；③ `WaterFlow` `itemsCount` 与 `floors` / `commentsState` 条数严格一致（含 `locateNotifyTarget()` 定位翻页追加路径）；④ 顶部渐隐带 / 底部渐隐带在分栏后是否仍正确；⑤ 楼层定位高亮底色圆角与楼层卡一致；⑥ 手机单列（含手机横屏 / 分屏 / 自由多窗窄窗）**逐像素不变**。
-> 更新：2026-09-18 · **「列数调整」全局档位落地（个性化页 + 8 个多列页）**：用户拍板 5 点（只含大屏档 / 不做最小卡宽护栏 / 切档**强制回顶** / 按推荐方案 / 三档位文案固定「默认 · 竖二横三 · 竖三横四」）→ 新增 AppStorage `columnMode` + `CACHE_KEY.COLUMN_MODE`(`tieba_column_mode`) 持久化，**唯一写入口** `UsageHabitsManager.setColumnMode()`（写值 + bump `columnModeTick` + 落盘）；`common/Theme.ets` 新增策略层 4 函数 `readColumnMode` / `columnModeLabel` / `isLargeScreenForm` / `overrideColumns`（`0` = 不覆盖、`1` = 横 3 竖 2、`2` = 横 4 竖 3）；8 个多列页（HomeTab / ForumsTab / Favorite / MessagesTab / PersonalContent / UserProfile / ThreadList / Search）列数函数在**窗口闸门（`<600`）之后**插覆盖块、`@StorageLink('columnModeTick') @Watch` 回写本地档位并**强制 `scrollTo({xOffset:0, yOffset:0})` 回顶**（ForumsTab / PersonalContent 原无 scroller，为此新增 `Scroller` 字段）、各页 `aboutToAppear` 直读档位补冷启动首帧（init 的 bump 可能早于页面构造）；`PersonalizedPage` 新增「列数调整」设置行 + `ColumnModeDialog` 三选一弹窗（`ImmMaterial.dialog()` + 数值宽 `dialogCardWidth()` = `max(200, min(400, 屏宽−48))`【`Dimension` 不接受 `overlayCardWidth()` 的 calc 字符串】 + `offset.dy -110` + 选中项 `checkmark_circle`）。文档新增 **§4.13**，§6.2 已过检记录同步追加一行。`tools/build.ps1` → **BUILD SUCCESSFUL**；**lint 0**；**待真机复验**（平板三档逐档列数、切档强制回顶、阔直屏与大折叠展开态三档、自由小窗 `<600` 不覆盖、手机全屏逐像素不变、重启后档位保持）。
-> 更新：2026-09-18 · **「列数调整」对阔直屏（Pura X View / 型号 VOL-AL00，2232×1320，16:9.5）加「全屏白名单」**：用户反馈阔直屏切档**竖屏无变化**（横屏有效）→ 根因 = 覆盖块的第二个条件（`isLargeScreenForm` 已含 `isWideBarDevice()`，型号白名单 `WIDE_BAR_MODEL='VOL-AL00'`）本来就成立，真正拦住的是 8 页列数函数**首行窄窗闸门** `pageWidth < 600`——阔直屏**竖屏全屏**窗口宽仅约 **440vp**（屏短边 1320px ÷ density），被误判成自由小窗而回落单列，走不到覆盖块（横屏 ≈744vp ≥ 600）。新增 `Theme.isWideBarFullscreen(pageWidth)` 作**唯一放行口**：阔直屏档设备（`isWideBarDevice()`：型号白名单 VOL-AL00 / 物理比例带 (1.4,1.85)，同档含 Pura X 展开、Pura X Max 展开）**且** 窗口宽 ≈ 屏幕短边 vp（容差 24vp，即窗口占满屏宽 = 全屏）→ 放行；自由小窗 / 左右分屏的窗口宽必然小于屏短边 → 仍拦，**09-17「小窗 <600 一律回落 1 列」结论不被破坏**。8 页闸门统一追加 `&& !isWideBarFullscreen(this.pageWidth)` + 各页补导入；个性化页设置行副标题改「平板 / 阔直屏 / 折叠屏展开的列表列数」。零回归：默认档（`ov=0`）放行后落到阔直屏恒值分支（`updateColumns()` 竖 1 / 横 3），与改前同值、逐像素不变。文档 §4.13 追加小节，§6.2 已过检记录同步追加一行。
-> 更新：2026-09-18 · **§4.9 帖子详情楼层区「单列档卡间距收口」（12 → 8）**：用户真机反馈「帖子详细页，回复区域在单列的情况下，卡片与卡片之间的间距有点大」→ 根因 = 单列档 `FloorColumnsBlock()` 直接展开 `ForEach`，被**外层通栏 `Column({ space: Spacing.md })`（=12）**一并套用 —— 该 12 本是给**主楼 / 回复表头 / 哨兵之间**用的，楼层卡之间顺带偏松。修法 = 单列分支包一层**独立 `Column({ space: Spacing.sm })`（=8）**，与 §4.10 楼中楼页单列档间距语言（`Spacing.sm`）统一口径；**多列档 `Row space=md` 与列内 `Column space=md` 未动、主楼 / 表头 / 哨兵间距 12 未动**。`tools/build.ps1` → **BUILD SUCCESSFUL**；**lint 0**；**待真机复验**（单列档卡间距收紧后观感、多列档与表头间距不变、手机单列同款收口是否可接受）。
-> 更新：2026-09-22 · **新增 §4.14 精选二级分类页（`pages/GoodCategoryPage.ets`）平板适配落地（已执行 + 构建通过）**：用户平板真机反馈长按「精选」进入的分类页**多列档卡片拉超长 / 卡片不对齐 / 图区大块空白** → 根因 = 多列档 `WaterFlow + WaterFlowSections` 虚拟容器在**双常驻槽位（translate 停靠屏外）+ 沉浸布局**下的 item 测量不可靠（21 轮迭代未根治，§4.4 / §4.2 记录过的虚拟容器风险在本页叠加双槽后放大）→ **弃用 WaterFlow，多列档收敛为「`Scroll` + 列分桶 `Row` + 最短列滞回分桶」全量渲染**（§4.11 P-B / §4.4 消息页同款已验证范式）：外层 `ForEach` 只遍历列索引、内层直读 **@State 分桶镜像**（`syncSlotColumns()` 在 `ds.onMutate` 与列数变化双触发点主动重算写入，MessagesTab「分桶结果必须写 @State」教训同源）；删除 `sections0/1`、`syncSlotSections`、`goodColumnsTemplate` 与「0 高占位格」凑数逻辑；单列档 `Scroll + Column` 结构不变、数据源同切分桶镜像 `[0]`；新增 `estimateGoodCardHeight()`（与 `ThreadCard` 渲染同式的估算高：底数 118 + 标题 ≤2 行 + 摘要 ≤2 行 + 图区〔单图 `min(列宽/1.6, 220)` / 宫格 2·4 张两列 ≤140、其余三列 ≤100〕）与 `GOOD_COL_BALANCE_THRESHOLD = 240` 滞回阈值。双槽常驻 + translate 停靠屏外 + Refresh + 左右滑切分类手势 + `onReachEnd` 翻页全部保留。`tools/build.ps1` → **BUILD SUCCESSFUL**；**lint 0**；**待真机复验**（平板多列卡片不再拉长/错位/空白、竖 2 横 3 各形态档、切分类平移动画与图片不闪、手机单列逐像素回归）。
-> 说明：本文件按「界面」逐一记录平板适配需求与对应方案，已确认的界面方案沉淀在下方对应小节，未确认的保留在清单中。
+> 合并自（2026-12-08）：`TiebaPura平板适配.md`（3745 行 / 35.6 万字）、`TiebaPura大折叠适配.md`、`TiebaPura阔直屏适配.md` —— 三份原文件已删除，内容全文收录于本文（平板为主干，大折叠 / 阔直屏见 §七 / §八）。
+> 覆盖形态：手机 / 平板 · 2in1 / 阔直屏（Pura X View、Pura X 展开态）/ 大折叠（Mate X 系列展开态）/ 阔折叠（Pura X Max 展开态）/ 小窗 · 分屏 · 自由多窗。
+> 阅读顺序：先看 **§A 形态判定**与 **§B 通用口径**（跨形态唯一真源），再按下表进 §四（逐界面）或 §七 / §八（形态差异）。
+> 纪律：§六 6.2「文档更新自检流程（强制七步）」对本文任何布局改动生效，每次更新在 §六 6.2 末尾留痕。
+> 旧文档名映射与外部引用变更见「附录 C」。
+
+## 目录
+
+- [A、形态判定总表](#secA)
+- [B、通用口径](#secB)
+- [一、官方适配能力基线](#sec1)
+- [二、总则](#sec2)
+- [三、界面清单与进度](#sec3)
+- [四、逐界面适配方案](#sec4)
+  - [4.1 进吧页](#sec4-1)
+  - [4.2 首页](#sec4-2)
+  - [4.3 收藏页](#sec4-3)
+  - [4.4 消息页](#sec4-4)
+  - [4.5 我的页](#sec4-5)
+  - [4.6 宿主壳](#sec4-6)
+  - [4.7 全吧搜索](#sec4-7)
+  - [4.8 吧内帖子列表](#sec4-8)
+  - [4.9 帖子详情](#sec4-9)
+  - [4.10 楼中楼详情](#sec4-10)
+  - [4.11 用户主页](#sec4-11)
+  - [4.12 个人内容](#sec4-12)
+  - [4.13 「列数调整」全局档位](#sec4-13)
+  - [4.14 精选二级分类页](#sec4-14)
+- [五、全局改动汇总](#sec5)
+- [六、验收与回归清单](#sec6)
+- [七、大折叠差异](#sec7)
+- [八、阔直屏差异](#sec8)
+- [附录 A、更新流水](#appA)
+- [附录 B、探针日志与调试开关清单](#appB)
+- [附录 C、旧文档映射与引用变更](#appC)
+
+## A、形态判定总表（先读）
+<a id="secA"></a>
+
+> 本表只回答两件事：**这台设备属于哪一档**、**这一档的列数是多少**。底栏 / 弹窗 / 让位等具体数值一律以 §四 各节为准，本节不重复维护，避免出现第二真源。
+
+### A.1 判定函数（全部落在 `common/Theme.ets`，单点维护）
+
+| 函数 | 命中条件 | 说明 |
+|---|---|---|
+| `isWideFormDevice()` | `deviceType === 'tablet'` / `'2in1'` / `display.isFoldable()` | 平板档总闸门（含折叠屏恒 true）；11 处页面形态字段 + `tabletTopFadeStop` 共用 |
+| `isWideBarDevice()` | 折叠屏：型号 ∈ {VDE-AL00, VDE-AL10} 且 `EXPANDED`；直板：`deviceType === 'phone'` 且（型号 `VOL-AL00` 或 物理长宽比 ∈ (1.4, 1.85)） | 阔直屏档；型号只做兜底、比例带为主判据；首判打 `[WIDEBAR]` |
+| `isLargeFoldDevice()` | `isFoldable()` 且非 Pura X 型号 且 `EXPANDED` 且 比例 ∈ (1.0, 1.25) | 大折叠档（Mate X 系列展开态）；首判打 `[LARGEFOLD]` |
+| `isPuraXMaxDevice()` | `isFoldable()` 且 `EXPANDED` 且 比例 ∈ (1.36, 1.48) | 阔折叠档；并入阔直屏列数口径，详情页按大折叠口径 |
+| `isWideBarFullscreen(pageWidth)` | 阔直屏档设备 且 窗口宽 ≈ 屏幕短边 vp（容差 24vp） | 阔直屏**全屏白名单**：只有它能让阔直屏竖屏（窗口宽 ~440vp）越过 `<600` 闸门 |
+| `detectWideFormDevice()` | — | 各页 `private readonly isWideFormDevice` 的统一初始化入口 |
+
+判定序列的硬顺序（不可调换）：**折叠屏分支 → 型号兜底 → 比例带 → 异常 false**；每页列数函数第一行永远是 `<600` 窄窗闸门，且必须排在设备恒值分支**之前**。
+
+### A.2 六形态对照（列数与分栏取最新拍板值）
+
+| 形态 | 列数（竖 · 横） | 详情页回复列数 | 详情页分栏 | 代表窗口宽 |
+|---|---|---|---|---|
+| 手机 | 1（进吧 2，少数页 2） | 1 | 否 | 360 / 393 |
+| 平板 · 2in1 | **2 · 3**（2026-09-17 全站统一，原 3/4 作废；受 §B.3 档位覆盖） | 2（2026-09-17 起 `isLandscape ? 3 : 2`） | 横屏分栏，左栏 = 屏宽/3 | 竖 800 / 横 1280 |
+| 阔直屏（Pura X View / Pura X 展开） | **1 · 3**（2026-09-17 改定，竖屏不再沿用手机 2 列） | 1（恒单列） | 横屏分栏（右栏单列） | 竖 ~440 / 横 ~830 |
+| 大折叠（Mate X 展开） | **2 · 3**（2026-09-17 改定，初版恒 3 作废） | 2 | **横竖屏均分栏**（≥600 即分栏） | ~690 |
+| 阔折叠（Pura X Max 展开） | 1 · 3（随阔直屏档） | 2 | 是 | ~1828 长边 |
+| 小窗 · 分屏 · 自由多窗 | 回手机档 1 列（`<600` 闸门，阔直屏全屏白名单除外） | 同上 | 否 | 视窗口 |
+
+> 上表只给「列数 / 回复列数 / 是否分栏」三项结构性事实；**底栏宽度、弹窗封顶、宫格格高、让位高度均不进本表**——它们在 §4.2 / §4.6 / §4.9 / §4.11 各节，数值有历史反复（例如底栏 480 → 400），合并摘录只会制造矛盾。
+
+### A.3 形态互斥性（为什么比例带能区分）
+
+- 手机 ≥ 2.1 与阔直屏带 (1.4, 1.85) 之间余量 ≥ 0.25；
+- 阔直屏带 (1.4, 1.85) 与大折叠带 (1.0, 1.25) 之间余量 ≥ 0.15；
+- 阔折叠带 (1.36, 1.48) 与阔直屏带下沿重叠 → 由「折叠 + 展开」前置分支先捕获，直板不会误入；
+- 物理屏幕比例旋转不变，因此比例带判定不受横竖屏影响；折叠态 / HALF_FOLDED 一律 false，回落既有闸门；
+- 任何异常（API 抛错、取不到 display）一律返回 false —— 安全方向 = 既有平板档或手机档。
+
+## B、通用口径（跨形态唯一真源）
+<a id="secB"></a>
+
+> 本节是「跨形态唯一真源」的**口径层**：只写规则与单一入口名，不抄具体数值。查某页某数值请跳 §四 对应节。
+
+### B.1 三条铁律（后续任何改动不得破坏，§6.1 的 A/B/C 类风险全部由它兜住）
+
+1. **列宽只允许 `1fr` / `layoutWeight(1)` / 百分比**，禁止像素列宽 —— 横向出屏在设计上不可能发生；
+2. **左右外边距单一来源** `Spacing.lg`(16)，顶栏与内容共用，禁止为大屏「呼吸感」局部放大；
+3. **通栏项（占位 / 空态 / 加载 / 底部留白）永不进网格** —— 走 `ListItemGroup.header/footer` 或网格兄弟节点。
+
+### B.2 形态闸门与窗口真源
+
+| 规则 | 落点 | 依据 |
+|---|---|---|
+| 列数函数**首行**放 `<600` 窄窗闸门，且排在设备恒值分支之前 | 8 个多列页 + ThreadDetail/SubPostDetail | 2026-09-17 小窗 / 分屏 / 自由多窗适配 |
+| 窗口尺寸真源 = `onAreaChange` 窗口实值；`display.getDefaultDisplaySync()` 仅首帧 / 异常兜底 | HomeTab / Search / PersonalContent / UserProfile / ThreadList | 物理屏 ≠ 窗口（小窗下否则恒 3 列） |
+| 首帧必须在 `aboutToAppear` 同步取宽高 | 所有多列页 | 否则冷启动「先 1 列再跳 3 列」（§6.1 A5） |
+| 阔直屏竖屏全屏需 `isWideBarFullscreen()` 白名单放行 | 8 页闸门统一追加 `&& !isWideBarFullscreen(this.pageWidth)` | 否则阔直屏竖屏（~440vp）被当小窗回落单列 |
+| 列数消费方（模板 / 骨架 / 行分组 / `cachedCount`）一律走列数函数 | 全工程 | 禁止直绑 `this.columns`（2026-09-17 中档小窗仍 3 列的真因） |
+
+### B.3 列数档位（用户可调）
+
+`columnMode`（AppStorage + `CACHE_KEY.COLUMN_MODE = 'tieba_column_mode'`，唯一写入口 `UsageHabitsManager.setColumnMode()`）：
+
+| 档位 | 值 | 效果 |
+|---|---|---|
+| 默认 | `0` | 不覆盖，走 §A.2 各形态口径 |
+| 竖二横三 | `1` | 大屏档横 3 / 竖 2 |
+| 竖三横四 | `2` | 大屏档横 4 / 竖 3 |
+
+覆盖块插在窗口闸门**之后**、设备恒值分支之内；切档强制回顶；仅大屏档生效（手机 / 窄窗不受影响）。详见 §4.13。
+
+### B.4 限宽单一来源（底栏 / 弹窗 / 评论岛）
+
+| 入口 | 归属 | 口径 |
+|---|---|---|
+| `dialogCardWidth()` | 各页系统级弹窗 | `max(200, min(400, 屏宽 − 48))`，手机 312 不生效 |
+| `overlayCardWidth()` | 页面内自绘确认卡（6 处 7 个） | 大折叠档 400 封顶；其它形态原样返回 `calc` 字符串 |
+| `pillWidth()` | 宿主底栏 / 搜索底栏 / UserProfile 悬浮条 | 形态分档；大折叠与弹窗同宽（400 口径） |
+| `dockPillWidth()` | 帖子详情评论岛 | 手机「屏宽 − 64」原式保留；大折叠与跳转弹窗同宽；平板独立档 |
+| `sortBarWidth()` | 吧主页底部排序栏 | 244 上限，不拉伸 |
+
+红线：**任何以手机档也有值的量为基准做减法，都会波及手机**——平板专属限宽必须走 `isWideFormDevice` 闸门。
+
+### B.5 详情页分栏与宫格
+
+- `splitMode()`：横屏分栏；大折叠档放宽为「横竖屏均分栏」（`currentWidth >= Breakpoint.sm`）；
+- `splitMainWidth()`：大折叠 = 屏宽/3（主楼卡与回复卡等宽的精确解）；平板 420 兜底；
+- `gridCellHeight()`：大折叠 / 阔折叠档 72、其它 120 —— 一处定义、三处同源（`Grid` 总高 / 内层 `Stack` / `ThreadGridImage`）；
+- `replyColumns()`：手机 1 / 平板 2~3 / 阔直屏 1 / 大折叠 2 / 阔折叠 2。
+
+### B.6 让位与渐显带
+
+- 底部让位统一 `contentBottomSpace()`（98 / 104 / 150 三档），悬浮层高度 + 间距必须由它承担；
+- 顶部渐显带统一 `topFadeStop()` / `tabletTopFadeStop(coverVp)`，手机 0.15 逐像素不变，平板按顶栏实际高度折算；
+- 渐显遮罩 / `blendMode` / `expandSafeArea` **必须与滚动容器同层**，禁止上移到外层包裹容器。
+
+### B.7 手机零回归判据（D 类，硬标准）
+
+手机竖屏 360 下，列数恒 1（含手机横屏 / 分屏 / 自由多窗）、卡片几何 / 文本行数 / 图片格高 / 间距 / 让位 / 骨架屏排列**与改动前逐像素一致**；六条具体风险（D1 全局标记残留 / D2 单列被套容器 / D3 共享组件默认值 / D4 宽度阈值误判 / D5 状态回写 / D6 折叠残留）见 §6.1。
 
 ## 一、官方适配能力基线（调研结论）
+<a id="sec1"></a>
 
 ### 1.1 结论速览：是否存在「识别平板自动启用平板布局」
 
@@ -190,6 +221,7 @@
 - 备注：该项为整体适配的**前置项**，须在首个界面方案（§4.2 首页）落地前完成；**当前仅定处置口径，未执行**。
 
 ## 二、总则（待补充）
+<a id="sec2"></a>
 
 - 目标设备形态：平板（横屏 / 竖屏 / 可折叠展开态）
 - 断点定义（待定）：
@@ -198,6 +230,7 @@
 - 全局公共能力（待定）：窗口尺寸监听、栅格列数、安全区、沉浸材质槽位
 
 ## 三、界面清单与进度
+<a id="sec3"></a>
 
 | # | 页面 | 文件 | 类型 | 状态 |
 |---|------|------|------|------|
@@ -232,8 +265,10 @@
 > 已清除（2026-09-12）：`HomeTab.onOpenFavorite` 死参数与 `favOpenSearchRequest` 死通道（「首页搜索 → 切收藏 Tab 打开本地搜索」旧联动）**已全部删除**，详见 §4.6 的 H-F。
 
 ## 四、逐界面适配方案
+<a id="sec4"></a>
 
 ### 4.1 进吧页（`pages/ForumsTab.ets`）
+<a id="sec4-1"></a>
 
 **适配需求（用户原话）**
 - 平板**竖屏**：我关注的吧卡片显示 **3 列**
@@ -393,6 +428,7 @@ private forumColumns(): number {
 **状态**：已确认（平板 + 折叠屏均纳入 3/4 列范围）
 
 ### 4.2 首页（`pages/HomeTab.ets`）
+<a id="sec4-2"></a>
 
 **适配需求（用户原话）**
 - 竖屏：卡片显示 **2 列**
@@ -604,7 +640,7 @@ Stack()
 
 **结论建议：本期不做。** 首页列表量级在几十到一二百条（关注流每页 20 条本地切片、推荐流按页加载），`ForEach` 的实际开销尚可接受；升级会牵动整条数据回填链路，与平板适配目标无关。若后续要做，建议与本次 `WaterFlow` 改造**放在同一个版本**一并实施（两者都要动容器与数据源，分两次改等于返工），或单独开性能专项版本。
 
-> **补充风险提示（2026-09-12，据消息页方案 §4.4 反查）**：本方案 A 选用的 `WaterFlow` 属**虚拟滚动容器**。`docs/floor-vanish-viewport-fix.md` 已实证记录「沉浸（`clip(false)` + `expandSafeArea` + 页面底部悬浮控件）+ 虚拟滚动容器」组合下**列表项滚到某条横线后整层不绘制**的问题（`List` 已实锤，`WaterFlow` 属同类容器、尚未验证）。首页与消息页都是沉浸 + 自绘悬浮底栏结构，因此落地本方案前建议先做一次真机 A/B（换 `WaterFlow` 后长列表上下滚动，确认卡片不消失）再继续；若复现，回退路线见 §4.4「方案 A（不换容器）」。
+> **补充风险提示（2026-09-12，据消息页方案 §4.4 反查）**：本方案 A 选用的 `WaterFlow` 属**虚拟滚动容器**。`《帖子楼层与信息流渲染架构》§二十` 已实证记录「沉浸（`clip(false)` + `expandSafeArea` + 页面底部悬浮控件）+ 虚拟滚动容器」组合下**列表项滚到某条横线后整层不绘制**的问题（`List` 已实锤，`WaterFlow` 属同类容器、尚未验证）。首页与消息页都是沉浸 + 自绘悬浮底栏结构，因此落地本方案前建议先做一次真机 A/B（换 `WaterFlow` 后长列表上下滚动，确认卡片不消失）再继续；若复现，回退路线见 §4.4「方案 A（不换容器）」。
 
 **已确认决策（续，2026-09-12）**
 
@@ -677,6 +713,7 @@ Stack()
 **决策 12（2026-09-13）：`WaterFlow` 瀑布流全面落地（最小验证通过）** —— 决策 11 的 `Flex` 等高方案在复杂卡内失效（多宫格卡操作栏丢失、纯文本卡被 `Scroll` 无限高度异常拉长、卡片内部空白过大），故改用官方瀑布流组件 `WaterFlow` + `LazyForEach` + 自然高度 `ThreadCard`。**验证阶段**：`pages/PilotWaterFlow.ets`（临时，已删）30 条混合图数（0/1/2/3/9）真实卡片渲染，真机通过 ① 快速滚动 `floor-vanish` 稳定 ② 图片加载布局跳动可接受 ③ 多宫格卡操作栏始终可见 ④ 不等高视觉紧凑。**全面替换**：`HomeTab.ets` 推荐流与关注流两条 feed 的多列分支统一改为 `WaterFlow({ scroller })` + `LazyForEach(dataSource)` + `FlowItem` + `ThreadCard`，`columnsTemplate` 按 `this.columns === 4 ? '1fr 1fr 1fr 1fr' : '1fr 1fr 1fr'` 动态绑定，`Spacing.md` 列间距 + 行间距，左右留白 `Spacing.lg`；数据源用 `ThreadDataSource`（实现 `IDataSource`，`@Watch('onThreadsChange'/'onFolThreadsChange')` 自动同步，全量 `reload()` / 尾部 `notifyAdd()`）；列数**竖屏 3 / 横屏 4** 由 `display.on('change')`（`updateColumns()`）+ `checkFormChange()`（分屏/自由窗口兜底）驱动，同步 `AppStorage('cardColumns')` 让 `ThreadCard` 内部图片封顶/摘要行数跟随；`ThreadListSkeleton({ columns: this.homeColumns() })` 骨架同列数。**手机零回归**：`WaterFlow` 只出现在 `homeColumns() > 1` 分支（首行 `if (!isWideFormDevice) return 1`），单列档保持原 `Scroll` + `Column` + `ForEach` 结构逐像素不变；`ThreadCard` 已删除为 Flex 方案加的 `layoutWeight(1)` / `constraintSize({ maxHeight: 560 })`，`HomeTab` 已删除卡片调用点 `.height('100%')`。**待真机验收**：竖屏 3 列 / 横屏 4 列切换、快速滚动稳定性、多宫格卡操作栏、手机单列逐像素回归。
 
 ### 4.3 收藏页（`pages/Favorite.ets`）
+<a id="sec4-3"></a>
 
 **适配需求（用户原话）**
 
@@ -1159,6 +1196,7 @@ Stack()
 - `tools/build.ps1` → **BUILD SUCCESSFUL**（31s）；**lint 0**。
 
 ### 4.4 消息页（`pages/MessagesTab.ets`）
+<a id="sec4-4"></a>
 
 **适配需求（用户原话，2026-09-12）**
 
@@ -1174,7 +1212,7 @@ Stack()
 | 内容层 | `NotifyContent()`（531-570）：未登录态直接 `EmptyView`；登录态用**无栏 `Tabs`**（544-563，`barHeight(0)`、`scrollable(true)` 支持左右滑动）承载「回复 / 提到我的」两个 `TabPane` |
 | 子列表 | `TabPane(tab)`（483-528）：四态（Loading / Error / Empty / 列表），**两个子 Tab 共用同一个 builder** |
 | 滚动容器 | `Scroll()` → `Column({ space: Spacing.md })` → `ForEach(list)` → `MessageCard` → 底部 150 占位 `Column`（498-516） |
-| ⚠️ 容器选型约束 | 注释 496-497 明确记录：**消息卡全量渲染，因「沉浸布局 + 虚拟滚动（List）存在视口剔除误删项的风险」，刻意改用 `Scroll` + `Column` 全量真实布局规避**（依据 `docs/floor-vanish-viewport-fix.md`） |
+| ⚠️ 容器选型约束 | 注释 496-497 明确记录：**消息卡全量渲染，因「沉浸布局 + 虚拟滚动（List）存在视口剔除误删项的风险」，刻意改用 `Scroll` + `Column` 全量真实布局规避**（依据 `《帖子楼层与信息流渲染架构》§二十`）。**2026-12-08 注记：根因已定位为「让位被容器当作视口边界」（虚拟容器 `padding` 是裁剪区），按三规则（让位用空白 item / 容器不挂 padding / 悬浮底栏不参与视口计算）即可安全使用 `List` / `WaterFlow`，本约束可重新评估**——详见顶部 2026-12-08 更新记录与 `《帖子楼层与信息流渲染架构》§二十` §3 |
 | `MessageCard()` | 374-441。头像 `Avatar`（44）+ 名字行（`maxLines(1)`）+ 标题（**条件渲染**，`maxLines(1)`）+ 内容（`maxLines(3)`）+ 引用块（**条件渲染**，`maxLines(2)`、自带 padding 与底色）+ 吧名（**条件渲染**）；`padding(Spacing.lg)`、圆角 26 → **高度天然不齐** |
 | 顶部让位 | `NOTIFY_TOP_PAD = 98`（61），实现为 **`Column` 的 `padding-top`**（515，属内容、随滚动上移，保证沉浸） |
 | 防居中 | `.constraintSize({ minHeight: '100%' })`（513）：防内容不足一屏时被垂直居中 |
@@ -1185,7 +1223,7 @@ Stack()
 
 **关键约束：本页不适合换虚拟滚动容器** ⚠️
 
-`docs/floor-vanish-viewport-fix.md` 已实证：**沉浸（`clip(false)` + `expandSafeArea` + 页面底部悬浮控件）叠加虚拟滚动容器**时，列表项滚过某条横线后会**整层不绘制**且不恢复；`List` 已实锤，换 `Scroll` + `Column` 全量渲染是当时唯一的解法（消息页、帖子详情页均按此处理）。
+`《帖子楼层与信息流渲染架构》§二十` 已实证：**沉浸（`clip(false)` + `expandSafeArea` + 页面底部悬浮控件）叠加虚拟滚动容器**时，列表项滚过某条横线后会**整层不绘制**且不恢复；`List` 已实锤，换 `Scroll` + `Column` 全量渲染是当时唯一的解法（消息页、帖子详情页均按此处理）。
 
 消息页同时具备全部触发要素（沉浸 + 底部手写玻璃底栏 + `blendMode` 离屏），因此**本页的多列化走「不换容器」路线（已拍板：采用方案 A）**；`WaterFlow` / `Grid` 属同类虚拟滚动容器且**未经本场景验证**，**本页不采用**（见下方方案 B 留档）。
 
@@ -1297,7 +1335,7 @@ private notifyBlankSlots(rowLen: number, cols: number): number[] {
 - 顶部让位改为容器 `.padding({ left: 16, right: 16, top: NOTIFY_TOP_PAD })`；`.constraintSize({ minHeight: '100%' })` **可去掉**（瀑布流不会把不足一屏的内容垂直居中）。
 - 底部 150 占位**必须移出流**（`FlowItem` 只占一列，会左右不均）→ 改为容器 `padding-bottom` 或外层兄弟节点。
 - 优点：卡片高度各自独立，**无留白**，视觉最佳（与 §4.2 首页选型同路）—— 但这是用「换虚拟滚动容器」换来的，本页恰好是已被该风险实锤过的页面，不值得。
-- ⚠️ 风险：`WaterFlow` 是**虚拟滚动容器**，正落在 `floor-vanish-viewport-fix` 的触发组合（沉浸 + 底部悬浮控件）上，**本场景未验证** → 采用前必须先做真机 A/B（长列表反复上下滚动，确认卡片不消失）；若复现，回退方案 A。**该风险记录对 §4.2 首页的 `WaterFlow` 选型同样成立。**
+- ⚠️ 风险：`WaterFlow` 是**虚拟滚动容器**，正落在 `整层消失专题` 的触发组合（沉浸 + 底部悬浮控件）上，**本场景未验证** → 采用前必须先做真机 A/B（长列表反复上下滚动，确认卡片不消失）；若复现，回退方案 A。**该风险记录对 §4.2 首页的 `WaterFlow` 选型同样成立。**
 
 **列数映射**
 
@@ -1333,7 +1371,7 @@ private notifyBlankSlots(rowLen: number, cols: number): number[] {
 
 | # | 风险 | 说明 / 处理 |
 |---|------|-------------|
-| 1 | **不能换 `List`** | 本页注释 496-497 与 `docs/floor-vanish-viewport-fix.md` 已实锤「沉浸 + 虚拟滚动容器」会导致整层不绘制 → 方案 A 刻意不换容器；不要为了 `lanes` 而把容器改回 `List` |
+| 1 | **不能换 `List`** | 本页注释 496-497 与 `《帖子楼层与信息流渲染架构》§二十` 已实锤「沉浸 + 虚拟滚动容器」会导致整层不绘制 → 方案 A 刻意不换容器；不要为了 `lanes` 而把容器改回 `List` |
 | 2 | `WaterFlow` 同类风险 | **本页已不采用方案 B**（不换容器），本页无此风险；保留本条是因为它与 §4.2 首页选用的 `WaterFlow` 同源 —— 首页落地前须做同样的真机 A/B |
 | 3 | 末行不满被拉伸 | 必须用 `notifyBlankSlots()` 补等宽空位，否则「总数为 cols+1」时最后一张卡会独占整行（看起来像单列） |
 | 4 | 行内高度不齐 | 方案 A 的固有代价 → 用改动三「大屏定高 + 裁行」消除；仅 n ≥ 2 生效，手机端不动 |
@@ -1347,7 +1385,7 @@ private notifyBlankSlots(rowLen: number, cols: number): number[] {
 **涉及文件**
 
 - `entry/src/main/ets/pages/MessagesTab.ets`（主体：`TabPane()` 列表分支 + `MessageCard()` 大屏裁行 + 形态判定）
-- `docs/floor-vanish-viewport-fix.md`（不改，作为方案 A「不换容器」的依据）
+- `《帖子楼层与信息流渲染架构》§二十`（不改，作为方案 A「不换容器」的依据）
 - 若后续把「大屏形态判定」抽为公共能力（§5），另涉 `common/` 与已适配页面
 
 **状态**：**已拍板 —— 采用方案 A**（2026-09-12，本阶段未动代码）。落地内容 = 形态判定（本页新增「大屏 + 宽度 + 横竖」三项）+ `TabPane()` 按行分组多列（n ≥ 2 分支，n = 1 原样）+ 改动三「大屏定高收敛」；方案 B（`WaterFlow`）**不采用**（本页已被「沉浸 + 虚拟滚动容器」问题实锤过，不值得为省留白去换容器）。
@@ -1358,6 +1396,7 @@ private notifyBlankSlots(rowLen: number, cols: number): number[] {
 - 与 §4.3 收藏页候选（方案一 / 方案三）**互不影响**：收藏页那条仍待拍板。
 
 ### 4.5 我的页（`pages/MineTab.ets`）
+<a id="sec4-5"></a>
 
 **适配需求**（2026-09-12 用户提出）
 
@@ -1382,7 +1421,7 @@ private notifyBlankSlots(rowLen: number, cols: number): number[] {
 **关键判断：本页是几个主 Tab 里改造面最小的一个，但有一个既有隐患要顺带盯**
 
 1. **多列不需要动容器**：本页全部内容都在**同一个 `ListItem` 内的 `Column`** 里（321-424），`List` 只负责"占位 + 滚动"。因此多列化 = **改这个 `Column` 里 `Row` 的排列**，完全不碰 `List` 的 `lanes` / `ListItemGroup` / 虚拟化参数 → 既没有 §4.3 的「通栏项错位」，也没有 §4.2 的「换容器」决策。
-2. **必须坚持不换容器** ⚠️：本页同时具备 `List` + `clip(false)` + `expandSafeArea(TOP, BOTTOM)` + **宿主悬浮玻璃底栏**压在内容上（底部 150 让位即为其留白）—— 这**完整命中** `docs/floor-vanish-viewport-fix.md` 第 21 行的识别关键词。该文档**未记录本页复现**，说明现状未爆；但若为了多列把 `List` 换成 `Grid` / `WaterFlow`，就是**主动新增**该风险。**结论：`List` 结构原样保留。**
+2. **必须坚持不换容器** ⚠️：本页同时具备 `List` + `clip(false)` + `expandSafeArea(TOP, BOTTOM)` + **宿主悬浮玻璃底栏**压在内容上（底部 150 让位即为其留白）—— 这**完整命中** `《帖子楼层与信息流渲染架构》§二十` 第 21 行的识别关键词。该文档**未记录本页复现**，说明现状未爆；但若为了多列把 `List` 换成 `Grid` / `WaterFlow`，就是**主动新增**该风险。**结论：`List` 结构原样保留。**
 3. **既有隐患（与本方案无关，但验收时要看）**：本页是"**全部内容挤在 1 个 `ListItem`**"的极端形态 —— 一旦该 item 被视口剔除误判，**整页内容一起消失**（比该文档记录的"单楼层消失"更严重）。多列后内容总高下降、可能不足一屏，剔除窗口行为也会随之改变。**验收时请在平板上把页面滚到中部停住，确认没有整层消失**；若复现，按该文档改用 `Scroll` + `Column` 全量布局（属独立修复，不搭在本方案里做）。
 
 **方案（三层，全部为条件分支，n = 1 逐像素不变）**
@@ -1574,7 +1613,7 @@ if (this.loggedIn) {
 
 | # | 风险 | 说明 / 处理 |
 |---|------|-------------|
-| 1 | **不换容器（最高优先）** | 本页是 `List` + `clip(false)` + `expandSafeArea(TOP,BOTTOM)` + 宿主悬浮底栏 的组合，**完整命中** `floor-vanish-viewport-fix` 的识别关键词 → 多列**只改 `ListItem` 内 `Column` 的排布**，`List` / `clip` / `expandSafeArea` / `overlay` / `blendMode` / 底部 150 让位 **全部不动** |
+| 1 | **不换容器（最高优先）** | 本页是 `List` + `clip(false)` + `expandSafeArea(TOP,BOTTOM)` + 宿主悬浮底栏 的组合，**完整命中** `整层消失专题` 的识别关键词 → 多列**只改 `ListItem` 内 `Column` 的排布**，`List` / `clip` / `expandSafeArea` / `overlay` / `blendMode` / 底部 150 让位 **全部不动** |
 | 2 | 既有隐患：全部内容在 1 个 `ListItem` | 若该 item 被视口剔除误判，**整页一起消失**；多列后内容变短会改变剔除窗口行为 → 验收时在平板上滚到中部停住确认；若复现，按该文档改 `Scroll` + `Column`（独立修复） |
 | 3 | `Row` 不能做等高拉伸 | `Row.alignItems` 无 `Stretch` → 用 `Flex(ItemAlign.Stretch)`（主）或定高（兜底），见改动三 |
 | 4 | `Flex` / `ItemAlign.Stretch` 无项目先例 | 全工程未使用，属新引入写法 → 真机验证；不通过就走兜底定高 |
@@ -1590,7 +1629,7 @@ if (this.loggedIn) {
 **涉及文件**
 
 - `entry/src/main/ets/pages/MineTab.ets`（主体：形态判定 + 顶部两卡并排 + `MineEntry` 数组化与行分组 + 退出按钮跨列）
-- `docs/floor-vanish-viewport-fix.md`（不改，作为「不换容器」依据）
+- `《帖子楼层与信息流渲染架构》§二十`（不改，作为「不换容器」依据）
 - `module.json5`（前置依赖，见 1.6）
 
 **待确认点**（需拍板后才可落地）
@@ -1603,6 +1642,7 @@ if (this.loggedIn) {
 **状态**：已出方案，**待用户确认**（2026-09-12，本阶段未动代码；4 个待确认点见上）。
 
 ### 4.6 宿主壳（`pages/Index.ets`）
+<a id="sec4-6"></a>
 
 **定位**：应用主页面（`@Entry`），不承载业务，只负责「装」——Tab 宿主与切换、底栏两条渲染路径、登录态/统计/设置中枢、跨页通信总线（AppStorage token + 回调）。五个主 Tab 页均为独立 `@Component`；二级页路由在各 Tab 内部 `Navigation`，**宿主不参与**。
 
@@ -1748,6 +1788,7 @@ if (this.loggedIn) {
 **状态**：方案**已确认**（2026-09-12，3 个布局待拍板点已收敛）；**布局改动（H-A / H-B / H-D，含 H-G-1 防抖写法）尚未执行**；**H-F 死代码清理已于 2026-09-12 执行**；**H-G 三项增强已于 2026-09-12 按推荐定案（H-G-1 采纳 / H-G-2 推定采纳（已确认，见上「定案依据」）/ H-G-3 不做），本轮不开工**。
 
 ### 4.7 全吧搜索（`pages/Search.ets`）
+<a id="sec4-7"></a>
 
 **适配需求（用户原话）**
 - 搜索框根据**横屏 / 竖屏**自适应拉伸
@@ -1897,6 +1938,7 @@ Row({ space: 12 }) {
 **状态**：方案**已确认**（2026-09-12，5 个待拍板点已收敛）；**代码尚未执行**，且**受前置依赖阻塞**（`Breakpoint.md` / `Content.maxWidth` 待 §4.6 H-B 落地后才有常量可引）—— **本轮不开工，等待前置**。
 
 ### 4.8 吧内帖子列表（`pages/ThreadList.ets`）
+<a id="sec4-8"></a>
 
 **适配需求（用户原话，2026-09-13）**
 - 吧信息（吧头像 / 吧名 / 经验条 / 签到钮）**无论横竖屏都单给一列**；吧头像 / 吧名 / 经验条**左对齐**，签到钮**右对齐**
@@ -1916,7 +1958,7 @@ Row({ space: 12 }) {
 3. **改动面只有「帖子区 / 搜索结果区的 `ForEach`」**。
 
 **不选另外两条**
-- `WaterFlow`（§4.2 首页选型）：本页正是 `floor-vanish-viewport-fix` 的触发组合（沉浸 + 底部悬浮排序栏 + FAB），且 `Scroll` 里还装着吧头与快照裁剪锚点 → 换容器代价远高于首页；再叠加 `WaterFlow` 不支持**通栏项**（吧头块 / 「置顶」标签行 / 加载更多行 / 三种提示态要另上 `WaterFlowSections`）。**注：置顶条目本身已按用户 2026-09-13 决策纳入网格，但「置顶」标签行仍是通栏**，本条理由依旧成立。
+- `WaterFlow`（§4.2 首页选型）：本页正是 `整层消失专题` 的触发组合（沉浸 + 底部悬浮排序栏 + FAB），且 `Scroll` 里还装着吧头与快照裁剪锚点 → 换容器代价远高于首页；再叠加 `WaterFlow` 不支持**通栏项**（吧头块 / 「置顶」标签行 / 加载更多行 / 三种提示态要另上 `WaterFlowSections`）。**注：置顶条目本身已按用户 2026-09-13 决策纳入网格，但「置顶」标签行仍是通栏**，本条理由依旧成立。
 - `Grid` 等高网格：同样要迁滚动容器（快照 id、`onScroll`、`edgeEffect`、底部渐隐 `overlay`、`expandSafeArea` 全要重挂），而行内留白与方案 A 同款 → 收益不抵成本。
 
 **改动前现状（已核实，2026-09-13）**
@@ -2331,6 +2373,7 @@ Row() {
 -->
 
 ### 4.9 帖子详情（`pages/ThreadDetail.ets`）
+<a id="sec4-9"></a>
 
 **适配需求（用户原话，2026-09-13）**
 - **竖屏**：帖子（主楼）内容**正常拉伸**；其下**回复区两列**；但**不要**出现「两列高度不一致」（即行分组那种行内对齐留白）→ 问**能否跟首页（§4.2）一致方案**
@@ -2790,6 +2833,7 @@ Column                                  // 新增的外层容器：承载 bg / o
 **状态**：**已落地**（`tools/build.ps1` → **BUILD SUCCESSFUL**；**lint 0**），**待真机复验**（首要：平板岛宽与岛内元素是否恢复正常；次要：DT-N 的 56 小胶囊是否可接受）。
 
 ### 4.10 楼中楼详情（`pages/SubPostDetail.ets`）
+<a id="sec4-10"></a>
 
 **适配需求（用户指示，2026-09-13）**
 - 「楼中楼详情也采用同样方案」→ **完全沿用 §4.9**：竖屏 = 父楼层卡满宽 + 楼中楼回复**两列（列内独立堆叠，消除行内对齐留白）**；横屏 = **父楼层卡固定左边 + 回复区右边两列**；手机端保持现状不变。
@@ -3072,6 +3116,7 @@ Stack（本页原根容器：保留 backgroundColor(Theme.bg) / expandSafeArea /
 **状态**：**已落地**（`tools/build.ps1` → **BUILD SUCCESSFUL**；**lint 0**），**待真机验收**。
 
 ### 4.11 用户主页（`pages/UserProfile.ets`）
+<a id="sec4-11"></a>
 
 **适用范围澄清（2026-09-13）**
 - 用户所说「个人内容页」，按「有用户信息区 + 下方内容列表」这一特征判定为 **`UserProfile.ets`（§三 第 12 项「用户主页」）**：全工程只有它有「用户信息」区（大头像 76 / 昵称 / `ID·性别·IP` / 简介 / 关注·粉丝·获赞统计），下方正是两个 Tab 的内容（发布的帖子 / 关注的吧）。
@@ -3275,6 +3320,7 @@ List({ space: Spacing.sm, scroller: this.postsScroller }) {
 **状态**：方案**已确认**（2026-09-13 用户指示形态「用户信息居中 + 下内容竖 2 / 横 3」→ 方案已出；**同日用户「按推荐值拍板，后续有需要才改」→ 上表 #1~#5 全部按推荐采纳**：口径沿用 `600`〔不新增第三套〕/ 横屏头部**不限宽**居中 / 骨架屏**不按列铺** / **接受** `lanes` 行内高度差留白 / 列间距取 `Spacing.sm`(8)）。**代码尚未执行**，受前置依赖阻塞（判据令牌待 §4.6 H-B 落地）—— **本轮不开工，等待前置**。**两条落地验证项**（拍板不变，落地后仍需实测）：`lanes(1)` 等价性（不成立则 §4.11 / §4.12 **两页一起改「双 `List` 双分支」**）、`ListItemGroup` 内行间距是否仍生效。
 
 ### 4.12 个人内容（`pages/PersonalContent.ets`）
+<a id="sec4-12"></a>
 
 > 用户 2026-09-13 批注：「那就采用同一方案」→ 本节与 §4.11 **同范式**（容器保留 `List` + `.lanes()`），差异项全部单独标注，**两节数值与理由不得互相照抄**。
 
@@ -3471,6 +3517,7 @@ List() {
 -->
 
 ### 4.13 「列数调整」全局档位（个性化页 + 8 个多列页，2026-09-18 已落地）
+<a id="sec4-13"></a>
 
 - **适配需求**：大屏形态下用户希望**显式**控制列表列数，而非只能吃设备自动档。档位固定三档、文案固定「默认 / 竖二横三 / 竖三横四」；切档后各列表页**强制回到列表顶部**（用户拍板「强制」，明确不接受保留页内滚动位）。
 - **设计方案（用户拍板「按推荐方案来」）**：
@@ -3514,6 +3561,7 @@ List() {
 - **状态**：**已落地**（2026-09-18 用户拍板 5 点后实施：① 只含大屏档；② 不做最小卡宽护栏；③ 切档强制回顶；④ 按推荐技术方案；⑤ 三档位文案固定「默认 / 竖二横三 / 竖三横四」；同日追加阔直屏全屏白名单 `isWideBarFullscreen`）。
 
 ### 4.14 精选二级分类页（`pages/GoodCategoryPage.ets`，2026-09-22 已落地）
+<a id="sec4-14"></a>
 
 - **适配需求**：本页（吧主页 ThreadList 底栏「精选」钮长按 350ms 进入，顶部分类胶囊 + 双常驻槽位左右滑切分类）在平板多列档真机表现为「**单个卡片拉特别长 / 卡片不对齐 / 图区大块空白 / 图片位置异常**」，用户要求参考吧主页（§4.8）与推荐页（§4.2）的平板适配收敛。
 - **根因定位（本页 21 轮迭代收敛结论）**：多列档原采用 `WaterFlow + WaterFlowSections`（吧主页 §4.8 T-G 同款容器），但本页比吧主页多两个叠加因素 → 虚拟容器 item 测量不可靠：
@@ -3538,9 +3586,13 @@ List() {
 - **风险自检（§6.2，强制）**：A 错位 → **无**（列宽 `layoutWeight(1)` 均分、卡片 `width('100%')`；通栏项〔顶让位 88〕在分桶 Row 之外不进列；分桶镜像与列数函数同帧同步，无「列数消费方直绑中间值」）；B 出屏 → **无**（列宽均分无像素列宽、无横向滚动；左右边距 `Spacing.lg` 单一来源）；C 重叠 → **无**（列内独立堆叠天然无行内对齐遮挡；双槽 translate 停靠屏外不叠画；悬浮层〔胶囊行 / 渐显带〕零改动）；D 手机回归 → **无**（手机全屏 `goodColumns()=1` 走单列 `Scroll + Column` 分支，结构与改前逐像素同——仅数据源读取点从 `ds.data` 换为同值的分桶镜像 `[0]`；`syncSlotColumns` 对单列档只是原样拷贝数组；`cardColumns` 无条件写机制未动；必测 = 手机竖 / 横逐像素、平板竖 2 / 横 3、大折叠竖 2 / 横 3、阔直屏竖 1 / 横 3、Pura X Max、自由小窗 `<600` 单列、切分类平移动画与图片零闪、下拉刷新 / 触底翻页 / 长列表滚动帧率、折叠屏展开↔折叠）
 - **状态**：**已落地 + 构建通过**（2026-09-22；待真机复验）。
 
-## 五、全局改动汇总（待补充）
+## 五、全局改动汇总
+<a id="sec5"></a>
+
+> 逐文件改动清单已并入各形态章：平板 / 全形态共用部分见 §四 各节末尾，大折叠见 §七 7.7「改动清单」，阔直屏见 §八 8.4「逐界面方案」与 8.5「实施阶段与验收」。本节保留为跨形态汇总位（新增跨形态改动时在此登记）。
 
 ## 六、验收与回归清单
+<a id="sec6"></a>
 
 ### 6.1 跨界面：重叠 / 错位 / 出屏 / 手机回归的防御与验收（2026-09-12 整理，2026-09-13 增补 D 类）
 
@@ -3608,7 +3660,7 @@ List() {
 |---|---|
 | 外边缘对齐 | 顶栏胶囊左缘 = 首列卡左缘、搜索钮右缘 = 末列卡右缘（16vp），无 8vp 台阶 |
 | 无横向溢出 | 任何形态下内容不越过右边界、无横向滚动条 |
-| 无整层消失 | 滚到中部 / 底部停住，卡片不消失（沉浸 + 虚拟滚动容器，见 `floor-vanish-viewport-fix`） |
+| 无整层消失 | 滚到中部 / 底部停住，卡片不消失（沉浸 + 虚拟滚动容器，见 `整层消失专题`） |
 | 无互相遮盖 | 底栏、回顶钮、渐隐带不遮挡当前可见卡片；定高卡文本无溢出 |
 | 形态切换 | 横↔竖各切一次：无列数跳变、无滚动位置错乱（§4.3 风险 3 需改「一次性恢复标志」） |
 | 末行 | 总数 = 列数 × k + 1 时，最后一张卡不独占整行 |
@@ -3743,3 +3795,584 @@ A / B / C / D 四类风险的定义与判定依据见 §6.1 的四张表（A 错
 | 2026-09-12 | §4.6 H-G-2 **推定采纳定案**（用户拍板「直接走兜底推定」）：验收门 →「定案依据（推定链条）」，等效触发路径降级为**可选复测手段**，§4.7 风险 1 实测降为**落地后复测项**；表格 / 状态行 / 风险与回归项 / 风险自检 / 另列 / 涉及改动点 / 顶部更新日志同步 | A 错位：无；B 出屏：无；C 重叠：无（纯定案状态与依据表述，不改任何几何路径；H-G-1 采纳 / H-G-3 不做的定案不变）→ **H-G-2 由「条件确认」转「已确认（推定采纳）」**（推定链条成立、规避到可落地粒度），仍**非本轮必做**、独立一次改动；§4.6 布局部分（H-A / H-B / H-D）「已确认」不受影响 |
 
 
+---
+
+## 七、大折叠差异（Mate X 系列展开态）
+<a id="sec7"></a>
+
+> 本章即原 `TiebaPura大折叠适配.md` 全文；小节编号沿用原文（7.1~7.9），四~六段内的 `§x.y` 仍指本章或平板正文对应节。
+> **时效声明（2026-12-08 合并时加注）**：本章写于 2026-09-15 ~ 09-17，7.1 与 7.4 中的「竖 3 / 横 4」「平板竖 3 横 4」等列数为**当时拍板值**，已被 2026-09-17「全站统一竖 2 / 横 3」取代；**现行列数以 §A.2 为准**，本章保留原记录用于追溯判定链与踩坑过程（7.9 留痕表按时间倒序，最新在上）。
+> 立项：2026-09-15 · 状态：**已落地，待真机回归**
+> 目标设备：华为 Mate X 系列大折叠展开态（首台样本 Mate X7：8 英寸，约 8:7.3，2416 × 2210）
+> 铁律继承：①列数只看横竖屏/形态、绝不依赖宽度阈值；②非大折叠设备（手机 / 平板 / 2in1 / 阔直屏 / 折叠态）判定路径与改动前逐字节一致。
+
+### 7.1 总原则
+
+大折叠是**第三档形态**，与既有平板档（isWideFormDevice）、阔直屏档（isWideBarDevice）、手机档并列：
+
+| 形态 | 判定 | 列数口径 | 底栏 | 弹窗 |
+|---|---|---|---|---|
+| 手机 | 非 tablet/2in1、非折叠、非阔直屏 | 内容 1 列（部分页 2） | 通栏 calc(100%-48) | 通栏 / 400 封顶 |
+| 平板 / 2in1 | deviceType==='tablet'/'2in1' | 竖 3 / 横 4 | ≥840 限宽 480 | CustomDialog 400 封顶 |
+| 阔直屏 | Pura X 展开态 / 比例带 (1.4,1.85) | 竖 2 / 横 3 | 480（isWideBar 命中时） | CustomDialog 400 封顶 |
+| **大折叠（本档）** | **折叠 + 展开态 + 非 Pura X + 比例带 (1.0,1.25)** | **竖 2 / 横 3（2026-09-17 改定）** | **限宽 400（弹窗同宽）** | **自绘卡 400 封顶不拉伸** |
+| 折叠态（外屏） | 非 EXPANDED → false | 回落手机档 1 列 | 手机档 | 手机档 |
+
+### 7.2 形态判定（common/Theme.ets）
+
+`isLargeFoldDevice()`（2026-09-15 新增，紧跟阔直屏判定段之后）：
+
+1. `display.isFoldable()` 且**非** Pura X 型号（isPuraXFoldModel 排除，避免与阔直屏档重叠）；
+2. `display.getFoldStatus() === FOLD_STATUS_EXPANDED`（仅展开态；HALF_FOLDED 不算，折叠态回落手机档）；
+3. 主判据 = 物理像素长宽比带 **(1.0, 1.25)**：Mate X7 展开 2416×2210 → ratio ≈ 1.093 居中；
+   与阔直屏比例带 (1.4, 1.85)、普通手机 (≥2.1) 均隔出 ≥0.3 余量；
+4. 不硬编码型号（同阔直屏教训：AL00/TL00 变体多，硬编码每出新机都要发版）；
+   首判打一条 `[LARGEFOLD]` 探针日志（model/type/px/ratio/hit），真机到手核对后可补型号兜底；
+5. 异常一律 false（安全方向 = 既有平板档，isWideFormDevice 对折叠屏恒 true 兜底）。
+
+翻档机制：折叠↔展开由 `display.on('change')` / 各页 onAreaChange 触发重渲染，函数实时求值自动切档。
+
+### 7.3 旋转解锁（entryability/EntryAbility.ets）
+
+窗口就绪后的 `setPreferredOrientation(AUTO_ROTATION)` 条件由 `isWideBarDevice()` 放宽为
+`isWideBarDevice() || isLargeFoldDevice()`——大折叠展开态要横 3 列，必须解锁旋转（跟随重力、
+不受系统自动旋转开关限制）；折叠态不命中，回归默认 unspecified 行为。
+
+### 7.4 多列页列数口径（竖 2 / 横 3，2026-09-17 改定）
+
+用户两轮拍板：初版（09-15）竖横均 3；**09-17 改定竖屏 2 列、横屏 3 列（与阔直屏横屏同口径）**，
+分支插在各列数函数**阔直屏分支之后、宽度闸门之前**（继承"形态闸门放首行"纪律）：
+
+| 页面 | 列数函数 | 说明 |
+|---|---|---|
+| 首页 HomeTab | `updateColumns()` + `homeColumns()` | `isLargeFoldDevice() ? 3`（columns 模板三元表达式天然含 3 列档 `'1fr 1fr 1fr'`）；cardColumns 同步下发 3（卡宽 ≈(690−32)/3 ≈ 219 < 240，ThreadCard 紧凑胶囊自动生效） |
+| 进吧 ForumsTab | `forumColumns()` | 吧列表 Grid |
+| 收藏 Favorite | `favColumns()` | 吧分类 / 自定义分类 / 打开列表 / 收藏搜索态共用 |
+| 消息 MessagesTab | `notifyColumns()` | |
+| 我的帖子/收藏/点赞/浏览历史 PersonalContent | `pcColumns()` | 四个子页共用 |
+| 他人信息页 UserProfile | `profileColumns()` | 帖子区 / 点赞区 |
+| 吧主页（含吧搜索态）ThreadList | `threadColumns()` | cardColumns 经 syncCardColumns 无条件下发 |
+| 首页全局搜索 Search | `searchColumns()` | 搜吧 / 搜贴 / 搜人共用 |
+
+已按用户确认覆盖「帖子列表页」（吧主页 ThreadList，含吧搜索态）。
+
+### 7.5 帖子详情页 / 楼中楼（ThreadDetail / SubPostDetail）
+
+采平板方案、**回复区恒 1 列**：
+
+- `replyColumns()` 大折叠分支 **横竖屏均 2 列瀑布流**（2026-09-16 用户改定，初版恒 1 留档；平板维持 3 不动）；
+- **主楼卡与回复卡等宽**（2026-09-16 用户拍板）：分栏左栏宽由固定 420 改为 `splitMainWidth()` = **屏宽/3**——
+  推导：主楼卡宽 = L−24（左 16/右 8 内距），回复每列 = (R−24−12)/2，R = W−L−12，两者相等 ⇔ L = W/3
+  （回复列缝 12 恰好凑平）；横竖屏同口径，currentWidth 未就绪回退 420，平板/大屏维持 420；
+- **宫格图片不拉伸**（2026-09-16 用户拍板）：分栏后格宽骤降（~50-75vp）而格高恒 120 会把图拉成细条 →
+  `gridCellHeight()` 大折叠档格高收至 **72**（宽高比与手机档 94.7/120≈0.79 同档），横竖屏统一；
+  主楼/楼层/楼中楼三处 ImageGrid 共用；其它形态 120 不变；
+- **横屏分栏保留**：`splitMode()` 大折叠档改为**横竖屏均分栏**（2026-09-16 用户拍板：竖屏也用
+  与横屏一样的分栏方式）——展开态近方形、竖屏宽 ≥600 与横屏同级，左栏固定 420
+  （DETAIL_MAIN_WIDTH 同款）、右栏回复单列；折叠态外屏窄走原路径单列；
+- 竖屏分栏下回复单列（原手机结构逐像素）；
+- **底部评论输入岛**：`dockPillWidth()` 大折叠档改为与「跳转到贴吧官方」弹窗同宽
+  （`dialogCardWidth()` 口径，400 封顶，2026-09-15 用户拍板），横竖屏同值；
+  平板维持 592 档（DETAIL_DOCK_TABLET_WIDTH）、手机「屏宽−64」公式不动；
+  SortPillShell 排序壳定位公式与 ReplyControls 宽度均经 `dockPillWidth()` 单点自动跟随。
+
+### 7.6 底栏限宽与弹窗不拉伸（用户拍板）
+
+#### 底栏
+- **宿主底栏 Index.ets**：`isWideScreen` 闸门由 `width >= 840` 放宽为
+  `width >= 840 || isLargeFoldDevice()`——大折叠展开态（≈690vp 宽，本就 <840）并入平板档：
+  官方悬浮槽与 API<26 兜底 BottomBar 大折叠档宽 **400 = 与置顶弹窗（dialogCardWidth 400 封顶）同宽**
+  （2026-09-15 用户两次调整定稿：初版 480 → 用户反馈偏宽改 320 → 终版对齐弹窗 400，横竖屏同值；平板维持 480）、
+  底栏几何走平板档；折叠态 isLargeFoldDevice 为 false，回落手机档通栏不变。
+- **他人信息页 UserProfile**：底部官方悬浮条 `pillWidth()` 同步加 `|| isLargeFoldDevice()` 限宽；
+  2026-09-16 用户拍板宽度对齐黑名单弹窗（overlayCardWidth 口径）→ 大折叠档 **400**（横竖屏同值）；平板维持 480。
+- **无需改动**（既有上限已覆盖）：Search 模块底栏 `pillWidth()` 已对大屏档封顶 480；
+  ThreadList 底部排序栏 `sortBarWidth()` 已锁 244（§4.8 T-F）。
+
+#### 弹窗
+- **CustomDialog 类**（吧更多面板 / 跳转确认 / 一键签到 / 长按菜单 / 收藏六弹窗）：既有
+  `dialogCardWidth()` 已 400 封顶，零改动 ✔。
+- **页面主体自绘确认卡**（原 `calc(100% - 48vp)` 通栏，共 6 处 7 个）：改走 Theme 新增
+  `overlayCardWidth()`——大折叠档收 **400vp 封顶**（屏宽不足 448 时按 屏宽−48、下限 200），
+  其它形态原样返回 calc 字符串逐像素不变：
+  ThreadDetail 链接确认卡 / SubPostDetail 链接确认卡 / ForumsTab 删除足迹卡 /
+  FollowList 取关确认卡 / BlacklistManager 两处（解除拉黑、屏蔽设置）。
+- **bindSheet 半模态**（Favorite 排序面板、移入分类）：SheetOptions **无 width 字段**，
+  宽度由系统按设备规格决定，代码无法直接限宽——真机若观感通栏，备选方案为
+  ①改 `preferType: SheetType.CENTER` 居中卡形态，②回退自绘浮层（可走 overlayCardWidth 限宽）。
+  挂真机门 L-F1。
+
+### 7.7 改动清单
+
+| 文件 | 改动 |
+|---|---|
+| common/Theme.ets | +`isLargeFoldDevice()`、+`logLargeFoldProbe()`、+`overlayCardWidth()` |
+| entryability/EntryAbility.ets | 旋转解锁条件放宽 |
+| pages/Index.ets | isWideScreen 闸门并入大折叠（底栏限宽 480） |
+| pages/HomeTab.ets | updateColumns / homeColumns 大折叠 3 列 |
+| pages/ForumsTab.ets | forumColumns 3 列 + 删除足迹卡限宽 |
+| pages/Favorite.ets | favColumns 3 列 |
+| pages/MessagesTab.ets | notifyColumns 3 列 |
+| pages/PersonalContent.ets | pcColumns 3 列 |
+| pages/UserProfile.ets | profileColumns 3 列 + pillWidth 限宽 480 |
+| pages/ThreadList.ets | threadColumns 3 列 |
+| pages/Search.ets | searchColumns 3 列 |
+| pages/ThreadDetail.ets | replyColumns 1 列 + 链接确认卡限宽 |
+| pages/SubPostDetail.ets | replyColumns 1 列 + 链接确认卡限宽 |
+| pages/FollowList.ets | 取关确认卡限宽 |
+| pages/BlacklistManager.ets | 两处确认卡限宽 |
+
+### 7.8 强制七步自检（§6.2 纪律，本次留痕）
+
+1. **列宽来源**：✔ 全部列宽走既有 Grid columnsTemplate `1fr×n` / lanes，零像素列宽；新增分支只改列数不改容器。
+2. **左右外边距单一来源**：✔ 未新增任何局部留白；overlayCardWidth 只改宽度不改边距。
+3. **通栏项不入网格**：✔ 无新增网格项。
+4. **末行补空位**：✔ 大折叠沿用各页既有 colIndexes/补空位机制，列数恒 3 在 2/3/4 档能力内。
+5. **定高容器文本截断**：✔ 零新文本容器。
+6. **形态判定单一函数+单一挂点**：✔ 判定单一来源 isLargeFoldDevice；各页列数函数单挂点插入；底栏唯一挂点 Index onAreaChange（H-A 首帧初值问题为既有全局项，不在本档新增范围）。
+7. **手机 / 其它形态回归**：见下表 D 类。
+
+#### 风险表（A 错位 / B 出屏 / C 重叠 / D 手机回归）
+
+| 类 | 编号 | 风险 | 规避 | 状态 |
+|---|---|---|---|---|
+| A | L-A1 | 大折叠 3 列下卡片内元素错位 | 复用 ThreadCard cardColumns 紧凑档（卡宽 ≈219<240 自动收紧）；无新容器 | 低，挂真机 |
+| B | L-B1 | 3 列列宽 1fr 无出屏可能 | 列宽全 1fr/lanes | 已规避 |
+| C | L-C1 | ThreadDetail 横屏分栏 + 右栏单列（阔直屏同组合）是否复现跳楼落点偏移 | 与阔直屏终版同口径，真机核一次 | 挂真机门 |
+| C | L-F1 | bindSheet 半模态大折叠宽度不可控（系统决定） | 无 width 字段；备选 CENTER / 自绘浮层 | 挂真机门 |
+| C | L-F2 | `[LARGEFOLD]` 探针校准：真机实测展开态 ratio 与折叠态回落路径 | 真机到手先看日志再收比例带/补型号兜底 | 挂真机门 |
+| D | L-D1 | 手机 / 平板 / 2in1：isLargeFoldDevice 对非折叠设备首行 `!isFoldable()` 即 false，所有新分支不进，路径逐字节不变 | 判定首行闸门 | 已规避 |
+| D | L-D2 | 阔直屏（Pura X）：isPuraXFoldModel 排除 + isWideBarDevice 折叠分支先行 return，不受影响 | 判定互斥 | 已规避 |
+| D | L-D3 | 大折叠折叠态：非 EXPANDED → false，落既有宽度闸门回 1 列（与 Pura X 折叠态同路径） | 既有闸门 | 已规避 |
+| D | L-D4 | Index isWideScreen 并入大折叠后，其它引用点（pillWidth/几何/兜底 BottomBar 宽）在手机/平板上取值不变（840 判定先行） | 短路或表达式不变 | 已规避 |
+
+必测路径：手机竖屏/横屏回归、平板竖 3 横 4 回归、Pura X 竖 2 横 3 回归、
+大折叠展开（竖 3 横 3 + 底栏 480 + 弹窗 400 + 横屏分栏回复 1 列）、
+大折叠展开↔折叠翻档（3 列↔1 列、底栏 480↔通栏）。
+
+### 7.9 留痕记录
+
+| 日期 | 内容 | 自检结论 |
+|---|---|---|
+| 2026-09-15 | **大折叠适配首轮落地**（Theme 判定 + 旋转解锁 + 8 列数页竖横均 3 + 详情页/楼中楼回复恒 1 + 横屏分栏保留 + Index/UserProfile 底栏限宽 480 + 6 处自绘弹窗卡 400 封顶 + overlayCardWidth 助手；bindSheet 无 width 字段挂真机门 L-F1）。`tools/build.ps1` → **BUILD SUCCESSFUL** | A 错位：无（零新容器，复用既有 3 列档与 ThreadCard 紧凑胶囊）。B 出屏：无（列宽全 1fr/lanes）。C 重叠：2 处挂真机门（L-C1 横屏分栏组合、L-F1 半模态宽度）+ L-F2 探针校准。D 手机回归：无（非折叠设备判定首行即 false，平板/阔直屏/手机路径逐字节不变；必测 = 四形态回归 + 展开↔折叠翻档） |
+| 2026-09-15 | **大折叠展开底栏收窄**（用户真机反馈「底栏有点宽」）：首页宿主底栏大折叠档 480 → 320（缩小三分之一，横竖屏同值），官方悬浮槽 `pillWidth()` 与 API<26 兜底 BottomBar `.width()` 两处同步；平板 480、UserProfile 悬浮条 480 不动。`tools/build.ps1` → **BUILD SUCCESSFUL** | A 错位：无（仅宽度数值收窄，5 项均分 layoutWeight(1) 自适应，无新容器）。B 出屏：无。C 重叠：无（320/5=64 每项，图标+文字仍容得下，真机复核字号观感）。D 手机回归：无（平板/手机判定路径零变化，isLargeFoldDevice 对非折叠恒 false；必测 = 大折叠横竖屏底栏观感 + 手机平板底栏不变） |
+| 2026-09-15 | **大折叠底栏宽度终版对齐弹窗**（用户拍板）：首页底栏大折叠档 320 → **400 = 置顶弹窗同宽**（dialogCardWidth 400 封顶口径），横竖屏同值，官方悬浮槽 + API<26 兜底两处同步；平板 480、UserProfile 悬浮条 480 不动。§6 口径同步（320 为中间版留档）。`tools/build.ps1` → **BUILD SUCCESSFUL** | A 错位：无（仅宽度数值，5 项均分自适应）。B 出屏：无。C 重叠：无（400/5=80 每项，余量充足）。D 手机回归：无（非折叠设备 isLargeFoldDevice 恒 false，判定路径不变；必测 = 大折叠横竖屏底栏观感） |
+| 2026-09-15 | **详情页底部评论岛对齐弹窗**（用户拍板）：ThreadDetail `dockPillWidth()` 大折叠档改为与「跳转到贴吧官方」弹窗同宽（dialogCardWidth 口径，400 封顶），横竖屏同值；平板 592 档、手机「屏宽−64」公式不动；SortPillShell 排序壳定位与 ReplyControls 宽度经 dockPillWidth 单点自动跟随。SubPostDetail 无底栏岛，不涉及。`tools/build.ps1` → **BUILD SUCCESSFUL** | A 错位：无（仅宽度数值，岛内跳转框 layoutWeight(1) 自动拉伸）。B 出屏：无。C 重叠：无（排序壳 padding-left = (屏宽−400)/2−横屏修正 自动重算，真机复核左对齐观感）。D 手机回归：无（isLargeFoldDevice 对非折叠恒 false，手机/平板路径逐字节不变；必测 = 大折叠横竖屏底栏 + 排序壳左对齐） |
+| 2026-09-15 | **大折叠横屏排序壳左对齐修正**（用户真机反馈「正序/只看全部按钮太靠左、超出底栏」）：SortPillShell 定位公式的 −40 横屏分栏修正（平板 592 底栏的系统偏差校准值）对大折叠不适用——大折叠底栏 400 下纯公式定位已精确对齐底栏左缘，再减 40 会把排序壳推出底栏外；改为 `splitMode() && !isLargeFoldDevice()` 才套用修正。竖屏不受影响（本就无修正）。`tools/build.ps1` → **BUILD SUCCESSFUL** | A 错位：无（仅定位公式条件收窄，壳/胶囊几何零改动）。B 出屏：修正（大折叠横屏排序壳回到底栏左缘内，即本次修复项）。C 重叠：无（padding-left ≥0 兜底不变）。D 手机回归：无（手机竖屏无修正、平板路径 splitMode && !isLargeFold 条件下与改动前等价；必测 = 平板横屏分栏排序壳位置不变 + 大折叠横屏左对齐） |
+| 2026-09-15 | **大折叠横屏排序壳下移贴底栏**（用户真机反馈「离底栏太远」）：SortPillShell 底距在横屏分栏下追加的 14vp 呼吸（平板真机校准值）对大折叠不适用——其底栏 400 较矮，与竖屏同距即可；改为 `splitMode() && !isLargeFoldDevice()` 才套用，大折叠横屏排序胶囊下移 14vp 与竖屏间距一致。`tools/build.ps1` → **BUILD SUCCESSFUL** | A 错位：无（仅底距条件收窄，壳/胶囊几何零改动）。B 出屏：无。C 重叠：修复（排序胶囊与底栏间距回到竖屏口径；若仍嫌远可再减 dockBottomMargin 分量，微调点唯一）。D 手机回归：无（平板路径条件下与改动前等价、竖屏无该项；必测 = 平板横屏分栏排序壳底距不变 + 大折叠横屏间距观感） |
+| 2026-09-15 | **大折叠底栏岛内垂直留空拉平**（用户真机反馈「横竖屏均上面留空多于下面」）：CommentBar 岛内路径的垂直补偿（抵消官方悬浮岛「上多下少」系统留白）原两端统一 bottom 8 为平板/手机校准值，大折叠上系统留白差更大、8 不够 → 大折叠档补偿加大到 **16**（内容再上移 4vp 拉平上下留空），手机 / 平板维持 8 不变；微调点唯一（该常量）。`tools/build.ps1` → **BUILD SUCCESSFUL** | A 错位：无（仅岛内 padding 数值，内容元素几何零改动）。B 出屏：无。C 重叠：无（内容行高 42/46 < 66−16 容器，无裁切）。D 手机回归：无（isLargeFoldDevice 对非折叠恒 false，手机/平板取值 8 与改动前逐字节等价；必测 = 大折叠横竖屏底栏内部上下留空观感） |
+| 2026-09-15 | **大折叠岛内跳转/发送元素垂直拨正**（用户真机反馈「点赞/收藏已中线，发送钮与跳转官方胶囊仍偏上」）：CommentBarBody 中跳转胶囊（46 高 Row）与发送钮（42 高 Button）加 `.offset(y: islandNudge())`，大折叠档 = **4**（往下拨，用户确认两元素同向偏上）、其它形态恒 0 逐像素不变；offset 不参与布局不影响点按区，微调点唯一（islandNudge 常量）。`tools/build.ps1` → **BUILD SUCCESSFUL** | A 错位：无（仅视觉偏移，布局/点按区不变）。B 出屏：无。C 重叠：无（下移 4 仍在 66−16 容器内，无裁切）。D 手机回归：无（非折叠 islandNudge 恒 0，offset 0 无渲染差异；必测 = 大折叠横竖屏四元素中线观感） |
+| 2026-09-15 | **大折叠竖屏首页底栏收一档**（用户真机反馈「底栏内部偏高、图标文字上下留空偏多」；横屏正常不调）：Index 几何取值族（barHeight/barRadius/itemHeight/itemRadius/padV）新增大折叠竖屏档——`isLargeFoldPortrait() = isLargeFoldDevice() && !isWideLandscape()` 命中，取值 66/33/54/27/4（= 手机档与平板横屏档同款，上下留白 14→10）；平板竖屏 74/37/58/29/6、大折叠横屏 62/31/50/25/4、手机 66/33/54/27/4 全部不动。`tools/build.ps1` → **BUILD SUCCESSFUL** | A 错位：无（仅数值档位，五值成套联动，条目圆角=条目高/2 口诀保持）。B 出屏：无。C 重叠：无（Glow 高度自动跟随条目高）。D 手机回归：无（平板/手机/大折叠横屏判定路径与取值逐字节不变；必测 = 大折叠竖屏底栏观感 + 大折叠横屏与平板竖屏不变） |
+| 2026-09-15 | **大折叠详情页评论岛收一档**（用户真机反馈横竖屏均「岛内部偏高、图标文字上下留空偏多」）：`dockPillHeight()` 大折叠 66 → **62**（平板/手机维持 66）；CommentBar 岛内 `.height(66)` 改引 `dockPillHeight()` 单点（消双 66 漂移），垂直补偿 16 → **12**——内容区 62−12=50 与改前 66−16=50 完全一致，元素相对内容区位置零变化、仅岛更紧凑（下沿空 20→16）；SortPillShell 底距经 dockPillHeight 自动跟随 62。`tools/build.ps1` → **BUILD SUCCESSFUL** | A 错位：无（岛高与补偿成套联动，内容区不变）。B 出屏：无。C 重叠：无（内容最高 46 < 50 内容区）。D 手机回归：无（非折叠 dockPillHeight 恒 66、padding 恒 8，逐字节等价；必测 = 大折叠横竖屏岛观感 + 排序壳底距 + 平板手机岛不变） |
+| 2026-09-15 | **岛内跳转/发送拨正量归零**（用户真机反馈岛高收档后两元素转为偏下）：62 岛下官方系统留白同步收，原 +4 拨正过调 → `islandNudge()` 归 **0** 回归纯公式居中；offset 机制与两处调用点保留（偏上为正/偏下为负，微调点唯一）。`tools/build.ps1` → **BUILD SUCCESSFUL** | A 错位：无（offset 0 无渲染差异）。B 出屏：无。C 重叠：无。D 手机回归：无（非折叠恒 0 与改前等价；必测 = 大折叠横竖屏四元素中线观感） |
+| 2026-09-16 | **他人信息页底栏对齐黑名单弹窗**（用户拍板）：UserProfile `pillWidth()` 大折叠档 480 → **400**（= 黑名单弹窗 overlayCardWidth 口径），横竖屏同值；平板 480、手机通栏、折叠态手机档均不变。`tools/build.ps1` → **BUILD SUCCESSFUL** | A 错位：无（仅宽度数值，内部条目均分自适应）。B 出屏：无。C 重叠：无。D 手机回归：无（非折叠 isLargeFoldDevice 恒 false 取值不变；必测 = 大折叠横竖屏底栏观感） |
+| 2026-09-16 | **吧主页吧头签到钮右对齐**（用户拍板「仅动签到钮」）：根因 = 吧头行 `layoutWeight(1)+maxWidth 220` 组合下进度条被钳宽后剩余空间**不回流**给弹性 Blank，签到钮只能贴进度条右缘；大折叠档（`isLargeFoldHeaderRow()` = isLargeFoldDevice && threadColumns>1）进度条改定宽 220（minWidth=maxWidth）+ weight 0，既有 Blank 真正吃掉剩余空间把签到钮推到信息列右缘。经验条视觉宽 220 不变、单列手机无 Blank 行为不变、平板/阔直屏多列档维持 weight 分配逐像素不变。`tools/build.ps1` → **BUILD SUCCESSFUL** | A 错位：无（仅进度条宽度实现方式变化，视觉宽一致）。B 出屏：无。C 重叠：无。D 手机回归：无（isLargeFoldHeaderRow 对非折叠恒 false，单列/平板/阔直屏路径逐字节等价；必测 = 大折叠横竖屏签到钮贴右 + 平板吧头不变） |
+| 2026-09-16 | **吧头经验条锁宽不拉伸**（用户真机反馈）：进度条 Stack 原 `.width('100%')` 引用父列宽，在 Column 的 weight/约束组合下 100% 可能跟随可用宽 → 大折叠档改显式定宽 `width(220)`（isLargeFoldHeaderRow 三元），灰底条与前景填充一并锁死；其它形态维持 100% 逐像素不变。`tools/build.ps1` → **BUILD SUCCESSFUL** | A 错位：无（仅宽度数值来源变化）。B 出屏：无。C 重叠：无。D 手机回归：无（非折叠走 100% 原路径逐字节等价；必测 = 大折叠横竖屏经验条 220 观感 + 手机平板不变） |
+| 2026-09-16 | **详情页竖屏启用左右分栏**（用户拍板「竖屏也改用跟横屏一样的分栏方式」）：ThreadDetail `splitMode()` 大折叠档 = `currentWidth >= Breakpoint.sm`（不再要求 isLandscape），竖屏展开宽 ~630 ≥600 命中——左栏固定 420（DETAIL_MAIN_WIDTH 与横屏同款）、右栏回复单列（replyColumns 恒 1）；isSplit 缓存 + applySplitSwitch 三段动画自动适配（竖屏冷启动首帧直接分栏）；SortPillShell 的 −40/−14 平板横屏校准对大折叠本就排除，定位公式自动适配竖屏分栏；折叠态外屏窄走原路径单列。楼中楼 SubPostDetail 不涉及（用户未点名）。`tools/build.ps1` → **BUILD SUCCESSFUL** | A 错位：无（复用既有分栏结构，零新容器）。B 出屏：无（左栏 420 + 右栏 ~210，1fr 布局）。C 重叠：1 处挂真机门——竖屏分栏右栏较窄（~210vp）回复单列卡观感，以及分栏下跳楼落点/消息定位；D 手机回归：无（isLargeFoldDevice 对非折叠/折叠态恒 false，原 isLandscape 路径逐字节等价；必测 = 大折叠竖屏分栏观感 + 手机/平板/横屏不变） |
+| 2026-09-16 | **详情页回复区改 2 列瀑布流**（用户拍板「竖屏和横屏的回复区域都改成两列瀑布流」）：ThreadDetail `replyColumns()` 大折叠分支由恒 1 改为恒 **2**（横竖屏同值；平板维持 3 不动；阔直屏恒 1 不变）；复用既有 FloorColumnsBlock 列均衡瀑布流（DETAIL_COL_BALANCE_THRESHOLD 机制通用），无新容器。`tools/build.ps1` → **BUILD SUCCESSFUL** | A 错位：无（既有 2 列能力档，列均衡阈值 240 通用）。B 出屏：无（列宽 1fr）。C 重叠：挂真机门——竖屏分栏右栏 ~210vp 下 2 列每列 ~95vp 偏窄、跳楼落点/消息定位在 2 列瀑布流下的落点精度；D 手机回归：无（isLargeFoldDevice 对非折叠/折叠态恒 false，手机 1 列/平板 3 列路径逐字节等价；必测 = 大折叠横竖屏回复 2 列观感 + 手机平板不变） |
+| 2026-09-16 | **详情页主楼卡与回复卡等宽**（用户拍板「帖子区域的卡片宽度要跟回复区域卡片一致」）：新增 `splitMainWidth()`——大折叠档分栏左栏宽 = **屏宽/3**（数学推导：主楼卡宽 = L−24，回复每列 = (R−24−12)/2，R = W−L−12，相等 ⇔ L = W/3，左右内距 16+8/8+16 与分栏缝 12、回复列缝 12 恰好对称抵消），横竖屏同口径、currentWidth 未就绪回退 420；平板/大屏维持 420。左栏 Scroll `.width(DETAIL_MAIN_WIDTH)` 改调 `splitMainWidth()` 单点。`tools/build.ps1` → **BUILD SUCCESSFUL** | A 错位：无（仅左栏宽度数值，三等分下主楼/回复卡同宽对齐）。B 出屏：无。C 重叠：无（右栏 2 列自动均分剩余）。D 手机回归：无（非折叠 splitMainWidth 恒 420 与改前等价；必测 = 大折叠横竖屏主楼/回复卡等宽观感 + 平板 420 不变） |
+| 2026-09-16 | **详情页宫格图片不拉伸**（用户拍板「帖子区域和回复区域的宫格图片都不要拉伸」）：根因 = ImageGrid 格高恒 120，分栏三分屏后格宽骤降（主楼/楼层/楼中楼卡内容宽 ~150-240 → 每格 ~50-75vp），图片被拉成细条；新增 `gridCellHeight()` 大折叠档格高收至 **72**（宽高比 0.76~1.04，与手机档 94.7/120≈0.79 同档），横竖屏统一；主楼/楼层/楼中楼三处 ImageGrid 共用单点。`tools/build.ps1` → **BUILD SUCCESSFUL** | A 错位：无（Grid 显式总高公式同步分档，无测量歧义）。B 出屏：无。C 重叠：无。D 手机回归：无（非折叠 gridCellHeight 恒 120 逐字节等价；必测 = 大折叠横竖屏宫格观感 + 手机平板不变） |
+| 2026-09-17 | **大折叠竖屏多列页改 2 列**（用户拍板「竖屏状态改成两列」，横屏维持 3 列）：8 个列数页大折叠分支由恒 3 改为 `isLandscape ? 3 : 2`（HomeTab 经 updateColumns 按 w>h 写 this.columns，与平板同口径合并为 `(w>h?3:2)`；ForumsTab / PersonalContent / UserProfile / ThreadList / Search 走 isLandscape 字段，Favorite / MessagesTab 走 isLandscape() 方法）——首页、进吧、收藏页（含吧分类/自定义分类/打开列表/收藏搜索态）、消息页、我的帖子/收藏/点赞/浏览历史、他人信息页、吧主页（含吧搜索态）、全局搜索全覆盖。cardColumns=2 下卡宽 ~329 > 240 ThreadCard 紧凑胶囊自动不触发；HomeTab 列模板三元天然含 2 列档；小窗/分屏窄窗闸门（<600 回 1）在大折叠分支之前不受影响。`tools/build.ps1` → **BUILD SUCCESSFUL** | A 错位：无（复用既有 2 列档）。B 出屏：无。C 重叠：无。D 手机回归：无（isLargeFoldDevice 对非折叠/折叠态恒 false，各页原路径逐字节等价；必测 = 大折叠竖屏 2 列/横屏 3 列 + 展开↔折叠翻档 + 手机平板阔直屏不变） |
+
+
+---
+
+## 八、阔直屏差异（Pura X View / Pura X 展开态）
+<a id="sec8"></a>
+
+> 本章即原 `TiebaPura阔直屏适配.md` 全文；小节编号沿用原文（8.1~8.6），章内 `#### 1.1`~`#### 6.2` 指本章小节（原 `§1.1` 等），`§4.6 H-B` 等指平板正文。
+> **时效声明（2026-12-08 合并时加注）**：本章写于 2026-09-15，8.2 / 8.3 / 8.4 中的「竖 2 / 横 3」为当时拍板值，已被 2026-09-17「阔直屏竖屏改 1 列、横屏维持 3 列」取代；「强制阔直屏形态」调试开关也已在真机验证后整体移除（见 8.6.2 留痕表）。**现行口径以 §A.2 与 8.6.2 末尾几条为准。**
+> 状态：**阶段〇/一/二 已落地（2026-09-15 构建通过，待开关验证与真机校准）** ｜ 创建：2026-09-15
+> 关联文档：本文 §A / §B / §四（原 `TiebaPura平板适配.md`，本方案大量复用其已落地的多列范式，本章只写「差异」）
+> 纪律：本章同受 §六 6.2「文档更新自检流程（强制七步）」约束，每次更新先过七步、末尾留痕。
+
+---
+
+### 8.1 背景与设备画像
+
+#### 1.1 目标设备
+
+| 项 | 值 | 备注 |
+|---|---|---|
+| 设备 | HUAWEI Pura X View | 阔直屏（直板、**不可折叠**） |
+| 型号代码 | VOL-AL00 | `deviceInfo.productModel`，**只做兜底判据，不做主判据**（§二） |
+| 屏幕比例 | **16 : 9.5**（≈1.684） | 用户给定规格；竖屏宽:高 = 9.5 : 16 |
+| deviceType | `'phone'`（预期） | 需真机日志核实一次 |
+| isFoldable() | `false`（预期） | 直板机；需真机核实 |
+
+#### 1.2 关键推算：窗口宽（vp，无真机，按规格推）
+
+| 姿态 | 推算窗口宽 | 与现有断点的关系 |
+|---|---|---|
+| 竖屏 | 约 460 ~ 540 vp | **< 600（Breakpoint.sm）** → 一切 `pageWidth < 600` 回退分支都会把它拦回手机档 |
+| 横屏 | 约 800 ~ 840 vp | **< 840（Breakpoint.md）** → 过不了宿主 `isWideScreen` 档 |
+
+**由此得出本方案第一条总则：阔直屏的列数判定一律不依赖宽度阈值，由「形态闸门 + 横竖屏」直接决定。** 这是它与平板方案最本质的差异（平板靠宽度档分列，阔直屏靠定向定列）。
+
+#### 1.3 与四种形态的关系（互斥性论证）
+
+| 形态 | deviceType | isFoldable | 长/短比 | 判定路径 |
+|---|---|---|---|---|
+| 普通手机 | phone | false | ≥ 2.1（19.5:9 / 20:9） | 比例带拦住 → 手机档 |
+| **阔直屏** | phone | false | **≈ 1.684** | **命中新档** |
+| 折叠屏（Pura X 展开态） | phone | **true** | 展开 16:10≈1.6 | **型号 VDE-AL00/AL10 + 展开态 → 阔直屏档**（2026-09-15 增）；折叠态 → false 回落手机档（宽度闸门 1 列） |
+| 折叠屏（其它） | phone | **true** | — | isFoldable 提前捕获 → 平板档（现状不变） |
+| 平板 / 2in1 | tablet / 2in1 | — | 1.33 ~ 1.6 | deviceType 捕获 → 平板档（现状） |
+
+普通手机比例 ≥2.1 与比例带上界 1.85 之间有 **0.25 以上余量**，横竖屏不漂移（物理屏幕尺寸旋转不变）。
+
+---
+
+### 8.2 总则（判定方案）
+
+#### 2.1 判定函数（单一来源，落 `common/Theme.ets`）
+
+```text
+isWideBarDevice():
+  ① display.isFoldable() → 仅 VDE-AL00/AL10 且展开态(FOLD_STATUS_EXPANDED)返回 true，其余折叠 false
+  ② deviceInfo.deviceType === 'phone'
+  ③ 型号兜底：productModel ∈ {VOL-AL00, VDE-*} → true
+  ④ 长边/短边 ∈ (1.4, 1.85)             // display.getDefaultDisplaySync() 物理宽高
+  全程 try/catch，异常时返回 false（安全方向 = 手机档）
+```
+
+- 主判据 = **能力带（比例 + 直板 + 非折叠）**，型号代码只做兜底，**不做主判据**（同设备有 AL00/TN00/TL00 等市场变体；模拟器/未来同比例新品型号对不上；硬编码每出一款新机都要发版）；
+- `productModel` 为公开 API，模拟器返回 'emulator' 不误命中；
+- **历史注（2026-09-15）**：无真机期曾附「forceWideBar 调试开关」（设置页 Toggle + 持久化 + 冷启动同步恢复），云调试真机验证通过后**整体移除**（设置页行 / Constants 键 / EntryAbility 恢复块 / 本函数开关段），旋转解锁改挂 `isWideBarDevice()` 自然判定。
+
+#### 2.2 形态闸门收口（顺路完成 H-B 遗留项）
+
+现状：`isWideFormDevice = deviceType==='tablet' || '2in1' || display.isFoldable()` 在 **Theme.tabletTopFadeStop + 约 11 个页面**各复制了一份（本次已逐一实锤：UserProfile / ThreadList / ThreadDetail / SubPostDetail / Search / PersonalContent / MineTab / MessagesTab / Message / ForumsTab / HomeTab / Favorite + Theme.ets）。
+
+改法：
+1. Theme.ets 落 `isWideFormDevice()`（函数化，内部 = 平板/2in1/折叠 **∪** `isWideBarDevice()`）；
+2. 各页 `private readonly isWideFormDevice` 改调共享函数；
+3. **此后形态相关改动永远只改 Theme 一处**（平板文档 §4.6 H-B 的收口初衷，阔直屏是顺路完成的最佳时机）。
+
+注意：阔直屏是纯静态设备属性（不折叠、不变形），函数内不引入任何运行时状态，各页以静态方式调用即可，无 D6（折叠态残留）风险面。
+
+#### 2.3 三条红线
+
+1. **不依赖宽度阈值**：各列数函数的阔直屏分支必须插在 `pageWidth < 600` 检查**之前**（竖屏宽 <600 必被拦回手机档）；
+2. **不碰平板 / 折叠 / 手机路径**：平板档列数、折叠屏行为、手机单列全部逐像素不变（§六 D 类核对）；
+3. **零新容器**：所有多列复用现成结构——瀑布流页走既有「Scroll + 列内独立堆叠 / WaterFlow / lanes」分支，**禁止新引入 WaterFlow**（floor-vanish 红线，平板文档 §4.3/§4.8 教训）。
+
+#### 2.4 验证方案
+
+1. **判定日志**：`isWideBarDevice()` 首次求值时 `console.info` 输出 `[WIDEBAR] model/type/foldable/px/ratio/hit`——实机核对一次即可校准阈值（hilog 过滤 WIDEBAR）；
+2. **旋转解锁**：EntryAbility 窗口就绪后 `isWideBarDevice()` 命中 → `setPreferredOrientation(AUTO_ROTATION)`（跟随重力、不受系统自动旋转开关限制）；非阔直屏设备不进此分支；
+3. 实机核对清单：deviceType 实际值、竖屏窗口宽实测值（校准 §1.2 推算）、`isWideScreen(≥840)` 实际不命中确认；
+4. **调试开关已移除（2026-09-15）**：无真机期的「强制阔直屏形态」开关完成使命后拆除，验证一律走云调试 / 实机自然判定。
+
+#### 2.5 明确不做的
+
+- **宿主底栏零改动**（H-C 决策照旧）：底栏跟手不跟屏，阔直屏是直板机、握持逻辑同手机；竖屏宽 ~500 时 `calc(100%-48)` ≈ 450 < 480 封顶自然成立，横屏 ~830 仍被 480 封顶压住——**均为有意行为**；
+- **宿主 `isWideScreen(≥840)` 档不动**：阔直屏横屏 ~830 过不了 840 档，底栏维持窄档几何，正确；
+- **官方槽位（Navigation titleBar / Tabs barFloatingStyle）零改动**；
+- **不启用平行视界 EasyGo**（平板文档 §1.4 既定结论，同理由适用：系统分栏会与自有多列叠成双层分栏）；
+- **不改二级页路由与叠放关系**。
+
+---
+
+### 8.3 界面清单与进度
+
+| # | 界面 | 文件 | 现状列数函数 | 平板档 | 阔直屏目标（竖/横） | 状态 |
+|---|---|---|---|---|---|---|
+| 0 | 判定收口 + 调试开关 | Theme.ets + ~12 文件 | — | — | — | 已落地（2026-09-15） |
+| 1 | 首页 | HomeTab.ets | `homeColumns()` | 竖2 / 横3 | **竖1 / 横3**（09-17 改定） | 已落地（09-17 同步） |
+| 2 | 进吧 | ForumsTab.ets | `forumColumns()` | 竖3 / 横4（手机2） | **竖1 / 横3**（09-17 改定，竖屏不再沿用手机 2 列） | 已落地（09-17 同步） |
+| 3 | 收藏页（吧分类 / 自定义分类 / 打开列表 / 收藏搜索页） | Favorite.ets | `favColumns()` | 竖3 / 横4（手机1） | **竖1 / 横3**（09-17 改定） | 已落地（09-17 同步） |
+| 4 | 消息页 | MessagesTab.ets | `notifyColumns()` | 竖3 / 横4 | **竖1 / 横3**（09-17 改定） | 已落地（09-17 同步） |
+| 5 | 我的帖子 / 我的收藏 / 我的点赞 / 浏览历史 | PersonalContent.ets | `pcColumns()` | 竖3 / 横4 | **竖1 / 横3**（09-17 改定） | 已落地（09-17 同步） |
+| 6 | 他人信息页 | UserProfile.ets | §4.11 列数函数 | 竖3 / 横4 | **竖1 / 横3**（09-17 改定） | 已落地（09-17 同步） |
+| 7 | 吧主页（含吧内搜索） | ThreadList.ets | `threadColumns()` | 竖3 / 横4 | **竖1 / 横3**（09-17 改定） | 已落地（09-17 同步） |
+| 8 | 全局搜索页 | Search.ets | `searchColumns()` | 竖3 / 横4 | **竖1 / 横3**（09-17 改定） | 已落地（09-17 同步） |
+| 9 | 帖子详情页 | ThreadDetail.ets | `splitMode()` + `replyColumns()` | 竖3回复 / 横屏分栏 | **竖屏：内容单列 + 回复2列；横屏：内容分栏** | 已落地（2026-09-15，§4.4） |
+| 10 | 楼中楼详情页 | SubPostDetail.ets | 同上（SP 系） | 同上 | 同上 | 已落地（2026-09-15，§4.5） |
+| 11 | 宿主壳 / 底栏 | Index.ets | — | — | **零改动**（§2.5） | 无需改动 |
+| 12 | 我的页 / 设置类二级页 | MineTab 等 | — | 单列 | **单列**（天然满足，无需分支） | 无需改动 |
+
+---
+
+### 8.4 逐界面方案
+
+#### 4.1 阶段〇：判定收口 + 调试开关（先做，全局受益）
+
+1. Theme.ets 新增 `isWideBarDevice()`（§2.1 五段式）与 `isWideFormDevice()` 函数化（§2.2），含判定日志（§2.4-2）；
+2. 约 12 处 `private readonly isWideFormDevice = ...` 三行重复替换为共享函数调用（机械替换，行为对平板/折叠/手机零变化）；
+3. 设置页隐藏调试开关 `forceWideBar`（§2.4-1）；
+4. 验收：现有设备全量回归（构建通过 + 手机/模拟器逐像素不变）+ 开关打开后首页/进吧出现多列。
+
+**风险自检（§6.2）**：
+- A 错位 → 无（纯判定收口，不改任何几何）
+- B 出屏 → 无
+- C 重叠 → 无
+- D 手机回归 → 无（共享函数对非阔直屏设备返回值与原三行表达式逐一等价；必测 = 手机竖屏 360 逐像素 + 折叠屏展开↔折叠）
+
+#### 4.2 列数页统一分支（#1~#8，每处 2~3 行）
+
+各列数函数在形态闸门后、宽度检查前插入：
+
+```text
+if (isWideBarDevice()) {
+  return isLandscape ? 3 : 1;   // 2026-09-17 用户改定：竖屏回落手机单列档（初版竖 2 作废）
+}                               // 各页取自己的横竖屏状态（isLandscape / isLandscape() 同源现状）
+```
+
+要点：
+- **插入位置红线**：必须在 `pageWidth < 600` 之前（§2.3-1）；
+- 进吧页竖屏：`forumColumns()` 手机档为 2，阔直屏竖屏**有意改 1**（2026-09-17 用户指定全部页面竖屏单列）；
+- 首页：`homeColumns()` 返回 `this.columns`（`updateColumns()` 按形态写 1/3），闸门放行后天然正确；
+- 阔直屏竖屏单列后卡宽与手机一致，`ThreadCard` 几何 / 操作栏收紧（`actionCompact()`）在竖屏不再触发（保留作为横屏 3 列窄卡护栏）；
+- 骨架屏：`ThreadListSkeleton({ columns })` 等 `columns` 入参消费同一列数函数，自动跟随；UserProfile 两处骨架屏按平板文档 D3 红线**保持默认单列、不加 columns**（阔直屏同样遵守）。
+
+**风险自检（§6.2）**：
+- A 错位 → 无（复用既有分桶 / 行分组 / WaterFlow 分支，分桶逻辑吃列数参数）
+- B 出屏 → 无（列宽全 `1fr` / `layoutWeight(1)` / lanes 均分）
+- C 重叠 → 无（无新容器、无新悬浮层；各页底部让位随既有分支不变）
+- D 手机回归 → 无（阔直屏分支首行有 `isWideBarDevice()` 把关；手机 360 竖屏列数恒 1、走原分支逐像素不变；必测 = 手机竖屏 / 手机横屏〔比例 ≥2.1 不命中〕/ 分屏拖窄 / 折叠屏展开↔折叠）
+
+#### 4.3 收藏页专项注意（#3）
+
+- `favColumns()` 一处分支覆盖四个场景：收藏夹列表（`lanes`）/ 打开列表（`PostColumnsBlock` 分桶）/ 自定义分类列表（lanes→Scroll 分桶分支）/ 收藏搜索态（`PostColumnsBlock`）——均消费列数参数，结构零改动；
+- 平板文档 §4.3 已拍板「多列档排序收半屏面板、无拖拽」——阔直屏沿用（`favColumns() > 1` 即触发，自动生效）；
+- 六处弹窗 `dialogCardWidth()` 封顶 400——竖屏 ~500 宽时 `min(400, 500-48)=400` 生效，横屏同，无需改。
+
+#### 4.4 帖子详情页专项（#9，用户明确要求）
+
+目标形态：
+
+| 姿态 | 帖子内容 | 回复区 |
+|---|---|---|
+| 竖屏 | **单列**（原手机结构） | **1 列**（2026-09-15 用户改定，原手机结构逐像素；初版 2 列作废） |
+| 横屏 | 左栏分栏（`splitMode()`，左主楼右回复） | **右栏 1 列**（2026-09-15 用户二次改定；平板为 3 列；初版 2 列作废） |
+
+改法（3 处）：
+1. `splitMode()`：`isWideFormDevice` 收口后已含阔直屏，条件 `currentWidth >= Breakpoint.sm && isLandscape()` 在横屏 ~830 下自然成立——**竖屏不分栏天然成立（宽 <600），预期零改动，落地时核实一次即可**；
+2. `replyColumns()`：加阔直屏分支返 **1**（插在 `< Breakpoint.sm` 检查之前，同 §4.2 位置红线；平板维持 3 不动。2026-09-15 用户二次改定：竖横屏均 1 列，横屏分栏保留、右栏单列；初版恒 2 / 二版竖 1 横 2 均作废）；
+3. 楼层定位/高亮：`.id('floor_' + floorId)` 已随卡进列，`targetFloorId` 跳楼基于几何取 rect，两列下预期可用——**挂真机验证项**：消息跳楼落点、高亮卡可见性、两列下分页加载接续。
+
+横屏分栏相关几何（`DETAIL_MAIN_WIDTH=420` 左栏、排序胶囊居中修正量 40、幽灵表头对齐）均按「右栏回复列数 = replyColumns()」自动适应，左栏 420 不变。
+
+**风险自检（§6.2）**：
+- A 错位 → 无（`FloorColumnsBlock` 分桶吃列数参数；主楼通栏卡不受列数影响）
+- B 出屏 → 无（列宽 `layoutWeight(1)`；`ImageGrid maxWidth` 封顶已有）
+- C 重叠 → 有 1 处、挂验证（两列回复卡宽 ~240vp 比平板 3 列 ~300vp 更宽，图片宫格 / 长楼中楼引用条排版预期更好而非更差，但**跳楼定位落点**须真机核）
+- D 手机回归 → 无（手机：`replyColumns()=1` + `splitMode()=false` 走原单列 ForEach 逐像素不变；折叠屏：`replyColumns()` 平板分支 3 不变；必测 = 手机帖子页上下滚动 / 跳楼 / 横屏旋转）
+
+#### 4.5 楼中楼详情页专项（#10）
+
+与 §4.4 同款三处（`splitMode()` / `replyColumns()` / 定位验证；**2026-09-15 随 §4.4 用户二次改定同步：竖横屏均 1 列**），差异照平板文档 §4.10「不可照抄点」执行：间距语言 `Spacing.sm`(8)、列宽估算式用本页自己的 padding 口径（8 + lg）、`locateNotifyTarget()` 消息定位偏移 `targetY-120` 在两列下重新核实落点。
+
+**风险自检（§6.2）**：
+- A 错位 → 无（同 §4.4）
+- B 出屏 → 无
+- C 重叠 → 有 1 处、挂验证（两列下消息定位落点 / `CommentCard` 卡内 8vp 列末间距已由列内下标方案消化）
+- D 手机回归 → 无（同 §4.4 论证）
+
+#### 4.6 宿主壳与底栏（#11，零改动留档）
+
+竖屏 ~500 宽：底栏 `calc(100%-48)` ≈ 450 < 480 封顶、5 Tab layoutWeight 均分正常；横屏 ~830：仍窄档（<840），底栏 480 封顶居中。官方 titleBar / barFloatingStyle 槽位与形态无关（materialSupported 判据是 API 级）。全部零改动，本文留档仅为防后续误改。
+
+---
+
+### 8.5 实施阶段与验收
+
+| 阶段 | 内容 | 验收门 |
+|---|---|---|
+| 〇 | 判定收口 + `forceWideBar` 开关 + 判定日志（§4.1） | 构建通过；现网设备逐像素回归；开开关后首页/进吧多列出现 |
+| 一 | 8 个列数页统一分支（§4.2 / §4.3） | 构建通过；开关态下逐页竖 2 / 横 3 旋转切换；手机档回归 |
+| 二 | ThreadDetail / SubPostDetail 专项（§4.4 / §4.5） | 构建通过；竖屏内容单列+回复 2 列；横屏分栏；跳楼/高亮/消息定位 |
+| 三 | 文档状态收口 + 真机日志校准（拿到 VOL-AL00 后） | §2.4-3 核对清单全过；阈值定稿 |
+
+全程每阶段独立跑 `tools/build.ps1` 并汇报。
+
+---
+
+### 8.6 风险与回归
+
+#### 6.1 风险表（本文独立成篇，口径同平板文档 §6.1）
+
+| 类 | 编号 | 风险 | 规避 | 状态 |
+|---|---|---|---|---|
+| A | W-A1 | 阔直屏分支插错位置（落在 `<600` 检查之后）→ 竖屏被拦回手机档 | 位置红线写进 §2.3-1 与 §4.2；code review 检查项 | 已规避 |
+| A | W-A2 | 首页 `this.columns` 更新链路依赖形态闸门，收口后未自动生效 | §4.2 要点第 4 条，落地时核实 | 待核实 |
+| A | W-A3 | 两列下骨架屏 / 末行补位逻辑与真实列表列数不一致 | 骨架消费同一列数函数；UserProfile 骨架按 D3 保持单列 | 已规避 |
+| B | W-B1 | 无真机，宽高推算（460~540 / 800~840）可能偏差 | 判定不依赖宽度阈值（列数仅看横竖屏）；型号兜底；真机日志校准（阶段三） | 已规避 |
+| C | W-C1 | ThreadDetail 两列回复下跳楼 / 高亮 / 消息定位落点偏差 | 挂真机验证项（§4.4-C） | 挂门 |
+| C | W-C2 | SubPostDetail 消息定位 `targetY-120` 两列下失准 | 挂真机验证项（§4.5-C） | 挂门 |
+| D | W-D1 | 普通手机误入阔直屏档 | 比例带 (1.4, 1.85) vs 手机 ≥2.1，余量 >0.25；`isWideBarDevice()` 首行把关 | 已规避 |
+| D | W-D2 | 平板 / 折叠被新闸门误改 | 收口函数对非 phone 设备短路（`deviceType!=='phone'` 直接走原三条件） | 已规避 |
+| D | W-D3 | 阔直屏分支影响手机横屏 / 分屏 / 自由多窗 | 分支前置 `isWideBarDevice()`（含 deviceType==='phone' 且比例带命中）；分屏拖宽不改变物理屏幕比例 | 已规避 |
+
+#### 6.2 自检七步（本次创建文档执行留痕）
+
+| 步 | 结论 |
+|---|---|
+| 1 像素列宽 | 无——全部复用既有 `1fr` / `layoutWeight(1)` / lanes 结构，本文零新增像素列宽 |
+| 2 外边距单一来源 | 无新增——各页沿用 `Spacing.lg` 既有口径 |
+| 3 通栏项进网格 | 无——零新容器，既有分支的通栏处理原样复用 |
+| 4 末行补空位 | 无新增面——既有 `xxxBlankSlots` / 分桶逻辑吃列数参数自动跟随 |
+| 5 定高容器文本 | 无新增——ThreadCard 等卡片多列档 maxLines/封顶已由平板适配落地 |
+| 6 形态判定单一函数 + 首帧 | **本文核心改进即此项**：判定收口 Theme 单点 + `forceWideBar` 单挂点；各页首帧初值机制（§4.6 H-A 已定方案）不变 |
+| 7 手机回归 | 无——见 §6.1 D 类三条（W-D1~D3）；手机竖屏 360 逐像素不变；必测路径 = 手机竖屏 / 手机横屏 / 分屏拖窄 / 折叠屏展开↔折叠 |
+
+**已过检记录**
+
+| 日期 | 更新内容 | 自检结论 |
+|---|---|---|
+| 2026-09-15 | 创建本文档（方案稿，未开工）：设备画像与 vp 推算（§一）、五段式判定方案 + 形态收口 + 调试开关（§二）、12 项界面清单（§三）、逐界面方案（§四）、四阶段实施（§五）、风险表 W-A1~W-D3 + 七步留痕（§六）。**代码未改** | A 错位：有 1 处待核实（W-A2 首页 columns 链路，落地时核实）。B 出屏：无（W-B1 已由「判定不依赖宽度阈值」规避）。C 重叠：有 2 处挂真机门（W-C1 跳楼落点 / W-C2 消息定位，均为真机到手后核）。D 手机回归：无（W-D1~D3 已规避；因无真机，验收全程以 `forceWideBar` 开关 + 现有手机/模拟器代验，真机到手后按阶段三清单补核） |
+| 2026-09-15 | **阶段〇/一/二全量落地**：① Theme.ets 新增 `FORCE_WIDE_BAR_KEY` / `WIDE_BAR_MODEL('VOL-AL00')` / `isWideBarDevice()`（调试开关→直板非折叠闸门→型号兜底→比例带 (1.4,1.85)，首判打一条 `[WIDEBAR]` 探针日志）/ `isWideFormDevice()`，`tabletTopFadeStop` 改调共享函数；② 12 文件（UserProfile/Favorite/PersonalContent/ThreadList/Search/ThreadDetail/SubPostDetail/MessagesTab/HomeTab/ForumsTab/MineTab/Message）形态闸门字段统一改 `detectWideFormDevice()`；③ 8 列数页加阔直屏分支（竖2/横3，均插在宽度检查之前；ForumsTab 竖屏与手机档同值仅补横 3），HomeTab 另改 `updateColumns()`（阔直屏 2/3）与两处 `columnsTemplate`（补 2 列模板）；④ ThreadDetail/SubPostDetail `replyColumns()` 阔直屏恒 2（splitMode 随收口自动含阔直屏，横屏 ~830≥600 放行分栏）；⑤ Settings 加「强制阔直屏形态（调试）」Toggle 行（重启生效）。`tools/build.ps1` → **BUILD SUCCESSFUL**（2m03s，WARN 均既有） | A 错位：**无**（零新容器，全部复用既有分桶/lanes/WaterFlow 分支；骨架屏经 `homeColumns()` 自动跟随；W-A2 首页 columns 链路已核实——`updateColumns` 独立于宽度阈值、按 isWideBarDevice 分流，天然生效）。B 出屏：**无**（列宽全 `1fr`/`layoutWeight`/lanes）。C 重叠：**有 2 处挂真机门**（W-C1 帖子页两列跳楼落点 / W-C2 楼中楼消息定位 `targetY-120`，真机到手后核）。D 手机回归：**无**（共享函数对非 phone 设备与原三行表达式逐一等价；普通手机比例 ≥2.1 进不了带、`isWideBarDevice()` 首行把关；手机竖屏 360 恒单列逐像素不变；必测路径 = 手机竖屏/横屏/分屏拖窄/折叠屏展开↔折叠；**无真机期验证手段 = 设置→软件设置→「强制阔直屏形态」开关 + 重启**） |
+| 2026-09-15 | **帖子详情页 / 楼中楼详情页阔直屏竖屏回复区 2 列 → 1 列（用户改定，横屏不动）**：ThreadDetail / SubPostDetail 两处 `replyColumns()` 阔直屏分支由恒 `return 2` 改为 `return this.isLandscape() ? 2 : 1`——竖屏回复区回归原手机单列结构逐像素（竖 2 列时挂真机门的跳楼落点 / 消息定位两项在竖屏自动消解，仅横屏分栏右栏 2 列仍需真机核）；横屏分栏右栏维持 2 列；平板 3 列不动；§4.4 目标形态表 / 改法 2、§4.5 同步。`tools/build.ps1` → **BUILD SUCCESSFUL** | A 错位：**无**（竖屏回归单列 ForEach 原结构，无新增几何；横屏 2 列沿用既有列内独立堆叠）。B 出屏：**无**。C 重叠：**由 2 处收窄为 1 处挂真机门**（W-C1/W-C2 竖屏项随单列消解，横屏分栏右栏 2 列下跳楼/定位仍挂核）。D 手机回归：**无**（改动全在 `isWideBarDevice()` 分支内，手机 / 平板 / 折叠路径零变化；必测 = 开关态下帖子页竖屏单列滚动 / 横屏旋转分栏） |
+| 2026-09-15 | **调试开关失效修复（用户真机反馈「这个开关没作用」）**：根因 = 开关值只写 AppStorage（内存态，重启即丢），而各页形态闸门字段在组件构造时固化、必须重启才生效 → 「开了→重启→值没了」永远不生效。修复 = 持久化 + 冷启动同步恢复四件套：① Constants `CACHE_KEY.FORCE_WIDE_BAR('tieba_force_wide_bar')`；② CacheManager 导出 `STORE_NAME('tieba_cache')`；③ EntryAbility.onCreate 用 `preferences.getPreferencesSync/getSync` **同步**恢复到 AppStorage（必须同步——UsageHabitsManager.init 那条异步链会与首帧构建竞态、慢一步整轮失效；读盘失败按关闭处理=安全方向）；④ Settings 开关 onChange 落 `CacheManager.put`（init 幂等兜底防 store 为 null 静默丢写）。使用方式不变：开开关 → 重启应用。`tools/build.ps1` → **BUILD SUCCESSFUL**（57s） | A 错位：**无**（纯判定数据通道修复，零几何改动）。B 出屏：**无**。C 重叠：**无**。D 手机回归：**无**（开关默认关闭时 EntryAbility 恢复逻辑写 false 与原行为等价，正常用户路径零变化；必测 = 关闭态冷启动逐像素不变 / 开启态冷启动全 App 竖 2 横 3） |
+| 2026-09-15 | **阔直屏无法自动旋转修复（用户反馈「无法自动旋转到横屏」）**：根因 = `module.json5` 未写 orientation（默认 unspecified 跟随系统「自动旋转」开关），用户系统开关关闭 → 强制形态下永远竖屏、横 3 列不可达。修复 = 窗口偏好方向两处：① EntryAbility.onWindowStageCreate（loadContent 回调内、mainWindow 就绪后）`forceWideBar` 开启时 `setPreferredOrientation(AUTO_ROTATION)`——跟随重力、**不受系统自动旋转开关限制**；② Settings 开关 onChange 即时设置（开启 AUTO_ROTATION / 关闭恢复 UNSPECIFIED），旋转解锁当次会话立即生效（多列布局仍需重启）。关闭开关重启后不进该分支、回归默认行为。`tools/build.ps1` → **BUILD SUCCESSFUL**（26s） | A 错位：**无**（窗口方向偏好非布局几何；各页 isLandscape 均由 onAreaChange / display.on('change') 驱动，旋转后自动重判列数）。B 出屏：**无**。C 重叠：**无**。D 手机回归：**无**（非阔直屏且开关关闭时不进任何分支、窗口方向维持默认 unspecified 原行为；必测 = 关闭态旋转行为与改动前一致 / 开启态旋转后竖 2 ↔ 横 3 自动切换） |
+| 2026-09-15 | **Pura X 展开态接入阔直屏档（用户指定）**：设备 VDE-AL00 / VDE-AL10，展开 6.3" 16:10（2120×1320）。Theme.ets 判定重排：`isFoldable()` 分支**前置**——折叠屏中仅 `WIDE_BAR_FOLD_MODELS(['VDE-AL00','VDE-AL10']) && getFoldStatus()===FOLD_STATUS_EXPANDED` 按阔直屏档，其余折叠设备维持平板档不变；折叠态返回 false 回落手机档（`isWideFormDevice` 对折叠屏恒 true → 各页宽度闸门把折叠态拦回 1 列，与既有路径一致；HALF_FOLDED 不算，仅展开态）。展开态列数口径与阔直屏完全一致（竖 2 / 横 3；详情页竖屏回复 1 列、横屏分栏右栏 2 列），无任何页面级新改动。运行时翻档：折叠↔展开由 display 变化触发各页 onAreaChange / display.on('change') 重渲染，`isWideBarDevice()` 实时求值自动切档。附带核实：HomeTab `syncCardColumns()` 写 `homeColumns()`（折叠态落 1），无多列标记泄漏。`tools/build.ps1` → **BUILD SUCCESSFUL**（49s） | A 错位：**无**（纯判定函数分支重排，零几何改动；展开态列数 2/3 均落在既有容器能力内）。B 出屏：**无**。C 重叠：**无**。D 手机回归：**无**（非折叠设备走原路径逐字节等价——isFoldable 分支对它们原本就 false；其它折叠设备（非 VDE 型号）行为与改动前完全一致；必测路径 = Pura X 展开↔折叠翻档（展开竖 2 / 横 3，折叠单列）/ 普通手机与平板回归） |
+| 2026-09-15 | **首页卡片操作栏三胶囊溢出修复（用户云调试阔直屏反馈：分享/评论/点赞「文字图标比按钮大」画出胶囊外）**：根因 = 胶囊 `layoutWeight(1)` 均分、内容（图标 18 + 内距 6 + 文字 13 号 ≈50vp）恒定，阔直屏竖 2 列卡宽 ~210vp 时胶囊被压到 ~50vp 内容必溢出（Row 不裁剪直接画出界）；平板竖 2 列卡 ~370 / 横 3 列 ~408、阔直屏横 3 列 ~258 均无此问题（平板文档「操作栏尺寸一律不动」红线不受影响）。修复 = ThreadCard 新增 `actionCompact()` 收紧判定：多列且估算卡宽（屏宽 − 页边距 lg×2 − 列间距 (列数−1)×md，÷列数，同分桶估算口径）< 240 时进入收紧模式——图标 15（心形 16）/ 文字 11 / 内距 4 / 外距 8 / 高 30 / 圆角 15；单列手机与所有宽卡走原尺寸逐像素不变。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m09s） | A 错位：**无**（收紧只缩胶囊自身尺寸，容器结构 / layoutWeight 均分不变）。B 出屏：**无**（收紧后内容 ~42vp < 胶囊 ~50vp，溢出消除即销本项）。C 重叠：**无**。D 手机回归：**无**（手机单列 `cardColumns<=1` 直接 return false、三胶囊原尺寸逐像素不变；平板 / 阔直屏横屏卡宽 > 240 不触发收紧；必测 = 手机首页卡片操作栏逐像素 / 阔直屏竖 2 列胶囊内容不再溢出 / 平板竖 2 列观感不变） |
+| 2026-09-15 | **移除「强制阔直屏形态（调试）」开关（用户确认可去）**：无真机期验证设施完成使命，云调试真机（VOL-AL00）自然判定已验证可用。拆除五处：① Settings「强制阔直屏形态」行 + Builder + @State + aboutToAppear 初始化 + 四项导入；② EntryAbility onCreate `getPreferencesSync/getSync` 冷启动恢复块 + preferences/STORE_NAME/FORCE_WIDE_BAR_KEY 导入；③ Constants `CACHE_KEY.FORCE_WIDE_BAR`；④ CacheManager `STORE_NAME` 恢复私有；⑤ Theme `FORCE_WIDE_BAR_KEY` 常量 + `isWideBarDevice()` 开关段（判定序列回归四段式）。**旋转解锁改挂 `isWideBarDevice()` 自然判定**（原挂 forceWideBar 标志，不改动则真机会失去自动旋转）。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m09s） | A 错位：**无**（纯设施拆除，零几何改动；判定结果对目标设备与开关时代完全一致——VOL-AL00 由型号兜底命中）。B 出屏：**无**。C 重叠：**无**。D 手机回归：**无**（普通手机 / 平板 / 折叠（非 VDE）判定路径与开关时代逐字节等价；必测 = 阔直屏云调试/实机竖 2 横 3 与旋转 / 普通手机回归） |
+| 2026-09-17 | **阔直屏竖屏列数 2 → 1（用户改定，横屏 3 列不动）**：8 个列数页（HomeTab / ForumsTab / Favorite / MessagesTab / PersonalContent / UserProfile / ThreadList / Search）阔直屏分支由 `isLandscape ? 3 : 2` 改为 `isLandscape ? 3 : 1`——竖屏全部回落手机单列结构逐像素（含进吧页，不再沿用手机档 2 列）；横屏维持 3 列；详情页回复区已恒单列无需改。附带发现：工作区已并入「大折叠」适配会话（HomeTab `isLargeFoldDevice()` 分支等），本次只动阔直屏分支、未触碰大折叠路径。竖屏单列后 `cardColumns=1` → `ThreadCard.actionCompact()` 竖屏不再触发（保留作为横屏 3 列护栏）；骨架屏 / 分桶 / lanes 全部经列数函数自动跟随。§三 清单 / §4.2 模板与要点同步（初版竖 2 作废留档）。`tools/build.ps1` → **BUILD SUCCESSFUL** | A 错位：**无**（竖屏回归原手机单列结构，无新增几何）。B 出屏：**无**。C 重叠：**无**。D 手机回归：**无**（改动全在 `isWideBarDevice()` 分支内，手机 / 平板 / 大折叠 / Pura X 折叠态路径零变化；必测 = 阔直屏竖屏各页单列 / 旋转横屏 3 列 / 手机平板回归） |
+| 2026-09-17 | **帖子详情页横屏排序壳定位修正（用户云调试反馈：只看全部 / 正序钮偏左、离底栏远；竖屏正常不动）**：根因 = `SortPillShell` 定位公式中的平板横屏专属微调（左移 40 + 底距 +14，2026-09-14 按平板 592 底栏系统偏差两轮校准）被阔直屏横屏误命中（`splitMode()` 为 true）。修法与 2026-09-15 大折叠、Pura X Max 同款：两处条件补 `&& !isWideBarDevice()` 排除——阔直屏横屏回落**纯公式定位**（左缘 = `(currentWidth − dockPillWidth())/2` = 底栏左缘天然对齐；底距 = 30 + 岛高 66 与竖屏同距）。竖屏 `splitMode()=false` 本就不吃微调，零变化；平板 / 大折叠 / Pura X Max 路径不变。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m42s） | A 错位：**无**（纯定位微调排除，无新增几何；若真机仍有系统级横向偏差，仿平板做法加阔直屏专属微调值即可，微调点唯一）。B 出屏：**无**。C 重叠：**无**。D 手机回归：**无**（竖屏与手机档条件不含本次改动；平板 / 大折叠 / Pura X Max 分支逐字节不变；必测 = 阔直屏横屏排序钮与底栏左对齐 / 底距贴近 / 竖屏逐像素不变） |
+| 2026-09-15 | **帖子详情页 / 楼中楼详情页阔直屏回复区横屏 2 列 → 1 列（用户二次改定）**：ThreadDetail / SubPostDetail 两处 `replyColumns()` 阔直屏分支由 `isLandscape() ? 2 : 1` 改为恒 `return 1`——竖横屏回复区均单列（原手机结构逐像素）；**横屏分栏（splitMode）保留**、右栏回复单列（右栏宽 ~500vp，单列卡更宽舒展）；平板 3 列不动；§4.4 目标形态表 / 改法 2、§4.5 同步（初版恒 2 / 二版竖 1 横 2 均作废留档）。`tools/build.ps1` → **BUILD SUCCESSFUL** | A 错位：**无**（单列回归原 ForEach 结构，分桶不入列）。B 出屏：**无**。C 重叠：**无**（W-C1/W-C2 挂门项随单列全面消解——竖横屏均为已验证的单列跳楼/定位路径，仅横屏分栏左右滚动的形态组合需真机核一次）。D 手机回归：**无**（改动全在 `isWideBarDevice()` 分支内，手机 / 平板 / 折叠路径零变化；必测 = 开关态下帖子页竖屏 / 横屏旋转） |
+
+
+---
+
+## 附录 A、更新流水（2026-09-12 ~ 2026-12-08）
+<a id="appA"></a>
+
+> 原平板文档头部的逐条更新记录，按时间倒序排列（最新在上）。**方案正文以 §A~§八 为准，本附录只作历史追溯**；大折叠 / 阔直屏的逐条留痕保留在 §七 7.9 与 §八 6.2。
+
+> 更新：2026-09-12 · §4.5 我的页新增适配方案（**待确认**，含 4 个待拍板点）；§4.4 消息页 **方案 A（`Scroll` + `Column` 内按行分组，不换容器）已拍板**；§4.3 改动六「候选收敛」小节（**方案一 / 方案三**留档待定）；**§4.6 宿主壳（`pages/Index.ets`）平板适配方案（已确认，3 个待拍板点已收敛：H-C 维持 480 零改动 / H-B 并入 `Theme.ets` / H-D 动态取并复用 `UserProfile` 既有安全区实现）**；**§六 补齐「重叠 / 错位 / 出屏」防御与验收清单，并新增 §6.2「文档更新自检流程」（强制，此后每次界面文档更新都先过六步自检并留痕）**；**§三 第 7 项改名「全吧搜索（首页入口）」并加命名澄清（区分页内搜索状态），§4.6 新增 H-F 死参数 / 死通道清理项（非布局，不阻塞已确认）**；**H-F 已于同日执行：`HomeTab.ets` / `Index.ets` / `Favorite.ets` 三处死代码删除，全工程检索 0 残留、lint 无新增诊断**；**§4.7 全吧搜索（`pages/Search.ets`）平板适配方案（已确认，5 个待拍板点已于同日收敛：横屏搜索框封顶 `Content.maxWidth = 1000vp` 居中 / 横竖屏判据用宽高比 / 搜贴用行数启发式估算 / 搜吧搜人顺序均分 / 窄列截断），§6.1 范围提醒同步把 `Search` 改为「例外做多列」**；**§4.7 已补记「前置依赖」小节：`Breakpoint.md` / `Content.maxWidth` 待 §4.6 H-B 落地，本节方案确认后暂不开工；§4.6 H-B 反向加「被依赖方提示」**；**§4.2 首页方案 5 点收敛（选型 A `WaterFlow` / 口径统一于判据层、不统一容器层 / 渐隐带夹取 `min(max(视口高×0.15,108),180)` / 卡片几何比例化限多列档生效 / §1.6 `deviceTypes` 前置 + 上架后台联动），§三 第 1 项转「已确认」，并设 `WaterFlow` 真机 A/B 门**；**§4.2 剩余两点补拍板（2026-09-12）：口径统一取「判据层统一」最优解（§4.2 决策 7，§4.6 H-B 据此升格为全局判据唯一收口点）；`deviceTypes` 处置定案（加 `"tablet"`、不加 `"2in1"`、不启用 EasyGo、上架后台联动 + 整体验收，见 §1.6），仍不开工**；**§4.6 新增 H-G「形态切换观感」：横竖屏切换**无过渡动画**为既定取舍（列数模板不可补间），三项增强已于同日**按推荐定案**（H-G-1 判据防抖采纳、并入 H-A / H-B 一次落地 / H-G-2 滚动锚定挂等效触发门 / H-G-3 单帧遮盖不做；观感项、非布局，不阻塞 H-A / H-B / H-D）**；**H-G-2 的门已改为「等效触发路径」（折叠屏展开旋转 / 模拟器 Tablet / 代码级量化 / 自由多窗拖宽，四路不通则按确定性推定兜底），并写明手机因「非大屏形态」无法复现列数变化、其它 App 的横竖屏素材对本门无效**；**H-G-2 随即由用户于同日拍板「直接走兜底推定」→ 按确定性推定**定案采纳**，状态由「条件确认」转「已确认（推定采纳）」，不再以实测为前置门，§4.7 风险 1 实测降级为**落地后复测项**，§4.6 表格 / 状态行 / 风险与回归项 / 风险自检 / 另列 / 涉及改动点与 §4.7 同步**。布局改动（H-A / H-B / H-D）未动。
+> 更新：2026-09-13 · **§4.8 吧内帖子列表（`pages/ThreadList.ets`）平板适配方案（已确认，选型 A「行分组」与 §4.4 同款，不换滚动容器；用户同日拍板）**；吧信息区「单列 + 头像/吧名/经验条左对齐 + 签到钮右对齐」经核实**现状已满足、几何零改动**（T-A）；帖子区与**本吧搜索态**均做多列（手机 1 / 平板竖 2 / 横 3），末行补等宽空位，`ThreadCard` 走 §4.2 决策 6 的 `cardColumns` 全局标记（本页 2 处调用点零改动）；滚动架构（`contentH` 测量 / 预加载判据 / 排序切换快照裁剪 / `onReachEnd` / 沉浸 `overlay`）**零改动**；§三 第 8 项转「已确认」，§6.1 范围提醒把 `ThreadList` 同步为**第二个多列例外页**（含 A2 / C2 表项），§6.2 二级页清单与已过检记录同步。**仍不开工**：受前置依赖阻塞（判据令牌待 §4.6 H-B、`cardColumns` 待 §4.2 决策 6）。另记一条**口径待收口项**：§4.2 / §4.4 用「`isWideFormDevice && pageWidth ≥ 600`」判多列档、§4.7 用「`pageWidth ≥ 840`」，两套阈值在折叠屏展开 750 一类形态上结论不同 → §4.8 不新增第三套，采用首页 / 消息页同款，§4.7 是否收敛记入 H-B 落地时的统一项。**手机端零回归已逐项核对：结论不影响**（三条硬约束已写进 §4.8：① `cardColumns` 必须无条件写 1、不能只在多列时写；② 列 = 1 时禁止套行分组容器，T-C / T-D / T-E 三处都要显式分支；③ `ThreadListSkeleton` 的 `columns` 默认 1 —— 该组件 5 处调用点跨 3 页，`UserProfile` 两处属单列二级页须保持现状）。**同日（用户要求「每次更新文档都进行这项检查」）把「手机端零回归核对」固化为强制自检：§6.1 新增 D 类表（D1~D6，章节标题加入「手机回归」）、§6.2「自检六步」升级为「七步」（第 7 步 = 会不会影响手机正常布局）、留痕模板新增 `D 手机回归` 行、结论挂钩表新增 D 档、二级页同样须过第 7 步。**
+> 更新：2026-09-13 · **§4.9 帖子详情（`pages/ThreadDetail.ets`）平板适配方案（2026-09-13 用户按推荐值拍板 → 已确认，本轮不开工）**：**竖屏** = 主楼满宽 + 回复区两列，**推「手写双列（列内独立堆叠）」而不是换 `WaterFlow`** —— 用户问的「跟首页一致」一致的是**观感**（列内独立堆叠、无行内对齐留白），而详情页换容器的代价与收益倒挂（`WaterFlow` 无 `header` 装不下主楼 / 楼层区本就是 `Scroll` + `ForEach` 全量渲染、换容器无虚拟化收益 / `overlay`-`blendMode`-`expandSafeArea`-定位锚点-`scroller` 全要重挂）；**横屏** = **左主楼 / 右回复两列分栏**（`layoutWeight 4 : 6`、左右双 `Scroll` 各自 `padding bottom 160`）；§三 第 9 项转「已出方案（待确认）」，§6.1 范围提醒新增**例外三**（`ThreadDetail` 移出「单列二级页」清单）并同步 C2 表项，§6.2 二级页清单同步、已过检记录追加一行。**手机端零回归已逐项核对：结论不影响**（形态闸门恒 1 列、不分栏、原 `ForEach` 一字不动、沉浸属性挂点不变）；**仍不开工**：受前置依赖阻塞（判据令牌待 §4.6 H-B）。4 个待拍板点：竖屏分列策略（**交替分列**）/ 骨架屏是否按列铺（**不做**）/ 横屏分栏比例（**4 : 6**）/ 横屏右栏窄列观感（**维持 2 列**、挂真机复核）—— **同日用户按推荐值全部拍板 → 状态转「已确认」**，并指示**楼中楼详情页沿用同一方案 → 新增 §4.10**。
+> 更新：2026-09-13 · **§4.10 楼中楼详情（`pages/SubPostDetail.ets`）平板适配方案（待确认，与 §4.9 同款）**：竖屏 = 父楼层卡满宽 + 楼中楼回复两列（列内独立堆叠）；横屏 = 左父楼层 / 右回复两列分栏（`layoutWeight 4 : 6`）。本页结构与 §4.9 一一对应（`ParentFloor` ≈ `PostHeader`、回复表头 ≈ `ReplySectionHeader`、`CommentItems` ≈ 楼层区），故方案与理由全部复用，仅记**6 处差异（执行红线）**：① 底部留白维持 `Spacing.xl`(20)，**不是 §4.9 的 160**（用户 2026-09-11 真机拍板回退值，抄错会多 140vp 空白）；② 本页**无底部悬浮层** → 无 160 让位依据；③ 装饰层只需上移 `overlay(BottomFadeOverlay)` + `blendMode`（**无** `backgroundColor` / `opacity`，底色在根 `Stack` 上）；④ 遮罩是 `height('100%')` **整区**遮罩而非固定 88 高带；⑤ 间距语言 = 8（`Spacing.sm`），列间距 / 栏间距都取 8（§4.9 是 12）；⑥ **卡内 8vp 追加间距用全局下标判定 → 分列后每列末条也多留 8vp（列底空洞）**，须抽 `CommentCard(comment, index, total)` 改列内下标（A 类 1 处）。§三 第 10 项转「已出方案（待确认）」，§6.1 范围提醒新增**例外四**（`SubPostDetail` 移出「单列二级页」清单、共同点改四页）、§6.2 二级页清单与已过检记录同步。**手机端零回归已逐项核对：结论不影响**；**不开工**（受 §4.6 H-B 前置阻塞）。
+> 更新：2026-09-13 · **§4.11 用户主页 / 个人内容页（`pages/UserProfile.ets`）平板适配方案（待确认）**：按用户指示「用户信息居中处理 + 下面内容竖屏两列、横屏三列」落地方案。① **范围判定**：全工程只有本页有「用户信息」区（大头像 76 / 昵称 / `ID·性别·IP` / 简介 / 关注·粉丝·获赞统计）→ 本节即指它；§三 第 11 项 `PersonalContent.ets`（「我的帖子 / 点赞 / 收藏 / 历史」）**无用户信息区**、容器同为 `List`，若也做多列可直接套用本节范式（命名澄清已写入 §三 与 §6.2）。② **用户信息居中**：核实 `Header()`（685-762）**现状已是完全居中**（`Column` 默认居中 + 文字 `width('100%') + textAlign(Center)` + 统计行 `justifyContent(Center)`）→ 结论为**零改动 + 三条保真约束**（头部永留通栏、居中基准 = 内容区宽即左右 `Spacing.lg` 16 不动、横屏推荐不引入 `Content.maxWidth`）。③ **多列写法 = 第五个例外页、第三套写法**：容器**本来就是 `List`**（带 `scroller` + `onReachEnd`），故**保留 `List` + `.lanes(列数, Spacing.sm)` + 把 `Header` 与尾部 160 占位迁进 `ListItemGroup.header/footer`**（与 §4.3 收藏页同范式；不进列、也不换 `Scroll`/`WaterFlow`）→ 末行不满天然不拉伸、**无需 `blankSlots()`**。列数 = 手机 1 / 平板竖 2 / 平板横 3；复用既有 `currentWidth`（122）+ 新增 `pageHeight` / `isLandscape` / `isWideFormDevice` / `profileColumns()`，`onAreaChange`（540-544）同点回填、`aboutToAppear` 同步取首帧宽高（补 `display` import）——⚠️ `isWideScreen`（840，服务底栏胶囊 480 封顶）**不得**复用为列数判据，两套并存各司其职。④ **执行红线**：单列档（含手机）**走原裸 `ListItem` 结构、不套 `ListItemGroup`**（D2）；`List.sticky` **保持默认 `None`**（否则 `Header` 吸顶）；底部 160 占位随列数不变、**不用 `lanes` 第三参 `margin`**。⑤ **同步落点**：§三 第 11 / 12 项、§6.1 范围提醒**例外五** + 「多列写法共三套」选用口径 + A1 / A5 / A6 / C2 表项、§6.2 D3 行 + 二级页清单、已过检记录。**另记（非布局）**：`bottomSafeHeight`（119 / 178）全页无读取点 → 底部让位实际由固定 160 承担，清理属可选（H-F 类）。**自检留痕**：A **有 3 处**（通栏项只占 1 格 / 首帧列数跳变 / `lanes` 行内高度差留白 ≈ ≤38vp）、B **无**、C **有 1 处**（折叠展开横屏 750 下三列 ≈ 234vp 窄列截断，推荐接受并并入 §4.8 口径收口项）、D **无**（含两条落地验证项：`lanes(1)` 等价性、`ListItemGroup` 内行间距）。**手机端零回归已逐项核对：结论不影响**；**不开工**（受 §4.6 H-B 前置阻塞）。
+> 更新：2026-09-13 · **§4.12 个人内容（`pages/PersonalContent.ets`）平板适配方案（待确认，与 §4.11 同范式 —— 用户拍板「两页采用同一方案」）**。① **范围**：本页 = 「我的」页三个入口（我的帖子 / 我的点赞 / 浏览历史）进去的内容归档页，**无用户信息区**（区别于 §4.11），故 §4.11 的「用户信息居中」三条约束在本页**不适用**，其余全盘复用；§4.11 标题同步收窄为「用户主页」（两页正式分节）。② **现状核实**：`List()` **无参数**（**无 `space`、无 `scroller`**），行间距由 `ContentCard` 自带 `.margin({bottom: Spacing.md})`(12) 承担；顶部让位 = 首项 `ListItem { Column().height(98) }` 空占位；**无尾部占位**（底部留白走 `List.padding` 的 `bottom Spacing.xl`(20)）；分页 = `onReachEnd` + `onScrollIndex`（距末尾 5 项预取）；4 个 mode（帖子 / 点赞 / 收藏 / 历史）共用同一个 `List`；三态是与 List **同级的分支**（天然通栏）；**无底部悬浮层**；**全文件无任何形态判定**（无 `pageWidth` / `isWideScreen` / `onAreaChange` / `deviceInfo` / `display`，检索 0 命中）→ 形态判定能力**从零建**。③ **写法 = 第三套的第 2 个实例**：容器本来就是 `List` → 保留 `List` + `.lanes(列数, Spacing.md)`（列间距 = 本页行间距 12，**与 §4.11 取 `Spacing.sm`(8) 不同源**，各与自身行间距同源）+ 顶部 98 占位迁 `ListItemGroup.header`（**通栏项只有 1 处**，§4.11 是 3 处）。④ **执行红线**：单列档走原裸 `ListItem` 结构、不套 `ListItemGroup`（D2）；`List.sticky` 保持默认 `None`；底部留白维持 **`Spacing.xl`(20)**（**不得照抄 §4.11 的 160**）；不用 `lanes` 第三参 `margin`；**不引入尾部占位**。⑤ **本页独有验证项**：`onScrollIndex` 的 `end` 在多列分支（child 由「98 占位 + N 个裸 `ListItem`」变为「1 个 `ListItemGroup`」）**是否仍为数据项索引**决定提前预取是否失效 → 若退化为组索引（恒 0），则只剩 `onReachEnd` 兜底（「滑到边界才加载」观感回归），须落地验证并备兜底写法。⑥ **同步落点**：§三 第 11 项、§4.11 标题与适用范围澄清、§6.1 **例外六** + A1 / A5 / A6 / C2 表项 + 「多列写法共三套」第 ③ 条、§6.2 二级页清单（底部让位数值清单扩为四页）+ 已过检记录。**自检留痕**：A **有 3 处**（通栏占位只占 1 格 / 首帧列数跳变〔本页无任何形态初值，不补必跳〕/ `lanes` 行内高度差留白 ≈ ≤38vp）、B **无**、C **有 1 处**（折叠展开横屏 750 三列卡内文本宽 ≈ 199vp → 底行长吧名挤压，`Row` 子项 `flexShrink 0` + 卡片无 `clip` + `List.clip(false)` → **溢出盖右列**；推荐规避 = 底行三 `Text` 补 `maxLines(1)` + `textOverflow`，吧名改 `layoutWeight(1)` 替 `Blank()`〔单列视觉等价〕）、D **无**（含三条落地验证项）。**手机端零回归已逐项核对：结论不影响**；**不开工**（受 §4.6 H-B 前置阻塞）。
+> 更新：2026-09-13 · **§4.11 用户主页（`UserProfile.ets`）/ §4.12 个人内容（`PersonalContent.ets`）—— 用户「按推荐值拍板，后续有需要才改」→ 两节全部转「已确认」**，共 10 个待拍板点 + 5 条落地验证项按推荐定案：① **列数口径沿用 `600`**（不新增第三套；折叠展开横屏 750 下三列偏窄的观感并入 §4.8 已记的「两套阈值收口项」，**后续如需改 840 只改判据层一处**）；② **横屏头部不限宽居中**（不引入 `Content.maxWidth`，避免 A4 头部与卡片咬合错位）；③ **骨架屏不按列铺**（§4.11 两处 `ThreadListSkeleton` 保持 `count: 5` 单列，不加 `columns`）；④ **`lanes` 行内高度差留白接受**（≈ ≤38vp）；⑤ **列间距各同源于自身行间距** —— §4.11 取 `Spacing.sm`(8)、§4.12 取 `Spacing.md`(12)；⑥ **§4.12 窄列底行溢出（C3）走规避 ②** —— 底行三 `Text` 补 `maxLines(1)` + `textOverflow`、吧名 `layoutWeight(1)` 替 `Blank()`（单列视觉等价，须真机逐点复核）；⑦ **`lanes(1)` 等价性若失败 → §4.11 / §4.12 两页一起改「双 `List` 双分支」**（不出现一页一套写法）；⑧ **§4.12 `onScrollIndex` 预取若失效 → 多列分支放宽预取阈值**（宁可提前取，保 `onReachEnd` 兜底，避免「滑到边界才加载」的观感回归）。**手机端零回归沿用两节已核结论：不影响**（形态闸门恒 1 列含手机横屏 / 分屏 / 自由多窗；列 = 1 走原裸 `ListItem` 结构、不套 `ListItemGroup`；§4.11 两处骨架屏不加 `columns`、§4.12 无骨架屏；两页均不写 `cardColumns`）；§三 第 11 / 12 项转「已确认」、§4.11 / §4.12 待拍板点小节标题与状态行同步、§6.2 已过检记录追加一行。**仍不开工**：受前置依赖阻塞（判据令牌待 §4.6 H-B 落地）。
+> 更新：2026-09-13 · **§4.10 楼中楼详情（`pages/SubPostDetail.ets`）按推荐确认 → 转「已确认」**（用户「按推荐确认」）：上表 #1~#5 全部按推荐采纳 —— 交替分列 / 骨架屏**不适用**（本页无骨架屏，日后若新增则 `columns` 默认必须 = 1）/ 分栏 **4 : 6** / 横屏右栏**维持 2 列**（挂真机复核）/ **抽 `CommentCard(comment, index, total)` @Builder（本页私有）** —— 用以消除「卡内 8vp 追加间距按全局下标判定 → 分列后每列末条多 8vp 的列底空洞」（A 类 1 处）。**三处本页专属差异仍为执行红线（非可选项）**：底部留白维持 `Spacing.xl`(20)（**不是 §4.9 的 160**，抄错会多 140vp 空白）、间距语言 8（列间距 / 栏间距都取 8）、装饰层只需 `overlay(BottomFadeOverlay)` + `blendMode` 两项（本页无 `backgroundColor` / `opacity`）。§三 第 10 项转「已确认」、§4.10 待拍板点表头（「结论」→「拍板结果」）与状态行同步、§6.2 已过检记录追加一行。**手机端零回归沿用已核结论：不影响**（恒 1 列 + 不分栏 + 原 `ForEach` 与间距判定一字不动 + 装饰层挂点不变；本页不写 `cardColumns`、`CommentCard` 为本页私有 Builder → 无 D1 / D3 / D6 残留面）。**仍不开工**：受前置依赖阻塞（判据令牌待 §4.6 H-B 落地）。
+> 更新：2026-09-13 · **§4.2 首页真机首测：方案 A（`WaterFlow`）被否决 → 已改**方案 B（`Scroll` + `Column` 内按行分组，不换容器）**并构建通过**。用户真机反馈「横竖都有严重错位 + 图片过大」：① 错位 = `WaterFlow` 各列独立堆叠、行内无顶对齐，大图把相邻列落差进一步拉大；② 图片过大 = 多列列宽变宽后 `aspectRatio(1.6)` 等比放大图高。**执行内容**：`HomeTab.ets` 两条 feed 由 `WaterFlow + FlowItem` 回退为 `Scroll + Column`，多列档新增行分组 `homeRows()` / `homeRowBlanks()` / `homeRowKey()`（末行补等宽 `Blank`，§6.1 A2），**单列档显式走原 `ForEach` 逐像素不变**（§4.8 硬约束②）；预加载判据由 `onScrollIndex` 回退为 `onAreaChange` 量内容高（`HOME_PREFETCH_DISTANCE = 1200`，恢复 `homeContentH` / `folContentH` / `folViewportH` / `homeLastPrefetchY` / `folLastPrefetchY`），`onHomeViewportAreaChange` 恢复按 feed 记录视口高；`Skeleton.ets` 多列分支由 `WaterFlow` 同步改为行分组（与真实列表同结构）。**保留项**：多列图片高度封顶（单图 `maxHeight 220` / 多图格 `2/4 张 140、其余 100`，见下方第 7 项）、`cardColumns` 全局标记、形态判定与首帧取宽高、渐隐带夹取。构建 `tools/build.ps1` → **BUILD SUCCESSFUL**；改动前备份 3 文件（`BACKUP_TS=20260913_planb`）。§三 第 1 项、§4.2 状态与落地清单、§6.2 已过检记录同步。
+> 更新：2026-09-13 · **§4.2 首页（`pages/HomeTab.ets`）平板适配已落地并构建通过**（用户指示「先试试落地首页，开工，同时进行备份，同时进行构建」；改动前先做 4 文件备份，`BACKUP_TS=20260913_141920`）。落地清单 8 项：① `entry/src/main/module.json5` 的 `deviceTypes` 加 `"tablet"`（§1.6 前置项；**不含 `"2in1"`**，上架后台联动仍待上架时执行）；② `common/Theme.ets` 新增 `Breakpoint`（`sm 600` / `md 840` / `lg 1440`）与全局列数标记键 `CARD_COLUMNS_KEY = 'cardColumns'`；③ `HomeTab.ets` 两条 feed（推荐流 / 关注流）由 `Scroll + Column + ForEach` 换为 `WaterFlow + FlowItem + ForEach`（`.columnsTemplate` 单列 `1fr` / 竖 2 `1fr 1fr` / 横 3 `1fr 1fr 1fr`，`.columnsGap` / `.rowsGap(Spacing.md)`、`.cachedCount(列数 × 3)`、`.padding({ bottom: 150 })`）；④ 预加载判据从 `onAreaChange` 量内容高改为 `onScrollIndex(first, last)` 按条目下标判定（`HOME_PREFETCH_ROWS = 2`，等价「还剩约 2 屏」，覆盖快速甩滑）；⑤ 新增形态判定与数列方法 `isWideFormDevice`（`deviceInfo.deviceType` `tablet` / `2in1` + `display.isFoldable()`，静态判一次）/ `isLandscape()` / `homeColumns()` / `homeColumnsTemplate()` / `syncCardColumns()` / `onHomeFormAreaChange()` / `updateFadeStop()` / `onHomeScrollIndex()`，并在 `aboutToAppear` 用 `display.getDefaultDisplaySync()` 同步取首帧宽高（与 §4.6 H-A 同源，防「先 1 列再跳 3 列」）；⑥ 顶部渐隐带停靠点由固定 `0.15` 改为按视口高夹取 `min(max(视口高 × 0.15, 108), 180)` 折算（决策 5）；⑦ `components/CommonComponents.ets` 的 `ThreadCard` 走 `@StorageProp('cardColumns')`，摘要 `maxLines(cardColumns > 1 ? 2 : 4)`、单图多列档 `aspectRatio(1.6)`、多图格多列档 `aspectRatio(1)`（决策 6，**严格限多列档生效，单列逐像素不变**）；⑧ `components/Skeleton.ets` 的 `ThreadListSkeleton` 增 `@Prop columns: number = 1`，`columns > 1` 走同列数 `WaterFlow` 铺放、默认 1 走原 `Column`。**跨页标记防残留**：`syncCardColumns()` **无条件写**（含单列写 1），`aboutToAppear` / `onPageShow` / `onAreaChange` 三处都写；`ThreadList.ets` 显式 `AppStorage.setOrCreate('cardColumns', 1)` 写回单列（本页多列未落地）。构建：`tools/build.ps1` → **BUILD SUCCESSFUL**。**仍挂一项真机验证**：`WaterFlow` 真机 A/B 前置门（长列表上下滚动确认卡片不消失，复用 `整层消失专题` 验证路径；复现即回退方案 B，届时决策 6「摘要降 2 行」由可选转必做）。§三 第 1 项状态转「已落地（构建通过）」、§4.2 状态行与「落地清单」同步、§6.2 已过检记录追加一行。
+> 更新：2026-09-13 · **§4.2 首页多列档「行等高 + 互动栏底对齐」落地并构建通过**（用户「先试试吧，我希望内容顶对齐 + 互动栏底对齐」）→ 新增 **§4.2 决策 8**：多列档行分组容器由 `Row` 改为 `Flex({ direction: FlexDirection.Row, alignItems: ItemAlign.Stretch, space: { main: LengthMetrics.vp(Spacing.md) } })`（**`Row.alignItems` 只接受 `VerticalAlign`、枚举无 `Stretch`，想拉伸交叉轴必须换 `Flex` + `ItemAlign.Stretch`**）；`ThreadCard` 根 `Column` 内、内容区与操作栏之间**按 `cardColumns > 1` 插 `Blank()` 弹性垫片**（`Blank` 在 `Column` 中自动占满剩余高度）吸收「内容自然高 < 行高」的差值 → **内容顶对齐 + 互动栏底对齐**，差量落在卡内中部而非卡外底部；`ThreadListSkeleton` 多列分支同步改 `Flex` + `Stretch`，`ThreadCardSkeleton` 增 `@Prop stretch`（默认 `false`，首页骨架传 `true` 使纸面 `height('100%')`）→ 骨架期与内容期等高形态一致，消除加载完成瞬间的布局跳动。**单列手机路径零改动**（`cardColumns === 1` 不插垫片、不套 `Flex`、`stretch` 保持默认 `false`）。构建 `tools/build.ps1` → **BUILD SUCCESSFUL**；改动前备份 3 文件（`BACKUP_TS=20260913_stretch`）。§4.2 决策 8 与落地清单 #3/#7/#8、§6.1 **A7**、§6.2 已过检记录同步。
+> 更新：2026-09-13 · **§4.2 首页多列档「行等高 + 互动栏底对齐」真机实测失败并已回退**（用户反馈「不仅没有拉伸对齐，最高卡按钮还消失了」）：立即用 `BACKUP_TS=20260913_planb` 还原三文件（`HomeTab.ets` / `CommonComponents.ets` / `Skeleton.ets`）到无拉伸方案 B 状态；撤销 `Flex` + `ItemAlign.Stretch`、撤销 `ThreadCard` 内 `Blank()` 垫片、撤销骨架 `@Prop stretch`；`tools/build.ps1` → **BUILD SUCCESSFUL**。行内高度差留白恢复为 A6「接受」。文档同步：§4.2 决策 8 改为「已尝试并回退」、状态行与落地清单 #3/#7/#8 与末尾 A/B/C/D 留痕、§6.1 A6/A7、§6.1「多列写法共三套」第 ① 条、§6.2 已过检记录追加回退行。
+> 更新：2026-09-13 · **§4.2 首页横屏列数由 3 收为 2（用户取「方案 A」：只改列数，不动容器与卡片内部）+ 构建通过**。起因：方案 B 行分组下「同行『9 图卡（图片区 300vp）vs 无图文本卡（0）』高度差可达 ~400vp」，横屏 3 列时被大图进一步放大，用户真机观感为「大量错位」。**执行内容**：`HomeTab.ets` 的 `homeColumns()` 返回值由 `this.isLandscape() ? 3 : 2` 改为 `2` —— 大屏（平板 / 折叠展开）**横竖屏统一 2 列**，手机 / 窄窗仍恒 1 列（首行 `isWideFormDevice` 闸门未动）；已无调用点的 `isLandscape()` 一并删除，`pageHeight` 保留（供将来「仅横屏另给口径」复用）。容器（`Scroll` + `Column` + 行分组 `Row`）、卡片几何（摘要 2 行 / 单图 220 封顶 / 多图格 100·140 封顶）、骨架屏、预加载、`cardColumns` 全局标记**全部零改动**；列数消费方（`homeRows()` / `homeRowBlanks()` / `cachedCount` / 骨架 `columns`）自动跟随单点判据。**说明**：行内高度差留白（A6）仍按「接受」—— 2 列只降低「极端组合」出现概率、不消除落差；若要彻底消除须回到「定高 + 裁内容」或「列内独立堆叠」。构建 `tools/build.ps1` → **BUILD SUCCESSFUL**；改动前备份 `HomeTab.ets`（`BACKUP_TS=20260913_landscape2col`）。§三 第 1 项、§4.2 需求 / 决策 9 / 状态行 / 落地清单 / 留痕、§6.1 A6、§6.2 已过检记录同步。
+> 更新：2026-09-13 · **§4.2 首页横屏列数 2 → 3（撤销决策 9，用户拍板「现在方案 B，横屏还是改为三列」）+ 构建通过**。`HomeTab.ets`：恢复 `isLandscape()`（`pageWidth > pageHeight` 宽高比判定，不用宽度阈值）并把 `homeColumns()` 末行改回 `this.isLandscape() ? 3 : 2`（大屏横屏 3 / 竖屏 2；手机 / 窄窗仍恒 1 列，首行 `isWideFormDevice` 闸门未动）；容器（`Scroll` + `Column` + 行分组 `Row` + `VerticalAlign.Top`）、卡片几何、骨架屏、预加载、`cardColumns` 全局标记**全部零改动**（列数消费方 `homeRows()` / `homeRowBlanks()` / 骨架 `columns` 经 `homeColumns()` 单点取值自动跟随）；行内高度差留白（A6）仍按「接受」。`tools/build.ps1` → **BUILD SUCCESSFUL**（45s）；改动前备份 `HomeTab_20260913_restore3col.ets`。还原后与「横屏 3 列」基线文件 `HomeTab_20260913_landscape2col.ets` 逐行比对**仅剩注释差异**（无逻辑残留）。§三 第 1 项、§4.2 需求 / 决策 9（加撤销说明）/ 新增**决策 10** / 状态行 / 落地清单 #3 #5 / 留痕、§6.1 A6 与「多列写法共三套」第 ① 条、§6.2 已过检记录同步。
+> 更新：2026-09-13 · **§4.2 首页多列档「行等高 + 互动栏底对齐」经最小 Demo 实证后二次落地（新增决策 11）+ 构建通过**：决策 8 的失败根因已定位为**缺卡根 `height('100%')`**（`Flex` 的 `ItemAlign.Stretch` 只把交叉轴「建议尺寸」交给子项，子项未声明 `100%` 仍按内容高度渲染），故本轮先建**独立最小验证页 `pages/PilotStretch.ets`**（6 组容器/高度对照 + `onAreaChange` 尺寸探针 + 胶囊点击计数）在真机实测：① `Row` 无高度 `680×302 / 680×142`（现状留空）② `Row` + `height('100%')` `440×1328 / 440×1328`（行被 `Scroll` 撑高，弃）③ `Flex(Stretch)` 无高度 `440×302 / 440×142`（容器单独拉不动）④ `Flex(Stretch)` + `height('100%')` `680×848 / 680×848`（等高成立）⑤ ④ + `Blank()`、⑥ ④ + `SpaceBetween` 均等高、三胶囊可见且可点；随后清理 Demo（删页 + `main_pages.json` 注销 + `EntryAbility.loadContent` 切回 `pages/Index`）并落地 `HomeTab.ets`（两条 feed 行容器 `Row` → `Flex({ alignItems: ItemAlign.Stretch, space: { main: LengthMetrics.vp(Spacing.md) } })` + 卡片调用点 `.height('100%')`）、`CommonComponents.ets`（`ThreadCard` 按 `cardColumns > 1` 在内容区与操作栏之间插 `Blank()`）、`Skeleton.ets`（多列分支同步换 `Flex` + `Stretch` + `ThreadCardSkeleton` 增 `@Prop stretch`，默认 `false`）；§4.2 新增决策 11 + 状态行/落地清单 #3·#7·#8/待办/风险自检四行、§6.1 A6 与 A7 表项（A7 由「不可照搬」修正为「**有条件可行、三条件缺一不可**」）与「多列写法共三套」第 ① 条、§6.2 已过检记录同步；`tools/build.ps1` → **BUILD SUCCESSFUL**；**待真机验收 4 项**（矮卡是否等高底齐 / 最高卡操作栏三胶囊是否可见可点 / 末行补位后卡宽是否一致 / 手机单列逐像素不变）。
+> 更新：2026-09-13 · **§4.2 决策 11 二次修正**：用户真机验证发现 `Blank()` 与 `SpaceBetween` 在复杂卡内均失效（多宫格卡操作栏丢失、纯文本卡被 `Scroll` 无限高度异常拉长）→ 最终改为「内容区 `.layoutWeight(1)` 占满剩余空间 + 根 `Column` `.constraintSize({ maxHeight: 560 })` 上限护栏」，保持行容器 `Flex(Stretch)` + 卡片调用点 `.height('100%')` 不变；文档 §4.2 决策 11 / 落地清单 #7 / 风险自检 C 行 / §6.1 A6·A7 与「多列写法共三套」第 ① 条、§6.2 已过检记录同步刷新；`tools/build.ps1` → **BUILD SUCCESSFUL**。
+> 更新：2026-09-13 · **§4.2 决策 12「`WaterFlow` 瀑布流」全面落地**：最小验证页 `pages/PilotWaterFlow.ets`（30 条混合图数真实卡片）真机通过后删除，`EntryAbility` 入口切回 `pages/Index`；`HomeTab.ets` 推荐流 + 关注流多列分支统一改为 `WaterFlow` + `LazyForEach`（`ThreadDataSource` + `@Watch` 自动同步），支持**竖屏 3 列 / 横屏 4 列**动态切换（`display.on('change')` + `checkFormChange()` 兜底），`columnsTemplate` 动态绑定、骨架同列数；`ThreadCard` / `HomeTab` 已删除为 Flex 方案加的 `layoutWeight` / `maxHeight` / `height('100%')`；§4.2 决策 12 + 待办 / 风险自检四行、§6.2 已过检记录同步刷新；`tools/build.ps1` → **BUILD SUCCESSFUL**；**待真机验收**（竖屏 3 / 横屏 4 切换 + 快速滚动稳定性 + 多宫格卡操作栏 + 手机单列回归）。
+> 更新：2026-09-13 · **§4.8 吧内帖子列表（`ThreadList.ets`）已落地 + 构建通过**：① **列数口径改为跟首页一致 = 竖屏 3 列 / 横屏 4 列**（替换原「竖 2 / 横 3」草案）；② **置顶区纳入多列网格**（不再保持「整块通栏卡」——「置顶」标签行仍通栏，`PinnedThreadItem` 包 `Column().layoutWeight(1)` + 独立 `bgCard`/`borderRadius(26)` 入行分组、末行补空位键前缀 `pin_gap_`）；③ 前置依赖（`Breakpoint` / `CARD_COLUMNS_KEY`）**已全部解除**，可开工；④ **新增 T-F「平板下三项不拉伸」**：吧头经验条 `constraintSize({ maxWidth ≈ 220 })` 不拉伸（并补 `Blank()` 让签到钮仍贴右缘）、底部排序底栏 `sortBarWidth()` 加 `244` 上限不拉伸、右下 FAB 几何本身固定（`80×56` / 右缘 24 / 底距 30）；⑤ **FAB 位置锚点选 B + 整体居中**（用户拍板「按 B」后追加「不能居中对齐吗」）：新增 `BottomGroupShell()` 把「底栏 + 缝 12 + FAB」合并为**单个 `Row`**（净宽 336vp），**多列档整体居中、单列档保持现状左对齐 + 左缘 24**（手机 360 恰好占满，居中必须条件化，否则手机左移 12vp），替换原两处独立悬浮层调用，平板下不再分居两端。§4.8 需求 / T-B 列数函数 / T-C（新增置顶网格代码骨架）/ T-D / **T-F（含 B 方案实现骨架）** / 断点阈值 / 已拍板点表（5 项全部收敛、无待拍板）/ 风险自检（A 补空位 3 处、C 4 列窄列评估、T-F 签到钮左移护栏 + 组合 Row 消除两端错位面）/ 状态同步刷新。**代码已执行**：`ThreadList.ets` 落地 T-B/C/D/E/F 六项（新增 `threadColumns()` / `syncCardColumns()` / `onListFormAreaChange()` / `threadRows()` / `threadBlankSlots()` / `BottomGroupShell()` + 常量 `THREAD_LIST_SORT_BAR_MAX_WIDTH` / `THREAD_LIST_EXP_BAR_MAX_WIDTH`）；`tools/build.ps1` → **BUILD SUCCESSFUL**（1m01s）；**待真机验收**。
+> 更新：2026-09-13 · **§4.10 楼中楼详情同步 §4.9 二次拍板（仅更新文档，不开工）**：用户指示「楼中楼一起改」→ §4.10 与 §4.9 对齐（回复区 `WaterFlow` 三列瀑布流 / 宫格不拉伸不放大 + 左对齐 / 横屏左栏按「帖子本身宽度」），一次方案的「手写双列 / 4 : 6」作废，新增 **SP-G ~ SP-K**。**与 §4.9 的三处不可照抄点**：① **`sections` 段数 = 2**（本页**无「加载更多」UI / 无触底哨兵**，省略 §4.9 的段 2）；② **间距语言 = `Spacing.sm`(8)**（不是 `Spacing.md`12）；③ **卡内追加间距判定要重算**（现状用**全局下标** `commentIndex < length - 1`，多列后每列末条会多留 8vp → 列底空洞，改法：间距挪到 `rowsGap` / 传列内下标）。另：`syncSections()` 挂点必须**多一处** —— `locateNotifyTarget()` 追加 `commentsState` 时同步（本页唯一列表增长路径，漏了会 `itemsCount` 不匹配导致整页无法滚动）；SP-H 定位锚点 `spc_` 随卡进 `FlowItem`；SP-J 本页 `ImageGrid` 是独立实现需单独加 `maxWidth`；SP-K 沉浸层只有 `overlay` + `blendMode` **两项**且遮罩是 `height('100%')` 整区形态，**两项同层同迁**后需真机复验底部渐隐。待拍板点 5 / 6 / 7 **沿用 §4.9 拍板值**。§4.10 状态行同步更正「§4.6 H-B 已非阻塞」。**代码未改**。
+> 更新：2026-09-13 · **§4.9 帖子详情二次拍板（仅更新文档，不开工）**：用户同日二次拍板 —— **竖屏**「帖子内容不动 + **宫格图不拉伸不放大、左对齐** + 回复区改用**首页 `WaterFlow` 瀑布流、三列**」；**横屏**「左帖 / 右回复，回复区**三列瀑布流**，**帖子区域宽度 = 帖子本身宽度**（不再 4 : 6）」。文档新增 **DT-G ~ DT-J**：DT-G 用 `WaterFlow({ scroller, sections })` + `WaterFlowSections` 让「顶栏让位 + 主楼 + 回复表头」与「触底哨兵」跨列、楼层三列（含 5 条硬约束，最要命的是**各段 `itemsCount` 累计和必须严格等于子节点数，否则整页无法滚动** → 哨兵必须恒渲染）；DT-H 楼层定位 `.id` 随卡进 `FlowItem`；DT-I 横屏左栏改**固定宽度**取代 4 : 6；DT-J `ImageGrid` 加 `.constraintSize({ maxWidth })` 实现**不拉伸 + 自动左对齐**（一改三处共用调用点，手机档不生效 → 零回归）。一次方案的「**手写双列**」「**4 : 6**」随之作废；新增待拍板点 5（左栏宽度，建议 420）/ 6（宫格上限，建议 336）/ 7（右栏三列窄列观感）；状态行更正：**§4.6 H-B 已非阻塞**（§4.8 已用本地判据落地，可直接照抄）；§4.10 加同步提醒（本页是否沿用待确认，且本页**无触底哨兵 → DT-G 段 2 应省略**）。**代码未改**。
+> 更新：2026-09-13 · **§4.8 T-I 吧头多列档居中（当日回退）**：用户先要求「吧头改成居中对齐」→ `ForumHeaderBuilder` 外层 `Row` 加 `.constraintSize({ maxWidth: this.threadColumns() > 1 ? THREAD_LIST_HEADER_MAX_WIDTH : 99999 })`（常量 480）。**只加一行即可居中**：父层 `Column` 交叉轴默认 `HorizontalAlign.Center`，内容块限宽后自动居中，无需改嵌套 / 加 `justifyContent`。**同日用户拍板「还是回退到左对齐吧」→ 已移除该限制与常量，吧头恢复左对齐铺满**（改造前观感，手机 / 平板一致）。技术路径已验证可行，留待将来复用。`tools/build.ps1` → **BUILD SUCCESSFUL**；**待真机验收**。
+> 更新：2026-09-13 · **§4.8 T-H 吧主页「更多」弹窗几何统一**：用户真机反馈平板下弹窗被拉成通栏、纵向位置与全站其余弹窗不一致（要求「弹窗不要拉伸，调到跟首页置顶弹窗一个高度位置（手机模式也一样调位）」）→ `ThreadList.dialogCardWidth()` 改为 `max(200, min(400, 屏幕宽 − 48))`（新增 `THREAD_LIST_DIALOG_MAX_WIDTH = 400`，即系统弹窗默认宽度上限；手机档 `360 − 48 = 312 < 400` **逐像素不变**），`moreSheetController` 的 `offset.dy` 由 **-30 → -110**（与 `Favorite` 六处、`ForumsTab` 两处置顶弹窗统一；`ThreadDetail` 的 -140 有专属理由、勿动）。**遗留**：其余页面的 `dialogCardWidth()` 仍未封顶，平板下同样偏宽，如需全局统一可再开一轮。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m09s）；**待真机验收**。
+> 更新：2026-09-13 · **§4.8 T-G 转场适配（吧头静止且不被遮挡）**：用户真机反馈平板下「最新 / 热门 / 精选」左右切换**闪一下直接过去 + 一瞬间画面重叠**，追加要求「转场时吧头不要跟着切换」，再反馈「吧头被遮挡后再出现」→ 多列档换 `WaterFlow` 时漏了排序过场配套：① 多列档缺新页位移（单列档挂在「列表区 Stack」）；② `captureExitSnapshot()` 恢复**单列 / 多列同款**裁剪（裁掉吧头，否则旧页快照带着吧头滑出、与静止吧头重叠）；③ 多列档骨架屏补 `skeletonOpacity`；④ **位移最终改为逐张帖子卡片**（`.translate({ x: this.sortShiftX() })`，`sortShiftX()` 把 `inOffset` 的 ±100 百分比语义按根容器实测宽换算 vp）→ `WaterFlow` 容器与吧头**完全静止**。**首版「容器整页位移 + 吧头等量反向位移」已被证伪并弃用**：`WaterFlow` 是虚拟滚动容器、自带渲染区，反向位移后的吧头落在该区之外会被裁掉 → 真机表现为「吧头被遮挡后再出现」。同批修掉两个同源数据缺陷：`syncListDataSource()` 改为**逐项比对前缀**判定「尾部追加」（原先只比长度，切排序 / 刷新变长会误判 → 前段不重建、内容错乱），`HomeTab` 同源处一并改 `syncSource()`；`syncSections()` 加 `lastSectionKey` 去重。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m03s）；**待真机验收**。
+> 更新：2026-09-13 · **§4.8 T-G「吧内帖子列表多列档改 `WaterFlow` 瀑布流」**：用户真机反馈行分组仍拉伸置顶卡、留白大 → 多列档改为与首页同款 `WaterFlow({ scroller, sections })` + 静态 `FlowItem`（吧头）+ `LazyForEach(this.listDataSource)`（帖子）；**用 `WaterFlowSections` 让吧头跨列并随内容滚动**（用户追加要求「吧头不要固定在顶部，随内容流动」）：section 0 = 吧头（`crossCount 1` 独占整行）、section 1 = 主体（`crossCount 3/4` 多列）；**置顶卡作为瀑布流普通格子、不拉伸**（取消「置顶」通栏标签行与整块通栏卡）；新增 `ThreadListDataSource`、`waterFlowThreads()`、`syncListDataSource()`、`syncSections()`（挂 `onThreadsChanged` / `onLoadStateChanged` / 形态变化，保证 `itemsCount` 与子节点数一致）；单列档 / 搜索态保持原 `Scroll` 结构逐像素不变；`tools/build.ps1` → **BUILD SUCCESSFUL**（1m02s）；**待真机验收**。
+> 更新：2026-09-13 · **§4.9 / §4.10 真机错位修复**：用户真机反馈帖子详情页**竖屏 / 横屏回复区均有明显卡片重叠、横屏第三列溢出屏幕**（附截图），要求参考首页瀑布流（成品）修复 → 根因 = 两页 `ImageGrid` 都是「`Grid`（可滚动容器）嵌 `FlowItem` 且只有格高 120、**无总高**」，布局期 Grid 自测量高与渲染期不一致 → WaterFlow 按错高摆放后续 FlowItem → 重叠（首页成品无此问题，因首页卡片所有图片尺寸测量期即终值）。修复：① `ImageGrid` **显式总高**（行数 × 120 + 行间隙）；② `capMaxWidth` 参数 —— 仅通栏 / 左栏卡传 true（336 封顶），列内卡传 false（`'100%'` 跟随列宽）；③ 横屏右栏 `WaterFlow` 补 `.width('100%')` 防列宽按接近全屏值计算溢出。`tools/build.ps1` → **BUILD SUCCESSFUL**（55s）；**lint 0**；**待真机复验**（竖 / 横屏回复区无重叠、横屏第三列不出屏、图片点击预览正常、手机单列逐像素不变）。
+> 更新：2026-09-13 · **全量收口：设置页与全部二级页渐显带平板收窄（公共函数 `tabletTopFadeStop`）**：用户要求「软件设置 + 所有二级菜单」一并修复 → 全局检索定位 **11 处残留**（Settings / AutoSignSettings / UsageHabitsPage / ShieldSettings / FontSizePage / BlacklistManager / PersonalizedPage / Follow / FollowList / PersonalContent / SubPostDetail——楼中楼页的整区比例式渐显一并收口）。**收口为公共函数** `Theme.tabletTopFadeStop(coverVp)`（形态判定 deviceType tablet/2in1/isFoldable + 屏幕长边折算 + 失败回退 0.15，单点维护），各页仅两行改动：Theme import 追加 + 渐变中间 stop 写 `tabletTopFadeStop(98)`（各二级页顶部固定区均 98）。**手机全部回退原 0.15 逐像素不变**（函数内形态闸门）。此前五 Tab 页（HomeTab 动态公式 / ForumsTab / MessagesTab / Message / MineTab / Favorite=132）与本轮 11 页共 **17 处**渐显全部平板收窄；ThreadDetail / 楼中楼 TopFadeBand 为固定 88 高不受影响。Theme.ets 补 `display` import。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m14s）；**lint 0**；**待真机复验**（平板各二级页渐显只到顶栏底缘、手机全量逐像素不变）。
+> 更新：2026-09-13 · **§4.8 吧内帖子列表渐显带平板收窄（同五页批次）**：用户反馈吧内页同况 → ThreadList 的 `BottomFadeOverlay()`（写死 0.15，多列 WaterFlow 与单列 Scroll 两处挂点共用）接 `topFadeStop()`：平板 = `min(0.15, THREAD_LIST_HEADER_TOP_SPACE(90) / pageHeight)`（吧头让位 90 折算；pageHeight 为实时窗口高，横竖屏都准；**分母不用 viewportH**——那是 Scroll 视口高、已被顶栏与底栏让位吃掉，与窗口高不等，见 §4.8 字段注释），手机 0.15。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m23s）；**lint 0**；**待真机复验**（平板吧内页渐显只到吧头顶缘、手机不变）。
+> 更新：2026-09-13 · **§4.2 / 消息页渐显带收窄补漏（首页与消息页首轮未生效的根因）**：用户反馈首页与消息页仍覆盖过深 → ① **首页**：`updateFadeStop()` / `fadeStop` 是**无消费点的历史遗留**（§4.2 决策 5 时代残留），首页真正的渐显是自带的 `BottomFadeOverlay()`（写死 0.15，两条 feed 各挂一次）→ 已接 `topFadeStop()`（平板 = `HOME_TITLE_BAR_HEIGHT(108) / pageHeight` 实时窗口高，手机 0.15）；`updateFadeStop` / `fadeStop` / `HOME_FADE_MIN/MAX` 保留为无害遗留（后续 H-F 类清理项）。② **消息页**：底部 Tab 的消息页实际是 **`MessagesTab.ets`**（通知中心），首轮误改的 `Message.ets` 是另一路由页 → MessagesTab 已补同款收窄（isWideFormDevice + fadeCoverVp 长边 + topFadeStop 98 折算）。`tools/build.ps1` → **BUILD SUCCESSFUL**（56s）；**lint 0**；**待真机复验**（平板竖屏首页两条 feed 与消息页渐显只到顶栏底缘；手机不变）。
+> 更新：2026-09-13 · **五个 Tab 页顶部渐显带平板收窄（只覆盖顶部按钮与标题）**：用户真机反馈平板竖屏下首页 / 进吧 / 收藏 / 消息 / 我的五页的顶部满宽渐显带覆盖过深（到首页第一个卡片用户名位置），要求只覆盖顶部按钮与标题 → 根因 = 各页渐显 stop 按比例（0.15 / 0.20 / 动态夹取 [108,180]），平板竖屏 800vp 下即 120~160vp，远超顶栏 98。**修复（形态分档，手机零变化）**：① **HomeTab**：`updateFadeStop()` 平板档 raw 直接取 `HOME_TITLE_BAR_HEIGHT`(108)，手机维持 `vh × 0.15` 夹取；② **ForumsTab / Message / MineTab**：各新增 `isWideFormDevice` + `fadeCoverVp`（屏幕长边，aboutToAppear 取）+ `topFadeStop()`（平板 = `min(0.15, 98/长边)`，手机 0.15），`BottomFadeOverlay` 中间 stop 改走该方法；③ **Favorite**：同款但覆盖基准 = **132vp**（TopBar 98 + 分段切换区至 132，避免分段区下沿内容突兀变实），手机 0.20。补 import：ForumsTab / Favorite 加 `deviceInfo`，Message / MineTab 加 `deviceInfo + display`。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m00s）；**lint 0**；**待真机复验**（平板竖屏五页渐显只到顶栏底缘〔收藏到分段区底〕、卡片内容清晰；手机五页渐显逐像素不变；平板横屏渐显同步收窄）。
+> 更新：2026-09-14 · **渐显带修复经验沉淀为新文档 `docs/fade-band-fullwidth-fix.md`**：四轮排查（挂点回迁 / 容器显式宽 / Refresh 全宽 / 弃 DST_IN 改背景色渐变条）+ 硬切教训 + 快速排查清单 + 层级表，后续其它页面渐显带同类问题直接套用；README 维护文档清单同步登记。
+> 更新：2026-09-17 · **§4.9 帖子详情页横屏「主楼卡 = 回复卡等宽」（用户拍板，构建通过）**：`splitMainWidth()` 由「大折叠 屏宽/3、平板固定 420」改为**平板也取屏宽/3**（大折叠先例推广；推导：主楼卡宽 = L−24〔左16/右8 内距〕，回复每列 = (R−24−12)/2，R = W−L−12〔分栏缝 12〕，相等 ⇔ L = W/3 恰好凑平）→ 横屏分栏下主楼卡与回复列等宽。**竖屏不做**（用户二次拍板「竖屏不用」——曾短暂落地主楼限宽包裹，即日撤销；竖屏主楼保持满宽通栏）。`DETAIL_MAIN_WIDTH(420)` 降级为 currentWidth 未就绪时的回退值。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m08s）；**lint 0**。
+> 更新：2026-09-17 · **§4.9 帖子详情页横屏回复区改回 2 列（用户二次拍板，构建通过）**：昨日全站统一「竖 2 / 横 3」时详情页平板分支曾改 `isLandscape() ? 3 : 2`（横屏分栏右栏 3 列），用户实测后回调——**平板横竖屏均 2 列**（与 09-16 首拍同值；横屏分栏右栏 2 列）。其余 11 处页面「竖 2 / 横 3」不变。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m07s）；**lint 0**。
+> 更新：2026-09-17 · **全站平板列数统一「竖 2 / 横 3」（原竖 3 / 横 4 作废，构建通过）**：用户拍板 12 处页面列表列数统一改值。改动点（各页列数函数 `isLandscape ? 4 : 3` → `? 3 : 2`，注释同步）：① 首页 `HomeTab.updateColumns`（`w>h?4:3` → `w>h?3:2`；**阔直屏 `3/1` 与大折叠 `3` 分支不动**）；② 进吧页 `ForumsTab`（平板竖 2 与手机竖屏 2 同值，横 3）；③ 收藏页 `Favorite.favColumns`（收藏夹列表 / 点开列表 / 搜索态 / 吧分类 / 自定义分类全走此函数自动跟随）；④ 消息页 `MessagesTab`；⑤ 个人内容四页（我的帖子 / 我的收藏 / 我的点赞 / 浏览历史）`PersonalContent.pcColumns`；⑥ 他人信息页 `UserProfile.profileColumns`；⑦ 吧主页（含吧搜索页）`ThreadList.threadColumns`；⑧ 帖子详情页 `ThreadDetail.replyColumns` 平板分支 `2` → **`isLandscape() ? 3 : 2`**（昨日「横竖屏均 2」作废；横屏分栏右栏 3 列）；⑨ 全局搜索页 `Search.searchColumns`。方案 B 分桶 / 列模板 / 骨架列数 / 宫格 336 封顶等全部经列数函数自动跟随；手机档闸门（≥600）与各形态分支（阔直屏 / 大折叠）零改动。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m13s）；**lint 0**；**待真机复验**（12 处竖 2 / 横 3、旋转实时切换、翻页不跳位、手机档逐像素不变）。
+> 更新：2026-09-17 · **小窗 / 分屏 / 自由多窗适配（列数判定真源统一为「窗口」，构建通过）**：背景 = 平板横屏持机开自由小窗时，各页按 `display.getDefaultDisplaySync()`（物理屏）判横竖屏 → 窄小窗仍渲染 3 列（截图实证）。收口 12 文件：① **8 个列数页**（HomeTab / ForumsTab / MessagesTab / Favorite / PersonalContent / Search / ThreadList / UserProfile）列数函数**首行插窗口宽度闸门**（`pageWidth > 0 && pageWidth < 600` → 手机档；ForumsTab 手机档 = 2 列、阔直屏 = 1 列），置于大折叠恒 3 / 阔直屏竖 1 横 3 等**设备恒值分支之前**（原恒值分支会绕过宽度兜底）；② **窗口尺寸真源 display → 窗口**：HomeTab `checkFormChange` / Search·PersonalContent·UserProfile `refreshFormMetrics` / ThreadList `onListFormAreaChange` 改「窗口实值优先（onAreaChange 入参）、display 仅首帧兜底」，HomeTab `updateColumns` 的 `cardColumns` 下发改经 `homeColumns()` 闸门（不再裸写 this.columns）；③ **详情页** ThreadDetail / SubPostDetail `replyColumns` 同款窗口闸门（splitMode 既有 `currentWidth ≥ Breakpoint.sm` 判据天然安全、不动）；④ ThreadDetail `dialogCardWidth` 改窗口实宽优先（小窗内 400 封顶不再溢出窗口）；⑤ Index / UserProfile `isWideScreen` 的大折叠 / Pura X Max 设备恒值项补 `width ≥ 600` 条件（窄窗回落手机底栏 / 黑名单弹窗档）。**不做迟滞带**（大折叠竖屏窗口宽 ~630 紧贴 600，640 进档会回归既有 3 列）。全屏各档逐档对账**等价**（手机 / 平板 / 阔直屏 / 大折叠列数与底栏零变化）。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m18s）；**lint 0**；**待真机验证**（平板小窗 1 列、拉宽 ≥600 升多列、拖拽跨 600 翻档、全屏各档回归）。
+> 更新：2026-09-17 · **小窗三档中间档改两列（用户看小窗实拍三档后拍板，构建通过）**：小窗三档（小 / 中 / 大）中，中间档窗口宽落在 600~840、却吃平板档 3 列（每列 ~200vp 挤爆，截图实证）。9 个文件末档由「按窗口宽高比 竖 2 / 横 3」改为**按窗口宽度分档**：`≥840 → 3 列 / 600~840 → 2 列 / <600 → 手机档`（复用 `Breakpoint` sm/md 令牌）：① 8 个列数页（HomeTab〔不再吃 display 推导的 this.columns〕/ ForumsTab / MessagesTab / Favorite / PersonalContent / Search / ThreadList / UserProfile）；② 楼中楼 SubPostDetail `replyColumns` 同口径（≥840 恒 3 → 分档；ThreadDetail 因 09-16「平板横竖屏均 2」本就恒 2 不受影响）。**全屏零回归**：平板全屏竖 ~800 → 2、横 ~1280 → 3，与改前同值；阔直屏横 3（~830，宽屏分支在前）与**大折叠恒 3**（09-15 拍板竖横均 3）均不受分档影响。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m18s）；**lint 0**；**待真机验证**（中间档小窗 2 列、拉到最大档 3 列、全屏各档回归）。
+> 更新：2026-09-17 · **中档小窗仍 3 列真机反馈修复（HomeTab 列模板绕过闸门，构建通过）**：真机复核发现中档窗口仍 3 列——根因 = HomeTab 两条 feed 的 `WaterFlow.columnsTemplate` **直接绑 `this.columns`**（display 推导值，小窗下恒 3），而分支入口 `homeColumns() > 1` 已按窗口闸门放行 2 列档 → 「入口 2 列、模板 3 列」错位；小窗 1 列未露馅是因为 `<600` 走单列 Scroll 分支不经模板。修复：新增 `homeColumnsTemplate()`（与 `homeColumns()` 单点同源），推荐流 / 关注流两处调用点换用；全工程检索确认其余页列模板均走列数函数（ForumsTab `columnsTemplateOf(forumColumns())` 等），无同款隐患。**教训入档：列数消费方（模板 / 骨架 / 行分组 / cachedCount）一律走列数函数，禁止直绑 this.columns**。`tools/build.ps1` → **BUILD SUCCESSFUL**（34.7s）；**待真机验证**（中档小窗 2 列）。
+> 更新：2026-09-17 · **列数档位回归「按窗口横竖屏」——竖 2 / 横 3（宽度分档作废，构建通过）**：用户复看小窗三档后把上一轮的**按窗口宽度分档**（`≥840→3 / 600~840→2 / <600→手机档`）整体回退为**按窗口横竖屏**：`isLandscape ? 3 : 2`（**竖屏一律 2 列**，「≥840 竖屏 3 列」作废；`<600` 窄窗仍在首行闸门回手机档）。改动 **9 文件 10 处列数函数**：① 8 个列数页（HomeTab〔`updateColumns` 按 display 横竖屏把 3/2 写入 `this.columns`，`homeColumns()` 只加闸门不再吃 `Breakpoint.md`〕/ ForumsTab / MessagesTab / Favorite / PersonalContent / Search / ThreadList / UserProfile）；② 楼中楼 SubPostDetail `replyColumns`（由二次拍板的「≥840 恒 3」同口径改 `isLandscape() ? 3 : 2`）。**设备形态分支与手机闸门零改动**（阔直屏竖 1 横 3 / 大折叠竖 2 横 3 / Pura X Max / `<600` 手机档仍在各自分支处先行返回）；**ThreadDetail 回复区维持 09-16「平板横竖屏均 2 列」拍板**，不受本档影响（其 `replyColumns` 三次口径下仍是 `return 2`）。`tools/build.ps1` → **BUILD SUCCESSFUL**；**lint 0**；**待真机复验**（平板竖屏 2 列、横屏 3 列、旋转实时切换、自由多窗随宽高比翻档〔横扁小窗→3 / 竖高小窗→2〕、手机档逐像素不变）。
+> 更新：2026-09-17 · **§4.9 宫格单格高收口（大折叠 / Pura X Max 防拉伸补全，构建通过）**：`gridCellHeight()`（大折叠 / Pura X Max 展开 = 72、其它形态 = 120）此前只用在 `Grid` **总高**表达式上，而 `GridItem` 内的 `Stack` 与 `ThreadGridImage` 仍硬编码 `.height(120)` → 那两类形态「总高按 72 行算、格子按 120 渲染」自相矛盾，72 档的防拉伸实际未生效（表现 = 图被撑高 / 行高被顶开）。改为**一处 `gridCellHeight()` 三处同源**：内层 `Stack`、`ThreadGridImage`、`Grid` 总高，外加楼层卡估算器 `imgRows × 格高` 项与两处注释。**手机档 / 平板 / 阔直屏 = 120 逐像素不变**；阔直屏回复单列不在 72 档、不受影响。`tools/build.ps1` → **BUILD SUCCESSFUL**（34.5s）；**lint 0**；**待真机复验**（大折叠展开态、Pura X Max 展开态宫格比例，手机 / 平板回归）。
+> 更新：2026-09-16 · **三页底栏平板档统一 400 = 弹窗宽度（构建通过）**：用户拍板「平板横竖屏底栏宽度 = 各页弹窗宽度」，三处一次落地——① **首页**（§4.2/§4.6）：`pillWidth()` 宽屏档 `480 → 400`（原「大折叠 400 / 平板 480」双值合并为恒 400，与置顶弹窗 `dialogCardWidth` 400 同宽），LegacyShell 兜底壳同步；② **他人信息页**（§4.11）：同款合并 → 400（与黑名单弹窗 `panelWidth` 400 同宽）；③ **帖子详情页**（§4.9）：`DETAIL_DOCK_TABLET_WIDTH` **592 → 400**（与跳转官方弹窗 `dialogCardWidth` 400 同宽，原「592 现有基础宽一倍」作废；底栏加宽 592 时校准的排序壳左移微调值 -40 **可能失准，真机复核项**）。三页手机档「屏宽−48/−64」逐像素不变；大折叠展开档原 400 不变（合并进统一值）。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m17s）；**lint 0**；**待真机复验**（三页底栏 400 居中横竖屏一致、详情页排序胶囊与底栏左缘对齐〔微调值复核〕、手机档逐像素不变）。
+> 更新：2026-09-16 · **§4.9 帖子详情页回复区改恒 2 列 + 宫格图片不拉伸（构建通过）**：用户拍板「平板竖屏和横屏回复区域都改成两列，宫格图片不要拉伸」。① **列数**：`replyColumns()` 平板分支恒 3 → **恒 2**（横竖屏同值；阔直屏恒 1 / 大折叠 2 / 手机 1 各分支不动，平板与现有大折叠档同值但判据独立保留）；方案 B 分桶 / 估算列宽自动跟随。② **宫格不拉伸**：楼层卡 / 楼中楼卡 `ImageGrid` `capMaxWidth` false → **true（336 封顶）**——2 列后列宽 ≈494 > 336，跟随列宽会格宽 164 vs 格高 120 横向拉伸；封顶后格宽 108/120 ≈ 手机档比例，且 3 列 / 单列档列宽 ≤336 封顶不生效逐像素不变；两处卡容器均已 `alignItems Start` → 限宽后宫格靠左（主楼通栏卡 capMaxWidth 本就 true 不动）。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m23s）；**lint 0**；**待真机复验**（竖 / 横屏回复区 2 列、带图楼层宫格 336 左对齐不拉伸、分栏横屏右栏 2 列、手机与阔直屏 / 大折叠各档逐像素不变）。
+> 更新：2026-09-15 · **§4.9 帖子详情页「跳转到官方贴吧」弹窗不拉伸（构建通过）**：用户拍板 → `dialogCardWidth()` 补 **400 封顶**（T-H 同款 `max(200, min(400, 屏宽−48))`）——原实现只有下限 200 无封顶，平板屏宽下弹窗拉成通栏（原注释臆测的「系统默认 400 上限兜底」实测未兜住）。手机档 312 < 400 逐像素不变。**遗留提示**：本页 `LinkConfirmDialog`（链接跳转确认自绘浮层）同为通栏宽度，未在本次拍板范围，同况待拍板。`tools/build.ps1` → **BUILD SUCCESSFUL**（27s）；**lint 0**。
+> 更新：2026-09-15 · **§4.11 他人信息页平板适配落地（用户重定方案，构建通过）**：用户重新拍板 2 项并当场落地——① **发布的帖子 + 关注的吧都采用首页同款瀑布流竖 3 / 横 4**（原 §4.11「`List + lanes` 竖 2 / 横 3」方案作废）：判据从零建补齐（`isWideFormDevice` + `refreshFormMetrics()` 首帧/onAreaChange 兜底 + `profileColumns()` 闸门+≥600+横4/竖3；`isWideScreen`(840) 系底部浮槽胶囊旧判据保留不动）；两 Tab 均改**列内独立堆叠**——`ListItem > Row({space:8}) > ForEach(列索引) > Column.layoutWeight(1)`（§4.12 修复后结构：列外必须有横排 Row、内层直读 `bucketColumns(...)[colIdx]`），通用 `bucketColumns<T>()` 方案 B（阈值 240，LikeCard 等高小卡恒为纯轮转）；间距语言 = List space 8 全同源（卡片无 margin，列内 8 = 列间 8 天然一致）；`Header` / 顶部 98 占位 / 底部 160 占位保持通栏；`onReachEnd` 分页 / 骨架（columns 默认 1 红线）/ 沉浸挂点零改动。② **弹窗不拉伸**：取消关注 / 拉黑确认两处自绘浮层卡片 `calc(100%−48vp)` → **`panelWidth()` = max(200, min(400, 屏宽−48))**（T-H 同款，手机 312 逐像素不变）；排序菜单 bindMenu 宽 180 固定不受影响；LegacyShell 底部胶囊（API<26 兜底）非弹窗不动。原 §4.11 「用户信息居中已满足零改动」结论维持。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m03s）；**lint 0**；**待真机复验**（两 Tab 竖 3 / 横 4 瀑布流、弹窗居中 400 不拉伸、翻页不跳位、手机单列与弹窗 312 逐像素不变、折叠屏展开↔折叠切换）。
+> 更新：2026-09-15 · **§4.7 全吧搜索平板适配落地（用户重定方案，构建通过）**：用户不按原 §4.7 方案（横屏搜索框封顶 1000 / 宽高比判据等），重新拍板 3 项并当场落地——① **底栏不拉伸**：`pillWidth()` 形态分档，平板档封顶 **480**（与首页底栏平板档同口径，同为 icon+文字三钮栏），手机档「屏宽−48」逐像素不变；② **搜吧 / 搜人页竖 3 / 横 4 列**：`ForumResults` / `UserResults` 相关吧列表、用户列表改**列内独立堆叠**（推荐位 exact 卡、空态、ModuleFooter 保持通栏）；③ **搜贴页首页同款瀑布流竖 3 / 横 4**：`PostResults` 改列内独立堆叠 + **方案 B 带滞回最短列分桶**（通用 `bucketColumns<T>()`，阈值 240；估算器按多列档口径——PostCard 标题/摘要 ≤2 行、Forum/User 卡头像行+slogan/intro ≤1 行）。判据从零建（§4.12 模板）：`isWideFormDevice` + `refreshFormMetrics()`（aboutToAppear 首帧 + 根容器 onAreaChange 兜底）+ `searchColumns()`（闸门 + ≥600 + 横 4 / 竖 3）；结构照收藏页五轮教训（外层 ForEach 遍历列索引、内层直读 `bucketColumns(...)[colIdx]`）。三个模块共居 `Tabs+TabContent` 滚动容器（非 List），无 ListItem 迁移、无骨架/预加载改动；模块对滑动画 / 沉浸属性零改动。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m12s）；**lint 0**；**待真机复验**（搜吧/搜人/搜贴三模块 3/4 列、底栏 480 居中不拉伸、翻页不跳位、手机单列逐像素不变；另注：搜吧/搜人数据当前因旧 web 端点停摆必空——多列空态即空态居中，不受影响）。
+> 更新：2026-09-14 · **§4.12 间距统一（上下 = 左右 = 6vp，模拟器验收通过）**：用户反馈多列档卡片「上下间距跟左右间距不一致」→ 根因 = `ContentCard` 自带 `.margin({ bottom: Spacing.md })(12)`（单列时代承担行间距）叠加列内 `space 6` → 上下 18 vs 左右 6。修复：`ContentCard` 加 `bottomMargin` 参数——**单列档传 `Spacing.md`(12) 逐像素不变**、**多列档传 0**（间距全交外层 `Column({ space: 6 })` 承担 → 上下 = 左右 = 6）；分桶估算器同步（去 `+12` 底距、列内间距 `Spacing.md` → 6 与渲染同源）。`tools/build.ps1` → **BUILD SUCCESSFUL**（32s）；**lint 0**；hdc 装包 + 自动导航截图验收：**我的点赞页上下左右间距一致**。
+> 更新：2026-09-14 · **§4.12 个人内容三界面瀑布流落地 + 模拟器装包验收通过（修「漏横排 Row」布局 bug）**：用户拍板「三个界面采用首页一样的瀑布流，竖屏 3 列 / 横屏 4 列」→ **推翻 2026-09-13 的 `List + lanes` 竖 2 / 横 3 方案**，改**列内独立堆叠 + 方案 B 分桶**（同 §4.9/4.10/§4.8 T-D 范式）。**首版 bug（模拟器装包实测揪出）**：`cols=4` 判据已生效但渲染仍通栏——多列分支把 4 列直接纵向塞进 4 个 `ListItem`，**漏了横排 `Row` 容器**（对比 §4.8 T-D 搜索页实现有 `Row({space:6})`）→ 修复：`ListItem > Row({space:6}) > ForEach(列索引) > Column.layoutWeight(1)`；连带修预加载判据（多列下内容区只有 1 个 ListItem，`end >= 列数-1` 永不成立 → 改 `end >= 1`）。**验收（hdc 全自动：install -r → aa start → uitest 点击导航 → snapshot 截图）**：我的点赞 / 我的帖子 / 浏览历史三页**横屏四列瀑布流全部正常**（各列底部收敛、卡内底行窄列无溢出）；诊断日志确证 `type=tablet w=1440 land=true cols=4`、首帧 `cols=1` 由 `onAreaChange` 兜底回填——判据链工作正常（用户此前「没变化」根因 = 模拟器跑旧包，本轮已装最新 HAP）。临时诊断日志已删、`tools/` 临时截图已清；干净包（29s）已重装模拟器。**剩余复验**：竖屏三列、折叠屏展开↔折叠切换、翻页不跳位、手机单列逐像素不变。
+> 更新：2026-09-14 · **§4.8 T-D 二次更正：吧内搜索结果改「列内独立堆叠 + 方案 B 分桶」瀑布流（落地 + 构建通过）**：用户要求搜索结果「跟首页一样的瀑布流」→ 原「行分组 + 末行补空位」把矮卡下方留白拉大（有无图 / 图多图少交错时尤甚）。落地（仅动 `SearchResultsBuilder` 多列分支）：① 新增 `searchColumnsData()`（方案 B 带滞回最短列，阈值 `THREAD_SEARCH_COL_BALANCE_THRESHOLD=240`）+ `estimateSearchCardHeight()`（按 `cardColumns>1` 渲染口径：标题/摘要行数 + 单图 `min(w/1.6,220)` + 宫格 `⌈n/3⌉×min(w/3,140)`）+ `searchColIndexes()`；② 多列分支改列内独立堆叠（外层遍历列索引、内层**直读状态源** `searchColumnsData()[colIdx]`——收藏页五轮教训：外层稳定 key 复用 + 内层用传入 col = 更新断链）；新增卡片 160ms 淡入。**容器不变**：搜索态在外层 `Scroll` 内（WaterFlow 嵌 Scroll 是滚动劫持反模式），预加载 / 触底 / 自动续载全部原样；`cardColumns` 全局标记已无条件下发无需处理。§4.8 T-D 小节二次更正。`tools/build.ps1` → **BUILD SUCCESSFUL**（48s）；**lint 0**；**待真机复验**（搜索结果三/四列瀑布流、长列被补位填平、翻批不跳位不闪、单列手机不变）。
+> 更新：2026-09-14 · **§4.1 进吧页平板适配开工落地（竖 3 / 横 4，构建通过待真机验收）**：用户拍板（① 最小单列宽保护不启用；② 「创建吧」卡片随流不独占；③ 顺带修弹窗封顶 + 渐显带满宽）。落地：① 列数基础设施（`pageWidth/pageHeight/isLandscape`，aboutToAppear 首帧 + 根 onAreaChange 兜底；`forumColumns()` 大屏横 4 / 竖 3、闸门 + 600 门槛、手机 2 列不变；`columnsTemplateOf()`）；② `columnsTemplate` 换 `columnsTemplateOf(forumColumns())`；③ 顺带 1：两处弹窗 `dialogCardWidth()` 封顶 400（T-H 同款，手机档 312 < 400 逐像素不变）；④ 顺带 2：顶部渐显带**弃整页 DST_IN 遮罩**（`BottomFadeOverlay`/`topFadeStop`/`fadeCoverVp` 死代码删除），改 `TopFadeBand` 背景色渐变条（高 98 = 顶栏按钮 + 标题，挂页面层列表之后、悬浮 TopBar 之前——官方 title 槽位路径 TopBar 更高不受影响），按 `docs/fade-band-fullwidth-fix.md` 经验杜绝右缘缺块。`tools/build.ps1` → **BUILD SUCCESSFUL**（29s）；**lint 0**；模拟器已装包，**待真机复验**（平板竖 3 / 横 4、折叠态回 2、手机 2 列逐像素不变、弹窗 400 封顶、渐显带满宽只盖顶栏）。
+> 更新：2026-09-14 · **§4.6 宿主底栏平板横屏档（用户反馈：横屏底栏内部偏高、图标文字上下留空多）**：底栏几何由「手机 / 宽屏」两档扩为**三档**——新增**平板横屏档**（`BAR_H_WIDE_LAND=62` / `BAR_RADIUS_WIDE_LAND=31` / `ITEM_H_WIDE_LAND=50` / `ITEM_RADIUS_WIDE_LAND=25` / `PAD_V_WIDE_LAND=4`），由新增判据 `isWideLandscape()`（`isWideScreen && currentWidth > currentHeight`）驱动；**平板竖屏档（74/37/58/29/6）与手机档（66/33/54/27/4）完全不动**。同步新增 `@State currentHeight`（根 `onAreaChange` 写入）。`tools/build.ps1` → **BUILD SUCCESSFUL**（29s）；**lint 0**；模拟器已装包，**待横屏复验**（若仍觉留空可把 62 再降到 56，圆角同步 28）。
+> 更新：2026-09-14 · **§4.4 五轮（加载体验优化回归修复，实测已通）**：优化"列 key 稳定化"后翻页又失效——外层 ForEach 复用列容器时，**内层拿到的还是旧的 col 数组**（数据源是外层传入值）→ 数据更新而 UI 不动（`contentH` 又恒定 1753）。修法：外层 ForEach **只遍历列索引**（`colIndexes()`，key = `ncolgrp_${colIdx}` 稳定复用），内层数据源**直接读 @State 分桶数组** `shownReplyCols[colIdx]`（每次 build 重新取值 → 增量生效）。**实测（hdc + 模拟器）**：reach end → 加载成功且 **contentH 1753 → 3064 → 4293** 持续增长，page 2→5 连续翻页 ✓。**踩坑模式（记）**：外层 ForEach 稳定 key 复用 + 内层用外层传入的数据 = 更新断链；嵌套 ForEach 的内层必须直读状态源。最终优化保留：加载前 syncAll 仅空列表执行（静默加载）、新增卡片 160ms 淡入、Scroller 记录/恢复滚动位置。诊断日志已全部移除，`tools/build.ps1` → **BUILD SUCCESSFUL**（28s）；**lint 0**；模拟器已装最终包，**待用户复验闪屏观感**。
+> 更新：2026-09-14 · **§4.4 加载体验优化（翻页不再闪）**：① 加载**前**的 `syncAll()` 改为**仅空列表时执行**（列表态不看 loadState，提前同步只多一次整体重建 = 用户看到的"闪一下"），已有内容时静默加载、结果返回后一次性同步；② 分桶外层 ForEach 的 key 由 `colIdx+col.length+首元素id` 改为 **`colIdx+列数`**——数据追加时列容器复用、只增量渲染尾部卡片，杜绝"整列销毁重建"；③ 新增卡片加 `TransitionEffect.OPACITY` 160ms 淡入；④ 两个子 Tab 各配 `Scroller` + `onScroll` 记录 / `onAppear` 恢复滚动位置，加载后 UI 重建仍在原位置续接（不跳）。`tools/build.ps1` → **BUILD SUCCESSFUL**（25s）；**lint 0**；模拟器已装包，**待用户复验**（滑动到分页点是否还有闪屏 / 位置是否跳）。
+> 更新：2026-12-08 · **【根因回填·不改代码】整层消失（floor-vanish）根因已定位，本文档的「禁止回归 WaterFlow/List」约束需重新评估**：根因**不是**原 `《帖子楼层与信息流渲染架构》§二十`（现 `《帖子楼层与信息流渲染架构》§二十`）§3 推断的「沉浸绘制扩展与视口错位」，而是**底部/顶部让位被容器当成了视口边界**——虚拟容器（`List` / `WaterFlow`）的 `padding` 是**裁剪区**（`Scroll` 的 `padding` 是内容外边距），把底栏/顶栏让位写成容器 `padding` 会把可见区缩短为「屏幕高 − 让位高」，"底栏上缘那条横线"就是容器判定的屏幕底边，滚过它的项被剔除（与 §4.3 / §4.4 记录的「卡片整层消失」现象完全一致）。**规避三规则**（已回填根因文档 §3 与 §7）：① 底部/顶部让位一律用**末尾/首部空白 item**，不用容器 `padding`；② 容器**不挂任何 padding**（左右同样会裁），边距/间距放 item 内 `padding`/`margin`；③ 悬浮底栏**不参与容器高度/视口计算**，`clip(false)` + `expandSafeArea` 可原样保留。**影响面**：§4.3（吧分类 / 自定义分类点开列表、搜索态）、§4.4（消息页两子 Tab）当前因该风险刻意采用「`Scroll` + 列内独立堆叠分桶」全量渲染并标注「禁止回归 WaterFlow/List」——按新结论该约束**过度保守**，可按三规则迁回虚拟容器（`WaterFlow` + `LazyForEach`），同时消除分桶估算/整列重建带来的闪烁与跳动（首页多列已立项迁移）。**本页改动仅文档注记，零代码、零几何**：§6.2 留痕 —— A 错位：**无**；B 出屏：**无**；C 重叠：**无**；D 手机回归：**无**（未触碰任何布局/列数/容器代码，历史实现保持原样）。
+> 更新：2026-09-14 · **§4.4 翻页修复四轮（真因：`@Builder` 参数按值传递，实测已修复）**：三轮结论有误（误把"截图"当证据，实际硬指标 `contentH` 仍恒定 1753）→ 继续 hilog 实证定位真因：**`@Builder` 参数按值传递**——`this.NotifyColumnsBlock(tab === Reply ? colsA : colsB)` 传的是**三元表达式**，ArkUI 规则下按值传递**只有传入"状态变量本身"才触发刷新，表达式不触发** → 分桶数据更新了但多列块永不重建（界面永远第一页）。修复：**多列 Row 内联进 TabPane**（build 上下文直接读 @State，依赖可靠建立），废弃 `NotifyColumnsBlock` @Builder。**实测（hdc + 模拟器，硬指标）**：进消息页 `contentH=1753` → 滑动翻页后 **`contentH=5728`**（内容高度增长 3 倍多 = 新卡片真实渲染）。诊断日志已移除，最终包已装模拟器启动。`tools/build.ps1` → **BUILD SUCCESSFUL**（28s）；**lint 0**。**教训（新增）**：① 列表渲染数据**禁止经 @Builder 参数传递**（尤其表达式），必须内联或改用 `@Component` / `$$` 按引用；② 验证 UI 是否更新要看**可量化的布局指标日志**（内容高度 / 节点数），不能靠"看起来对"。
+> 更新：2026-09-14 · **§4.4 翻页修复三轮（hilog 实证定位真因：镜像更新未驱动渲染）**：加 `[NotifyPager]` 诊断日志 + hdc 连模拟器（Matex7，已登录）实测滑动复现——**数据层完全正常**（page 1→10、listLen 0→175、hasMore=false），但 **UI 停在第一页**（内容高度恒 1753、`notifyColumnsData` 不再被调用）→ 真因 = `@State` 镜像（shownReply）替换后，**TabPane（@Builder 经 Tabs/TabContent 嵌套 + `mirrorOf()` 方法间接取值）未被触发重渲染**。修复（数据驱动兜底）：分桶结果**主动算好写入独立 `@State`**（`shownReplyCols` / `shownAtCols`，在 `syncAll` 内随镜像同步计算），`NotifyColumnsBlock` 数据源直接读该 @State 数组（不再经方法间接取镜像）→ 装包实测翻页链路全通（bucket src=20→120、page 3→7 连续加载、UI 渲染出后续页卡片，截图实证）。诊断日志已全部移除，模拟器已装最终包。**经验**：@Builder（尤其经 Tabs/TabContent 嵌套）内通过方法间接读取 @State 的更新触发不可靠，列表类渲染数据应显式写入 @State（分桶结果 / IDataSource 同思路）。`tools/build.ps1` → **BUILD SUCCESSFUL**（29s）；**lint 0**。
+> 更新：2026-09-14 · **§4.4 翻页修复二轮（数据驱动续拉）**：一轮的 onAreaChange 方案失效——`minHeight '100%'` 撑满下内容高度恒定、onAreaChange 首次触发又撞上第一页 Loading（被防重挡掉）→ 此后高度不变永不再触发。改为**数据驱动**：内容高 / 视口高记入字段（onAreaChange 写入），`loadMessages` 每页完成后**主动判断**内容高 < 视口 + 150 即续拉下一页（递归每页一次、hasMore=false / Loading 双重防重终止）；onAreaChange 触发时也同步判断兜底。**经验**：依赖布局回调的自动续拉在 minHeight 撑满场景会失效（高度不变 = 回调不来），续拉判断必须挂在数据加载完成点。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m05s）；**lint 0**。
+> 更新：2026-09-14 · **§4.4 真机修复（平板翻页卡死）**：平板 3/4 列把一页 20 条摊薄后内容可能**填不满视口** → Scroll 无可滚距离、`onReachEnd` 一次都不触发 → 卡在第一页（手机单列 20 条必超屏故正常）。修复：多列分支内容 Column 挂 `onAreaChange`——内容高未超视口（+150 让位余量）即自动续拉 `loadMessages`，直到填满或没有更多（`loadState Loading` / `hasMore=false` 内部双重防重，无死循环）。`tools/build.ps1` → **BUILD SUCCESSFUL**（54s）；**lint 0**；**待真机复验**（平板进入两子 Tab 自动连续加载填满一屏、滚到底继续翻页、消息少的分类不无限请求）。
+> 更新：2026-09-14 · **§4.4 消息页平板适配落地（回复 / 提到我的多列，构建通过待真机验收）**：用户拍板「回复和提到我的都采取首页一样的瀑布流，竖屏三列，横屏四列」。按本页 floor-vanish 实证（§4.4 现状注释：沉浸布局 + 虚拟滚动(List)有视口剔除误删风险，已改 Scroll 全量渲染）→ 瀑布流以**观感等价的「列内独立堆叠 + 方案 B 带滞回最短列分桶」**实现（Scroll 全量渲染，**禁止回归 WaterFlow/List 虚拟滚动**），未用 WaterFlow 容器。落地：① 基础设施 `pageWidth/pageHeight`（aboutToAppear 首帧 + NotifyContent 根 Column onAreaChange）、`isLandscape()`、`notifyColumns()`（闸门 + 600 门槛，竖 3 / 横 4）；② `notifyColumnsData()` 分桶（阈值 240）+ `estimateMessageCardHeight()`（昵称行基线 64 + 标题 1 行 + 正文 ≤3 行 fs14 + 引用 ≤2 行 + 吧名行，文本列宽 = 列宽 − 头像 44 − 间距 − padding）；③ `NotifyColumnsBlock()` 列内独立堆叠 Row；④ `TabPane` 双分支——多列 Scroll（含 minHeight '100%' 贴顶修复口径、NOTIFY_TOP_PAD 让位、底部 150、onReachEnd 平移）/ 单列原样逐像素不变。手机档闸门恒 1 列走原结构。`tools/build.ps1` → **BUILD SUCCESSFUL**（30s）；**lint 0**；**待真机验收**（平板竖 3 / 横 4 两子 Tab、列均衡、翻页不跳位、渐显带满宽、手机单列逐像素回归、折叠屏展开↔折叠）。
+> 更新：2026-09-14 · **§4.3 渐显带四修（去全实段消硬切）**：用户反馈背景色条方案「内容到顶栏像被硬切」——首版渐变 [bg,0]→[bg,0.5]→[透明,1] 的前半段全实背景色让内容一进条顶就被盖死。改 **[bg,0]→[transparent,1] 线性渐变**（顶部即开始渐现，与首页挖洞式「内容从顶栏下渐现」观感一致）。`tools/build.ps1` → **BUILD SUCCESSFUL**（29s）；**lint 0**。
+> 更新：2026-09-17 · **§6.8 分类变更跨页回流（数据链路修复，几何零改动）**：用户报「详情页长按收藏 → 面板内新建分类 / 选分类 → 完成 → 打开收藏页，自定义分类列表仍不刷新，须重启 App 才出现」。根因 = 收藏页是 Index 内**常驻 @Component**（非 @Entry，`onPageShow` 不回调；`refreshFromCache()` 也只重读收藏项、从不重读分类），而 `categories` / `mappings` 只在该页 `loadAll()`（aboutToAppear / 换号）里读一次 → 外部落库没有任何回流通路。修法 = 新增 AppStorage 广播 token **`favCatChanged`**：写方自增——`FavCategoryPicker.commitCreate()`（面板内新建分类落库后）与 `ThreadDetail.applyPickCategory()`（完成归类落库后）；订阅方 = 收藏页 `@StorageLink('favCatChanged') @Watch('onCatChanged')` → `reloadCategories()` 重读 `loadCategories` + `loadMappings`（纯本地零网络，不动收藏列表那条 refreshFromCache 线），并在当前停留的自定义分类已被删时回落分类根视图。收藏页自身 CRUD / 移入（@Link 回写）不广播，保持零变化。`tools/build.ps1` → **BUILD SUCCESSFUL**；**lint 0**；**待真机复验**。
+> 更新：2026-09-17 · **§4.3 收藏归类面板「新建分类」行加号列对齐（纯面板内几何微调）**：用户要求「新建分类的加号跟勾选圆左对齐，文字也跟着调整」→ 收起态由「20 透明占位（对齐勾选圆）+ 44 图标圆（加号）+ 文字」改为「20 宽列内居中加号（与勾选圆同列、同视觉中心）+ 文字随之前移一列」，删掉 44 图标圆（加号不再占第二列）；加号列高取 44 与分类行图标圆等高 → 行高（padding 16×2 + 44）不变，行不塌；加号不设品牌色底圆，与「已勾选」实心勾选圆区分。展开态（输入行 + 取消 / 保存）与其余条目几何、材质、文案零改动。`tools/build.ps1` → **BUILD SUCCESSFUL**；**lint 0**；**待真机复验**。
+> 更新：2026-09-17 · **§4.3 收藏归类面板抽为共用组件 + 详情页长按收藏钮入口 + 新建分类重名拦截（功能改动，几何零改动）**：① 新增 `components/FavCategoryPicker.ets` 作单一来源（面板 UI / 勾选互斥 / 新建分类校验；**不碰持久化**，落库交宿主 `onDone`），收藏页原根节点 `.bindSheet` 与 `MovePanelContent` 整体迁入（62% 高 / 遮罩 `#66000000` / 顶部圆角 24 / `ImmMaterial.sheet()` / 无拖拽条逐项不变），「完成」由 `Favorite.applyMove(checked)` 承接；② **详情页新增长按入口**：收藏钮短按行为不变，长按 350ms 弹同一面板（`ThreadDetail.openCategoryPicker`），「完成」走 `applyPickCategory`——未收藏则先按短按同链路收藏、再替换式归类；**下滑 / 点遮罩关闭 = 零副作用**（写库全在 onDone）；③ **重名拦截**：面板内新建、分类管理页新建 / 改名、重命名弹窗三处统一「该分类已存在」（改名排除自身）。`tools/build.ps1` → **BUILD SUCCESSFUL**（39s）；**待真机验收**（详情页长按弹面板并收藏归类、关闭无痕、收藏页移入面板行为与几何逐像素不变、重名提示、手机 / 平板 / 折叠各形态）。
+> 更新：2026-09-18 · **§4.3 收藏归类面板新增常驻搜索框（用户指定「放在面板最顶端」，含面板高度变更）+ 顶端留白对齐左右 + 卡片圆角增大**：用户提出「自定义分类多起来后，希望用搜索快速找到分类并移入」并圈定落点为**面板上沿之上那条横带**（该处原属系统遮罩、应用塞不进内容）→ 方案定「**面板整体加高一条搜索框 + 搜索框置顶**」：① `components/FavCategoryPicker.ets` 面板最顶端插入常驻搜索框（`sys.symbol.magnifyingglass` + `TextInput`，胶囊 40 高、宽 `calc(100% - 32vp)`，与标题行 / 列表同取 `Spacing.lg` 左右外边距；材质与列表条目**同源** `ImmMaterial.cardAction()` + 半透明底 `#B3FFFFFF` / `#B31B1E24`）；② 新增 `@State query` + `filteredRows()`（空串原样返回 → 「未分类恒首位 + 分类顺序」零变化；有词按名称大小写不敏感子串匹配）+ `noMatch()` 空态（列表内插一条 160 高「未找到相关分类」提示，**不替掉整个 List** → 下方常驻「新建分类」入口不被挤掉）；③ `resetCreateState()` 更名 `resetInputs()`（关闭面板一并回收搜索词）；④ **顶端留白 `8 → Spacing.lg`(16)**（同日第二轮，用户真机看图后要求「上间距与左右间距一致、成同心圆观感」）：外层 Column 的 `padding({ top: 8 })` 改为 `Spacing.lg`，与搜索框 / 标题行 / 列表同取左右 `Spacing.lg` → **上 / 左 / 右三边等距**，胶囊圆角（full，40 高 → r20）嵌在面板圆角（r24）内成同心观感；⑤ **面板高度 `62% → 67% → 75%`**（同日两轮，第二轮为用户真机看图后拍板加大）：新增内容净高 ≈ 52vp（框 40 + 与标题行间距 `Spacing.xs` 4 + 顶端留白 +8），远小于档位放大值 → **列表可视区不降反增**，遮罩只剩顶部一条，**高度与留白都是本次的刻意变更而非回归**；⑥ **卡片圆角 `Radius.lg`(16) → 组件内常量 `PICKER_CARD_RADIUS`(20)**（同日第三轮，用户要求「移入分类下面收藏夹卡片的圆角增大，并给出可微调的参数」）：三处卡片（分类条目行 / 新建分类输入行 / 「＋ 新建分类」入口行）改为共用文件级常量 `const PICKER_CARD_RADIUS: number = 20`，**改这一个数即三处同步**（**不引全局 `Radius.lg`**：面板卡片要比全局卡片更饱满且要能随时回调，全局 token 不动以免波及其它页）；取值依据 = 与面板顶部搜索胶囊同值（40 高全圆角 → r20）、与面板自身顶圆角（系统半模态 24）成 24 / 20 / 20 的递减梯度；卡高 76（内容 44 + 上下 padding 16×2）→ 半径上限 38 才变胶囊，20 仍在圆角矩形区间，可调档位 16 / 20 / 24；⑦ 刻意不设 `defaultFocus`（打开面板默认不起键盘，列表浏览不被遮挡）。**遗留（挂真机门）**：面板 **75%** + 键盘 ≈38% 已远超整窗，系统顶起 / 压缩 sheet 时最顶端的搜索框有被顶出屏的风险 —— 复现即回退「搜索框挪到标题行之下 + 高度回调 62%」或「高度退回 67%」（已写入代码注释）。`tools/build.ps1` → **BUILD SUCCESSFUL**；**lint 0**；**待真机验收**。
+> 更新：2026-09-14 · **§4.3 渐显带终版方案（弃整页 DST_IN 遮罩，改 Stack 顶层背景色渐变条）**：Refresh 全宽修复后手机仍缺块（平板正常）→ 判定「整页 DST_IN 遮罩 + blendMode OFFSCREEN」的**离屏层宽度在手机上解析异常**，挂点怎么调都不可靠 → **弃用该方案**：`BottomFadeOverlay`（整页 DST_IN）删除，新增 **`TopFadeBand`**——FavContent Stack 顶层满宽（zIndex 8）**背景色渐变条**（高 132 = TopBar 98 + 分段区 ~34；`Theme.bg` → 透明三段渐变，ThreadList TopFadeBand 成品同款思路；下层是纯背景色故视觉等价渐隐），宽度跟随 Stack（全宽已被页面背景实证），彻底不依赖列表宿主宽度解析；8 处列表上的 `.overlay(BottomFadeOverlay)` + `.blendMode` 全部移除（expandSafeArea / clip 保留）。层级：盖列表内容，低于 EditBar(15) / 兜底胶囊行(13)，槽位顶栏在 Navigation title 层更高；`hitTestBehavior(None)` 不挡交互。`tools/build.ps1` → **BUILD SUCCESSFUL**（31s）；**lint 0**；**待真机复验**（四界面渐显带满宽无缺块、只盖按钮与标题区、暗色模式渐变色同步、点击不被遮挡）。
+> 更新：2026-09-14 · **§4.3 渐显带三次修复（Refresh 显式全宽，缺块真因）**：用户再次截图实证四界面渐显带右缘均有竖直分界线（右侧无渐隐）。真因：四个列表的 `Refresh` 均未挂显式宽度 → 内部 `width('100%')` 相对 Refresh 测量成循环、解析为**内容固有宽** → 遮罩 / 列表不满屏。修复：4 处 `Refresh` 统一补 `.width('100%')`（挂在 Refresh 链上，与 onRefreshing 同层）。**教训**：`Refresh` / `Tabs` 等包裹型容器作滚动列表宿主时必须显式 `width('100%')`，不得依赖百分比子项反向撑宽。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m02s）；**lint 0**。
+> 更新：2026-09-14 · **§4.3 渐显带二次修复（滚动条 + 覆盖区收窄）**：① ForumThreadsView 的 Scroll 丢失 `.scrollBar(BarState.Off)`（改写时被吞）→ 默认滚动条绘制在遮罩之上 → 右缘竖条 + 渐显带「右边缺一块」观感，已补；② `topFadeStop()` 手机原按视口高 20%（≈160vp > 首卡顶 110vp）盖到首卡 → **全设备统一收窄**为 `min(0.20, 132 / 长边)`（只盖顶部按钮 / 标题 + 分段切换区，用户要求），fadeCoverVp 未就绪回退 0.20。`tools/build.ps1` → **BUILD SUCCESSFUL**（56s）；**lint 0**。
+> 更新：2026-09-14 · **§4.3 手机端三处修复（渐显带 / 同步提示间距 / 搜索态回归 List）**：① **同步提示贴卡**——`ListItemGroup` 组内项不吃 List space，header（占位 + 同步提示）与首卡零间距 → `FolderListHeader` / `CategoryListHeader` 根 Column 加 `margin bottom 12` 补偿；② **渐显带漏边 + 盖到内容**——遮罩 / 沉浸挂带 padding 的包裹 Column（真机驳回方案）→ **恢复挂滚动层本身**（padding 同层，与原 List 逐项同口径），两个点开列表多列分支落实；③ **搜索态手机档回归 List 单列**（原 WaterFlow 单列属虚拟滚动容器，同有 floor-vanish 风险 + 手机零回归红线），多列走 Scroll 全量渲染。**挂点纪律（新增）**：渐显遮罩 / blendMode / expandSafeArea / padding 必须与滚动容器同层，禁止再上移到外层包裹容器。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m17s）；**lint 0**。
+> 更新：2026-09-14 · **§4.3 方案四入口补充：长按分类卡唤起排序面板**：用户要求平板下长按自定义分类卡也能触发排序 → 手势挂**主列表多列分支的 ListItem**（`LongPressGesture` 350ms → `openCategorySortPanel()`；不挂卡片本体——手机单列 editMode 长按拖拽会与卡片手势抢事件、面板内长按须留给拖拽）；抽出共用入口方法 `openCategorySortPanel()`（切 Custom + 持久化 + rebuild + Haptic + 开面板），排序菜单「自定义排序」与长按两入口共用；未分类卡与面板内不启用手势。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m06s）；**lint 0**。
+> 更新：2026-09-14 · **§4.3 Scroll 改造两处残留修复**：① 自定义分类点开列表多列分支改 Scroll 时**包裹 Column 的修饰链被替换丢失**（padding / 遮罩 / 沉浸全无）→ 卡片贴屏幕边缘 → 补回 `width/layoutWeight/padding(lg)/clip(false)/expandSafeArea/overlay/blendMode`；② 吧分类点开列表出现**双 98 占位**（包裹 Column 旧占位 + Scroll 内新占位）→ 顶部留空翻倍 → 删外层旧占位（Scroll 内保留）。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m09s）；**lint 0**。
+> 更新：2026-09-14 · **§4.3 floor-vanish 同源问题修复（两个帖子列表 WaterFlow → Scroll 全量渲染）**：用户真机反馈吧分类点开列表与自定义分类点开列表都出现 `《帖子楼层与信息流渲染架构》§二十` 记录的「卡片整层消失」——`WaterFlow` 与 `List` 同属虚拟滚动容器，在「`clip(false)` + `expandSafeArea` 沉浸 + 底部悬浮 Tab」场景下视口剔除错位（文档已实证与懒加载无关、换 Scroll 全量渲染必然绕过）。按文档结论修复：两列表多列分支 `WaterFlow` → **`Scroll` + `Column` 全量渲染 + 「列内独立堆叠」分桶**（`PostColumnsBlock`：`i % 列数` 轮转 + 滞回最短列补位，阈值 240，方案 B 与 §4.9 ThreadDetail 同款；估算器 = 标题 ≤2 行 + 摘要 ≤3 行 + 基线）；`CategoryThreadsView` 分页改 **`Scroll.onReachEnd`** 驱动（文档 §5：全量渲染下懒回收哨兵失效）；顶部 98 让位 / 底部 90 占位 / loadingMore 回归滚动内容内（全量渲染无「占 1 格」问题），遮罩 / 沉浸挂包裹 Column 不变；前缀稳定分桶翻页不跳位。**容器分叉终版**：等高收藏夹列表 = `List + lanes`；可变高帖子列表（吧收藏 / 分类内 / 搜索态）= `Scroll + 列内独立堆叠`。手机档原 List 单列不变。`tools/build.ps1` → **BUILD SUCCESSFUL**（59s）；**lint 0**；**待真机复验**（滚到底不再整层消失、多列无行内留白、翻页不跳位、拖拽面板不受影响、手机单列回归）。
+> 更新：2026-09-14 · **§4.3 改动六 B 二次更正 + 落地（分类内帖子列表改瀑布流）**：用户核实分类内帖子（`PostCard`）高度同样不一致 → 多列分支由 `lanes` 改 **`WaterFlow`**（与 ForumThreadsView 同口径：让位 / 占位移出流、空态替换整流、遮罩挂包裹 Column、`onReachEnd` 留在流上）。**连带**：`editMode / onItemDragStart` 拖拽 API 为 List 专有、WaterFlow 不支持 → 帖子自定义排序**收进半屏排序面板**（方案四同款）：面板按当前视图分流（`selectedCategoryId` 空 = 分类卡 / 非空 = 帖子，单列 `List` 长按拖拽 + `ThreadDragPreview`，`prepend=1` + 独立 `panelThreadScroller`）；**打开面板即切 Custom**（与手机点该项语义一致，且面板内 PostCard 长按让位于拖拽）。手机档不变。`tools/build.ps1` → **BUILD SUCCESSFUL**（60s）；**lint 0**。
+> 更新：2026-09-14 · **§4.3 真机第三处修复（点开列表渐显带 / 底部沉浸）**：`BottomFadeOverlay` 是整页 DST_IN 透明度遮罩（顶部 `topFadeStop()` 以上渐隐）——原挂 List 时首子项是 98 让位占位 → 渐隐只吃占位区；换 `WaterFlow` 后遮罩误挂流上、首项变卡片 → 渐隐盖到第一行卡 + 底部让位区失去渐隐露出硬边。修复：`overlay(BottomFadeOverlay)` / `blendMode(SRC_OVER, OFFSCREEN)` / `expandSafeArea` 从 `WaterFlow` 上移到包裹 `Column`（其首尾正是顶部 98 让位与底部 90 占位 → 渐隐带与让位区重新对齐），点开列表与搜索态两处同改。`tools/build.ps1` → **BUILD SUCCESSFUL**（58s）；**lint 0**。
+> 更新：2026-09-14 · **§4.3 真机两处修复（落地当日）**：① **卡片行距贴紧**——`List({ space })` 不作用于 `ListItemGroup` 组内项，收组后行距全丢（手机档同受影响）→ 三处组体（收藏夹 / 自定义分类 / 分类内帖子）卡片 `ListItem` 加 `margin({ bottom: Spacing.md })` 补回等值行距；② **自定义分类"没适配"**——新建卡 / 未分类卡原在通栏 header（恒整行），0 自定义分类时整页只见两张整行卡 → 移进组体参与 lanes 分列，header 只留占位 / 同步提示。`tools/build.ps1` → **BUILD SUCCESSFUL**（59s）；**lint 0**。
+> 更新：2026-09-14 · **§4.3 收藏页平板适配开工落地（改动一~七全部完成，构建通过、待真机验收）**：① 胶囊平板左对齐（两处同步）；② 收藏夹列表 `lanes(3/4)` + `ListItemGroup` 收纳通栏项；③ 点开的帖子列表 `WaterFlow`（3/4 列、通栏项移出流、无 sections）；④ 形态基础设施（`favColumns()` 竖 3 横 4 / 首帧初值 / onAreaChange）；⑤ 搜索框内嵌返回钮（两处）+ 搜索态 `WaterFlow`；⑥ **拖拽方案四落地**：回调抽共享方法参数化（prepend / Scroller），平板主列表多列浏览无拖拽，**半屏排序面板**（`bindSheet` + `ImmMaterial.sheet()`，面板内单列复用拖拽状态机、长按保留、入口不变），`CategoryThreadsView` 多列 lanes 拖拽保留（索引基准组内 0 起）；壳由讨论时的 `CustomDialog` 更正为 `bindSheet`（§6.8 实证半模态为官方 A 档槽位）；⑦ 弹窗六处 `dialogCardWidth()` 封顶 400。§6.2 留痕（A 有 2 处已规避；B/C/D 无）。`tools/build.ps1` → **BUILD SUCCESSFUL**（31s）；**lint 0**；**待真机验收**（平板竖 3 横 4 四个列表 + 胶囊左对齐 + 弹窗不拉伸 + 面板长按拖拽 + 搜索框对齐 + 手机逐像素回归 + 折叠屏展开↔折叠）。
+> 更新：2026-09-14 · **§4.3 容器二次更正（更新文档，不开工）**：用户复核发现**收藏夹点开后的列表卡片高度不一致**（`PostCard` 高度随文本行数可变，首轮「宽度和高度都一致」的判断不成立）→ 改动三由 `lanes` **二次更正为 `WaterFlow` 瀑布流**；收藏夹列表（`FolderCard` 等高 80）维持 `lanes` 不变 → 两列表容器**有意分叉**（等高 `lanes` / 可变高 `WaterFlow`）。执行要点 4 条：通栏项（顶部 98 让位 / 底部 90 占位）移出流 + 空态替换整流；流内仅帖子一种格子**无需 `sections`**（§4.9/4.10 段计数竞态坑天然规避）；`PostCard` 无宫格区无 Grid 高度坑；无 scroller / `onReachEnd` / 分页零牵动。§6.2 留痕（A 有 1 处已规避；B/C/D 无）。**代码未改**。
+> 更新：2026-09-14 · **§4.3 收藏页全量拍板转「已确认」（更新文档，不开工）**：用户拍板 4 项——① **列数竖 3 / 横 4**（收藏夹列表 / 点开的帖子列表 / 搜索态同口径，原「竖 2 / 横 3」作废）；② 容器（**同日二次更正**：收藏夹列表 `List + lanes`、点开的帖子列表 `WaterFlow` 瀑布流，见上条）；③ **拖拽采用方案四**（排序收进半屏 CustomDialog 面板：入口不变、面板内单列复用现有拖拽状态机 → 长按保留 + `ImmMaterial.dialog()` 沉浸光感 + 零重写；宽 `min(屏宽−48, 520)` / 高约 60% 屏；方案一 / 三出局留档）；④ **弹窗不拉伸**：六处 `dialogCardWidth()` 封顶 T-H 同款 `max(200, min(400, 屏宽−48))`，手机档 312 < 400 逐像素不变。§4.3 全部相关小节 + §三 第 3 项转「已确认」；§6.2 七步自检留痕。**代码未改，待开工**。
+> 更新：2026-09-14 · **§4.3 收藏页增量讨论并入（更新文档，不开工）**：① 改动六拖拽候选新增**方案四**——排序收进**半屏 CustomDialog 面板**（入口不变：平板档点排序菜单「自定义排序」= 开面板；面板内**单列 `List` 完整复用现有拖拽状态机** → 长按触发与手机逐像素一致、拖拽零重写；宽 `min(屏宽−48, 520)` / 高约 60% 屏 / `ImmMaterial.dialog()` **官方沉浸光感成立**〔CustomDialog 是官方认可弹窗宿主，`bindSheet` 非官方槽位、页面自绘浮层 `out of scope` 均排除〕；主列表多列纯浏览、长按回归置顶语义），候选一 / 三 / 四留档待拍板；② 增量讨论 4 条：弹窗六处 `dialogCardWidth()` 封顶顺带项（T-H 同款）/ 帖子卡多列容器补「列内独立堆叠 + 方案 B 分桶」备选（默认仍推 `lanes`）/ 骨架屏 `columns` 默认 1 红线 / 拖拽常数 80/92 脆弱点备忘；§6.2 七步自检留痕（A/B/C/D 全无）。**代码未改**。
+> 更新：2026-09-14 · **§4.9 / §4.10 回复区多列「列均衡」分桶（方案 B：带滞回的最短列）**：用户真机反馈「连续一列短卡 / 一列长卡时某一列被拉得特别长」，要求空位自动补位但**看上去遵从顺序**。原先轮转分桶（`i % 列数`）只保序不看高度 → 列尾差无界。改为**带滞回的最短列**：默认照常轮转（保序观感），仅当轮转目标列与最短列的**估算高差 > 240vp**（≈一张短卡高，`DETAIL_COL_BALANCE_THRESHOLD` / `SUBPOST_COL_BALANCE_THRESHOLD`）才改投最短列补位 → 小波动不乱序、失衡被钳回一卡以内。高度为**确定性估算**（正文行数×行高 + 图片宫格显式总高 + 楼中楼条 + 常数底数 128/96，同步可算、无测量循环，常数误差在列高差中抵消）；分桶为**前缀稳定贪心**：翻页追加从头重算、旧卡落列不变（不跳位），楼层 / 楼中楼定位 id 随卡走零改动。改动仅 `floorColumnsData()` / `commentColumnsData()` 两函数 + 各一估算器 + 阈值常量；单列档 / 定位 / 高亮 / 分页零改动。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m02s）；**lint 0**；**待真机复验**（长列被补位填平、横向楼层号基本递增、翻页加载不跳位、手机单列逐像素不变）。
+> 更新：2026-09-14 · **§4.9 平板底栏宽度加倍（592vp，跳转框跟随拉伸）**：用户要求「平板下帖子详细页底栏在现有基础宽一倍，里面跳转框也一起跟着拉伸，正序 / 只看全部按钮跟着调整保持与底栏左对齐」→ **单点改动** `dockPillWidth()` 平板档封顶 `DETAIL_DOCK_MAX_WIDTH(296)` → **`DETAIL_DOCK_TABLET_WIDTH`(592 = 296 × 2)**；手机档保持原「屏宽 − 64」公式逐像素不变（教训红线：平板档封顶值严禁作用于手机档）。**自动跟随链（无需额外改动）**：① 官方岛 barWidth 三档 = dockPillWidth() → 岛宽 592；② 岛内跳转框（原回复框）`layoutWeight(1)` 随岛宽自动拉伸；③ 排序壳左缘公式 `(currentWidth − dockPillWidth())/2 − 16` 自动跟随新宽度 → 与岛左对齐（-16 真机微调项保留，如宽度变化后有偏差只调该值）。**跳转框内部注意**：岛宽 592 下「跳转到官方贴吧」胶囊被拉长属预期（用户点名要拉伸）；文案截断情况同步复查。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m03s）；**lint 0**；**待真机复验**（平板底栏 592 居中、跳转框拉伸无裁切、排序胶囊与底栏左缘对齐、手机底栏 329 逐像素不变）。
+> 更新：2026-09-13 · **字号调节平板不生效修复（fontTick 全局广播，darkTick 同款模式）**：用户真机反馈平板上「设置-个性化-字体大小调节无法生效」，现象定位（用户确认）= **字号设置页内预览正常变化，返回后其他页面文字压根没变** → 根因 = 常驻 Tab 页处于挂载态，字号页覆盖期间 `@StorageLink('fontScale')` 虽同步了状态但**离屏缓存不重绘**（FontSizePage 注释自证的工程已知问题；Tab 页是 @Component 无 onPageShow，FontSizePage 靠自增 fontSizeTick 绕过而 Tab 页没有等价机制；darkTick 深色有广播、字号没有）。**修复 = fontTick 全局广播**：① `FontSizePage` 三处字号写入（selectLevel + 两处 pan）同步自增 `AppStorage 'fontTick'`；② 宿主 `Index.onPageShow` 返回时也自增 fontTick（覆盖"返回瞬间刷新当前 Tab"）；③ 五个常驻 Tab 页（HomeTab / ForumsTab / FavoriteTab / MessagesTab / MineTab）各加 `@StorageLink('fontTick') @Watch('onFontTick')`，回调显式回写 `this.fontScale = AppStorage.get('fontScale')` → 触发本页全部 `fs(x, fontScale)` 依赖刷新。**顺手修复**：FontSizePage `selectLevel`（点击圆点）此前只写 AppStorage 不经 FontSizeManager.setLevel → **不持久化、重启丢档**，已补。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m02s）；**lint 0**；**待真机复验**（平板调字号返回后五 Tab 页字体立即生效；切 Tab 后其他页也生效；重启后档位保持；手机行为不变）。
+> 更新：2026-09-13 · **§4.9 岛壳解耦方案已回退（用户拍板：底栏保持居中）**：「平板横屏岛 / 排序壳与帖子卡左对齐」的岛壳解耦方案（内容层移出 Tabs + `FloatingIslandOnly` 纯岛壳 + 排序壳左缘 16）已按用户要求**整体回退**——底栏岛恢复**居中**于屏幕（官方沉浸材质不变），排序壳恢复公式定位 `-16`（横屏分栏修正，回撤至解耦前的值）。`FloatingIslandOnly` 死代码已删除。**经验留存**：官方岛水平定位可行路径 = 「内容层移出 Tabs + 空 TabContent 岛壳跟随容器」（本轮已实现并构建通过，被产品决策回退而非技术失败），将来若要岛靠左 / 靠右可按此复刻。当前底栏 / 排序壳状态 = 解耦前（宽度分档 296/329 + 补偿 8 两端统一 + 横屏垂直呼吸 14 + 排序壳 -16）。
+> 更新：2026-09-13 · **§4.9 平板横屏：底栏岛 / 排序壳与帖子卡左对齐（岛壳解耦）**〔**已回退，见上一条**〕：用户要求平板横屏下底栏与排序按钮跟帖子卡片左对齐 → **根因 = 官方岛恒居中于其 Tabs**（barFloatingStyle 无水平偏移字段，web 查证），而原结构里 Tabs 全宽且**内容层装在 Tabs 的 TabContent 内** → 岛无法水平定位。**解法 = 平板把内容层移出官方岛**（`materialSupported && isWideFormDevice` 分支）：① `ContentLayer` 直放 Stack（与兜底路径同构，沉浸属性由内部自持）；② 新增 `FloatingIslandOnly()` —— **空 TabContent + tabBar + floatingStyle** 的纯岛壳（SortPillShell 已验证「空 TabContent + tabBar」模式可行；floatingStyle 悬浮条视觉与 TabContent 内容无关），属性与 ImmersiveDockShell 逐项一致（barHeight 66 / barBottomMargin 30+nudge / systemMaterial，无 barOverlap——TabContent 空时无布局作用）、height 固定 66；③ 岛壳装进对齐容器：横屏（splitMode）宽 = `dockPillWidth() + Spacing.lg×2` → 岛居中其中 → **岛左缘 = 16 = 帖子卡左缘**；竖屏宽 100% → 岛居中 = 原观感；④ 排序壳横屏左缘同步 = `Spacing.lg`（与岛 / 帖子卡对齐），竖屏 / 手机维持公式（手机 32 逐像素不变）；横屏垂直呼吸 14 保留。**手机分支（`materialSupported && !isWideFormDevice`）原结构零变化**；官方沉浸材质（systemMaterial）完整保留。`tools/build.ps1` → **BUILD SUCCESSFUL**（30s）；**lint 0**；**待真机复验**（平板横屏：岛 / 排序 / 帖子卡三者左缘对齐于 16；平板竖屏：岛居中如常；**空 TabContent + floatingStyle 的官方材质是否正常渲染**〔关键验证项〕；手机零变化）。
+> 更新：2026-09-13 · **§4.10 楼中楼横屏分栏：左栏父楼层卡与右栏第一排卡片顶对齐（同 §4.9 幽灵占位）**：楼中楼页与帖子详情页同款处理 —— 左栏（`scrollerLeft`）首项加 `ReplyHeaderGhost()` 幽灵表头占位（与本页真表头「N 条楼中楼回复」**同几何**：15 号 bold + padding top 4 / bottom 0，随字号缩放同步），左栏 Column 改 `Column({ space: Spacing.sm })`（本页间距语言 8）与右栏同构 → 父楼层卡顶 ≡ 右栏第一排回复卡顶。仅横屏分栏分支，竖屏 / 手机零变化。`tools/build.ps1` → **BUILD SUCCESSFUL**（55s）；**lint 0**；**待真机复验**。
+> 更新：2026-09-13 · **§4.9 横屏分栏：左栏主楼卡与右栏第一排卡片顶对齐**：用户真机反馈平板横屏下两者顶部错位 → 根因 = 右栏第一排卡片上方有「回复 N 条」表头（≈26vp，随字号缩放）+ `space 12`，左栏主楼卡直接顶格 → 主楼卡顶比右栏卡片顶高约一截。**修复 = 左栏（`scrollerLeft`）首项加「幽灵表头占位」`ReplyHeaderGhost()`**：与 `ReplySectionHeader` **同几何**的透明占位行（结构 / 字号 16 / padding 逐项一致，仅文字为空格 → 撑高等高、字号缩放自动同步），左栏 Column 改 `Column({ space: Spacing.md })` 与右栏同构 → 主楼卡顶 ≡ 右栏第一排卡片顶。仅横屏分栏分支（左栏），竖屏 / 手机零变化。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m03s）；**lint 0**；**待真机复验**（平板横屏两栏首排顶部对齐、字号放大后仍同步、竖屏手机不变）。
+> 更新：2026-09-13 · **§4.9 平板横屏排序壳左移修正（对齐底栏最左侧）**：用户真机对比（横屏偏右 / 竖屏正常）→ 撤销「同宽盒居中」结构（横屏下仍有偏差），简化回**公式定位 + 横屏实测左移修正**：`SortPillShell` 外层 Row 恢复 `justifyContent(Start)` + `padding.left = max(0, (currentWidth − 底栏宽)/2 − (splitMode ? 28 : 0))` —— 横屏分栏下官方岛视觉左缘与公式值存在系统级偏差（真机实测壳偏右 ≈26vp），额外左移 **28vp**；竖屏 / 手机不修正（手机 32 逐像素不变）。**28 为真机微调项**（注释已标注：偏差变化时只调这一个值）。垂直呼吸维持横屏 +14。`tools/build.ps1` → **BUILD SUCCESSFUL**（58s）；**lint 0**；**待真机复验**（平板横屏排序胶囊左缘与底栏最左对齐、竖屏与手机不变；若 28 不够 / 过头，报一个大概差值即可单点微调）。
+> 更新：2026-09-13 · **§4.9 排序壳与底栏对齐改「同宽盒锚定」+ 横屏垂直呼吸**〔**已撤销，见上一条**〕：用户真机反馈平板横屏「正序 / 只看全部与底栏贴在一起、且没跟底栏左对齐」（竖屏正常）→ ① **水平**：原「`(屏宽 − 底栏宽) / 2` padding 公式」依赖 currentWidth 与官方岛内边距的假设，横屏下出现 ~10vp 级偏差；改为**结构性同源锚定** —— `SortPillShell` 外层全宽 Row `justifyContent(Center)` 居中一个**与岛同宽（`dockPillWidth()`）的盒子**，官方岛（barWidth 同值）同样由系统居中 → **盒与岛完全同位**，壳在盒内 `Start`（左对齐）→ **壳左缘 ≡ 岛左缘**，任意屏宽 / 横竖屏自动成立；手机档盒宽 = 手机「屏宽 − 64」居中 → 壳左缘 32 与原公式一致 → **逐像素不变**。② **垂直**：横屏分栏（`splitMode()`）下排序行 margin bottom 追加 **14vp 呼吸**（96 → 110），竖屏 / 手机维持 96。`tools/build.ps1` → **BUILD SUCCESSFUL**（54s）；**lint 0**；**待真机复验**（平板横屏排序胶囊左缘与底栏左缘对齐、与底栏间距有呼吸感、竖屏与手机不变）。
+> 更新：2026-09-13 · **§4.9 自绘方案已回退（用户要求保留官方沉浸材质）+ 悬浮条首帧重排触发**：用户明确「不考虑自绘方案，改回官方沉浸材质」→ 已撤销 `materialSupported && !isWideFormDevice` 分档，恢复无条件官方岛。首帧不齐的修复改用**「模拟旋转重排」**：旋转之所以能修好首帧不齐，本质是布局参数变化触发了系统对悬浮条的重排 → 应用层等效复刻：新增 `@State dockNudge`，`aboutToAppear` 后 300ms 置 1，令 `barFloatingStyle.barBottomMargin` 产生一次 **0.5vp 微变**（30 → 30.5，视觉不可察）→ 触发系统重排 → 槽内内容对齐。手机同样 nudge 一次（0.5vp 无感）。`tools/build.ps1` → **BUILD SUCCESSFUL**（25s）；**lint 0**；**待真机复验**（平板首帧进入 ≤300ms 内底栏自动对齐〔可能有一瞬不齐后跳正〕、旋转后仍正常、手机底栏无感变化）。**若 0.5vp 微变不足以触发重排**（旋转的重排可能由窗口尺寸变化驱动而非 margin），备选：改触发 `barHeight` 微变 / 延后 Tabs 挂载时机 / 提官方工单。
+> 更新：2026-09-13 · **§4.9 平板底栏切换自绘兜底路径（绕开官方悬浮岛槽位首帧时序问题）**〔**已回退，用户要求保留官方沉浸材质**〕：用户反馈「还是一样」（`FloatingDock` 加 `justifyContent(Center)` 兜底无效）→ 判定问题在**官方 Tabs 悬浮条组件内部的槽位布局时序**（首帧槽内内容不随岛视觉居中，旋转触发系统重排才正常；应用层两次兜底——岛内内容居中声明、槽内容居中——均无法触达官方组件内部布局）。**决策 = 平板 / 大屏形态（`isWideFormDevice`）底栏改走自绘兜底路径**：`DetailRoot` 分支条件 `materialSupported` → `materialSupported && !isWideFormDevice`，平板走 `ContentLayer + BottomDock`（纯手写：`CommentBar(false)` 玻璃大胶囊 296 居中 + `ReplyControls` 同宽左缘对齐 + 补偿 8，几何完全可控、无官方组件玄学）；**手机维持官方岛**（`materialSupported && !isWideFormDevice`）零变化。**取舍（须知）**：平板底栏玻璃从官方沉浸材质变为自绘 `segGlass` + `backgroundBlurStyle(Regular)` 真磨砂（观感略异但同一套设计语言，收藏页等自绘路径同款）；官方 Navigation 标题栏槽位（顶部）平板**保留**不受影响。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m02s）；**lint 0**；**待真机复验**（平板首帧横竖屏底栏内容居中协调、无裁切；手机底栏官方岛不变）。
+> 更新：2026-09-13 · **§4.9 底栏首帧不齐（旋转后才正常）修复**〔**已被下一条的自绘方案取代**〕：用户真机反馈平板「**第一次点进去**底栏内容不齐，旋转一下就正常」→ 根因 = 官方悬浮条槽位的**首帧布局时序**：槽高可能被系统临时算大（含安全区等），而 `FloatingDock` 内容 Column 默认主轴 `Start`（顶对齐）→ 内容 Row(66) 顶在槽顶、岛视觉胶囊居中于槽 → 内容整体偏上；点赞/收藏/发送（42 高）与跳转胶囊（46 高）偏移量随高度略异 → 视觉"参差不齐"；旋转触发官方岛重排、槽高算准（=66）后 Start 与居中等价 → 恢复正常。**修复 = `FloatingDock` Column 加 `.justifyContent(FlexAlign.Center)`**：无论槽首帧多高，内容 Row(66) 始终居中于槽、与官方岛视觉胶囊（同样居中于槽）**永远重合**，首帧即正确；槽高正常（=66）时与顶对齐等价 → **手机零变化**。`tools/build.ps1` → **BUILD SUCCESSFUL**（51s）；**lint 0**；**待真机复验**（平板首帧进入横竖屏底栏内容即居中、旋转后仍正常、手机首帧与旋转后不变）。
+> 更新：2026-09-13 · **§4.9 底栏垂直补偿撤销分档、恢复两端统一（平板偏上复现）**：用户真机反馈平板（横竖屏）底栏内「点赞 / 收藏 / 跳转 / 发送明显没中心对齐」→ 根因 = 上一轮按指示做的「补偿仅平板移除」让**官方悬浮岛的系统留白（上多下少，与形态无关——同一系统组件）在平板原样复现**：内容整体偏上，且各元素高度不同（42/46/42）偏移量略异 → 视觉"参差不齐"。**修正 = 补偿恢复两端统一 `bottom: 8`**（内容区上移 4vp 贴合官方岛视觉中心）；手机档本就是 8 → **零变化**。**判断链复盘**：当初分档的动机（"手机被改"）实为底栏宽度收窄（已单独修正），补偿共用本身无辜——**先定位真根因再决定是否分档，不要把无辜的共用样式一并差异化**。`tools/build.ps1` → **BUILD SUCCESSFUL**（25s）；**lint 0**；**待真机复验**（平板底栏内容垂直居中协调、手机底栏不变）。
+> 更新：2026-09-13 · **§4.9 手机底栏宽度收窄 —— 根因修正（「手机基线 360」假设错误）**：用户真机对比截图证实手机底栏变窄 → 根因 = 封顶 296 基于「手机屏宽 = 360」的**错误假设**；用户手机为 393vp 类主流机型，改造前 `calc(100% − 64vp)` / 「屏宽 − 64」= **329**，被写死的 296 上限**实实在在砍掉 33vp**（git diff 核对：代码改动本身如记录，错在假设不在实现）。**修正 = 封顶改形态分档**：`dockPillWidth()` 手机（`!isWideFormDevice`，含横屏 / 分屏 / 窄窗）保持原「屏宽 − 64」（下限 240）**逐像素回到改造前**；仅平板 / 大屏形态封顶 `DETAIL_DOCK_MAX_WIDTH`(296) 防通栏。消费方（官方岛 barWidth / 兜底 `CommentBar(false)` / `ReplyControls` / `SortPillShell` 定位）全部经此单点一次生效；`SortPillShell` 的动态左缘在手机档自动回到 `(屏宽−329)/2`… 即原 32（公式与原写死值在手机档恒等）。**教训（二次强化，升级为红线）：「手机基线」类写死值一律不得作用于手机档 —— 屏宽存在 360 / 393 / 384 等多档，任何针对手机的宽度收敛都必须以「屏宽 − 常数」原式保留，差异化只走 `isWideFormDevice` 闸门。**`tools/build.ps1` → **BUILD SUCCESSFUL**（26s）；**lint 0**；**待真机复验**（手机底栏恢复 329 宽与旧截图一致、平板底栏仍 296 居中不拉伸）。
+> 更新：2026-09-13 · **§4.9 底栏垂直补偿形态分档（手机恢复原样）**：按用户指示把「垂直居中补偿」做成**仅平板生效** —— island Row padding 改为 `bottom: isWideFormDevice ? 0 : 8`：**手机恢复原补偿**（bottom 8，逐像素回到本轮改动前），**平板（大屏形态）无补偿**、内容由 `alignItems(Center)` 绝对居中于岛的 Y 轴几何中线。同时完成**手机底栏宽度核查**：`dockPillWidth()` / 兜底 `CommentBar(false)` / 兜底 `ReplyControls` / `SortPillShell` 左缘四项在手机档（360）改造前后数值全部为 296 / 32 —— **宽度从未被改**（所有封顶都以手机基线 296 为上限、手机恰好命中不生效）；用户感知的"手机变了"实为 padding 补偿移除导致的内容位置变化，本次分档后手机完整复原。**教训强化：共用样式差异化必须走形态闸门（isWideFormDevice），不得默认共用后事后补救。** `tools/build.ps1` → **BUILD SUCCESSFUL**（1m02s）；**lint 0**；**待真机复验**（手机底栏与改动前逐像素一致〔含内容位置〕、平板底栏内容居中于岛中线）。
+> 更新：2026-09-13 · **§4.9 底栏岛内内容 Y 轴中线对齐**：用户真机反馈底栏内部内容不在岛的中线上 → 根因 = 历史遗留的「垂直居中补偿」（`padding({ top: 0, bottom: 8 })`，当初为贴官方悬浮胶囊「系统留白上多下少」的视觉中心而调）把内容区压成 58 高并**整体上移 4vp** → 内容不在岛的几何中线。**移除该补偿**（padding 只留左右 0），内容在 66 高 Row 内由 `alignItems(Center)` 绝对居中。**⚠️ 此样式为官方岛路径共用（手机 / 平板同一份）→ 两端同时回正中线**（手机底栏内容会下移 4vp 回中线；与上一次「平板改动波及手机」性质不同——这是用户点名的对齐修正，两端同一问题同一修法，已在汇报中明示）。`tools/build.ps1` → **BUILD SUCCESSFUL**（54s）；**lint 0**；**待真机复验**（平板底栏内容是否居中于岛中线、手机底栏同步回正后观感是否可接受〔若官方岛材质留白导致视觉仍偏，再按需微调并形态分档〕）。
+> 更新：2026-09-13 · **§4.9 底栏岛内内容限宽改动 —— 已回退（用户驳回）**：该改动把 `CommentBar(true)`（官方岛路径）内容 Row 由 `.width('100%')` 改为 `.width(dockPillWidth() − 16)`，本意为修「跳转胶囊 / 发送钮被岛缘裁切」。**回退原因 = 破坏手机零回归**：`dockPillWidth()` 在手机档即 296 → 减 16 后手机底栏内容宽由「全屏 100%」变成 280，手机布局被改动（用户明确驳回）。同批的 chevron `.flexShrink(0)` 一并回退。**教训（务必记住）：凡以 `dockPillWidth()` 一类「手机档也有值」的量为基准做减法，都会波及手机 → 平板专属限宽必须走形态闸门或只在多列/大屏分支内生效。** 当前底栏状态回退到「封顶 296 居中 + 岛内内容 width('100%')」。
+> 更新：2026-09-13 · **§4.9 底栏岛内内容裁切修复（排版对齐手机）**〔**已回退，见上一条**〕：用户反馈平板下「跳转」胶囊 / 发送钮被岛缘裁切 → **根因 = `barFloatingStyle.barWidth` 只决定「岛」的视觉宽度，tabBar 槽位内内容的布局宽仍是全屏** —— `CommentBar(true)` 原 `.width('100%')` 按全屏铺开，超出居中的 296 岛 → 两侧溢出被裁。修复：岛内 Row 宽度改为 **`dockPillWidth() − 16`**（扣除宿主 `FloatingDock` Column 的左右 padding 8×8），宿主 Column 默认交叉轴居中 → 内容与岛**精确重合**；「跳转」胶囊 `layoutWeight(1)` + 既有省略号在 296 内自适应（排版与手机一致）；顺带给跳转 chevron 补 `.flexShrink(0)` 防压缩。`tools/build.ps1` → **BUILD SUCCESSFUL**（52s）；**lint 0**；**待真机复验**（平板底栏内跳转框 / 蓝色发送钮完整在岛内、内容分布与手机一致、手机档逐像素不变〔手机 296−16=280 内布局微变需复核〕）。
+> 更新：2026-09-13 · **§4.9 排序胶囊随居中底栏对齐 + 岛内内容居中**：底栏封顶 296 居中后，排序胶囊（正序/只看全部）原钉死左缘 32 会与居中的底栏"分离" → ① 官方壳路径 `SortPillShell` 定位 `padding.left` 由写死 32 改为**动态 `(屏宽 − 底栏宽) / 2`**（排序壳左缘 = 底栏左缘，同一条竖线；手机档 (360−296)/2 = 32 **逐像素不变**）；② 兜底路径 `ReplyControls` 宽度 `calc(100% − 64vp)` → **`dockPillWidth()`**（与评论条同宽同左缘，父 `BottomDock` 的 `align(Bottom)` 使两行左缘天然对齐）；③ 官方岛内 `CommentBar(true)` Row 显式声明 `justifyContent(Center)` + `alignItems(Center)`（岛宽 296 内内容分布与手机同构：固定宽钮 + 跳转胶囊 `layoutWeight(1)` 撑满）。`tools/build.ps1` → **BUILD SUCCESSFUL**（1m07s）；**lint 0**；**待真机复验**（平板下排序胶囊左缘是否与底栏左缘对齐、底栏内容是否与手机同观感、手机档逐像素不变）。
+> 更新：2026-09-13 · **§4.9 底栏不拉伸（保持手机宽度并居中）**：用户反馈平板下底部悬浮栏被拉成通栏 → 两处宽度来源同时封顶到**手机基线 296vp**（新增 `DETAIL_DOCK_MAX_WIDTH = 296`，= 手机 360 − 64）：① 官方悬浮岛 `dockPillWidth()` 原为「屏宽 − 64」（1024 下 960vp）→ 改为 `min(屏宽−64, 296)`（下限 240 保留），`barFloatingStyle.barWidth` 三档全部走它；② 兜底路径 `CommentBar(false)` 原 `.width('calc(100% - 64vp)')` → 改 `.width(this.dockPillWidth())`，父 `BottomDock` 的 `Column.align(Alignment.Bottom)` 使固定宽子项天然**水平居中**（官方悬浮条由 barWidth 决定宽、官方居中）。**手机档 360 − 64 = 296 恰好等于上限 → 逐像素不变**。`tools/build.ps1` → **BUILD SUCCESSFUL**（52s）；**lint 0**；**待真机复验**（平板下底栏是否为 296 宽且居中、官方悬浮岛是否居中〔若偏左需另加居中处理〕、排序胶囊与底栏的左右对齐关系是否可接受）。
+> 更新：2026-09-13 · **§4.9 / §4.10 内容少时被垂直居中修复（Scroll 小内容默认居中）**：用户真机反馈「竖屏内容少时主楼悬在页面中部、上方大片空白；回复多时正常自上而下」→ 根因 = **`Scroll` 对「小于视口的内容」默认垂直居中**（「列内独立堆叠」改造重写竖屏分支时引入；内容超出视口时该行为不显现）。**`Scroll` 没有 `alignment` 属性**（写成 `.alignment(Alignment.Top)` 会报 `Property 'alignment' does not exist on type 'ScrollAttribute'`）→ 正确写法 = 给 Scroll 的**内层 Column** 加 `.constraintSize({ minHeight: '100%' })`：列恒占满视口高、Column 默认主轴 Start → 内容自上而下；内容多时 minHeight 不生效、滚动照常。两页共 **6 处** Scroll 全部补齐（ThreadDetail 竖屏 / 横屏左栏 / 横屏右栏 + SubPostDetail 同三处）。`tools/build.ps1` → **BUILD SUCCESSFUL**（52s）；**lint 0**；**待真机复验**（内容少的帖子 / 楼中楼主楼是否顶在顶栏让位之下、横屏两栏内容少时是否各自顶对齐、内容多时滚动正常）。
+> 更新：2026-09-13 · **§4.9 / §4.10 横竖屏切换二次优化（消除"闪一下"）**：首版把 `contentOpacity` **瞬间归零**再淡入，那「内容啪地消失」的一帧正是用户新反馈的闪烁；且重建本身同步完成，并不需要提前隐藏。改为**三段全动画、无瞬间跳变**（`applySplitSwitch()`）：① `animateTo` 淡出 100ms（渐变非瞬变）→ ② `onFinish` 里才写 `isSplit`（结构切换与全量重建发生在内容不可见期，用户看不见）→ ③ 淡入 160ms。`isSplit` 的 `@Watch` 相应移除（改由该方法手动驱动）；未就绪（首屏 / 无数据）直接切、不参与动画，避开首屏 fadeIn。`tools/build.ps1` → **BUILD SUCCESSFUL**（53s）；**lint 0**；**待真机复验**（切换是否"暗一下再亮起"的柔和过渡、无空白帧闪烁、快速连转不叠加）。
+> 更新：2026-09-13 · **§4.9 / §4.10 横竖屏切换平滑化（形态切换不再"卡一下"）**：用户反馈「横屏切竖屏会卡一下（左帖子右回复）才切到上帖子下回复，反之同理」→ 根因 = 横竖屏是**两套组件树**，切换必然全量重建楼层/回复卡（主线程耗时），且旋转过程中 `currentWidth` / `pageHeight` 每帧变化会让布局分支反复求值、可能多次重建。优化两条（两页同款）：① **固化分栏结果** —— 新增 `@State @Watch('onSplitChanged') isSplit`（缓存 `splitMode()` 结果），`aboutToAppear` 首帧固化、`onAreaChange` 里**只在结果真正变化时才写**，布局分支统一读 `isSplit`（不再直接调 `splitMode()`）→ 一次旋转只切一次，且横屏冷启动直接走分栏（不会先竖后跳）；② **把「硬切 + 重建」掩盖为平滑淡入** —— `onSplitChanged()` 先把内容层 `contentOpacity` 置 0、下一帧 `animateTo` 180ms 淡入到 1（仅内容已就绪时执行，避开首屏 fadeIn），根 `Stack` 已有 `backgroundColor` 故淡入不露底；楼中楼页新增 `@State contentOpacity` 并在横屏外层 `Column` / 竖屏 `Scroll` 两处同层挂载。`tools/build.ps1` → **BUILD SUCCESSFUL**（55s）；**lint 0**；**待真机复验**（横↔竖切换是否顺滑无顿挫、快速连转不叠加、内容淡入不闪底、手机旋转不受影响）。
+> 更新：2026-09-13 · **§4.9 / §4.10 错位修复二（最终方案）：弃用 `WaterFlow` + `WaterFlowSections`，改「列内独立堆叠」**。用户复验反馈**仍有同样错位**（跨列文字 / 卡片重叠 / 溢出仍在）→ 首轮「`ImageGrid` 显式总高」未打中根因；结合截图新证据（楼层卡正文**横向跨越列边界**，即内容按全宽测量渲染、却被按三列摆放）定位真凶 = **`WaterFlowSections` 段计数与 `ForEach` 展开的引擎级竞态**（真机两轮复现，吧头跨列那轮也踩过「静态 FlowItem + LazyForEach 混用不稳」同类坑）。**改造**：① 两页滚动容器全部回归 **`Scroll` + `Column`**（竖屏整页 / 横屏右栏）—— 通栏项（让位 + 主楼 + 回复表头 + 哨兵）天然通栏、楼层定位 `.id` / `onReachEnd` / `overlay` / `blendMode` / `backgroundColor` / `opacity` 全部回到改造前**已验证的 Scroll 挂点**（`thread_scroll_content` / `subpost_scroll_content` 不变）；② 多列观感改 **`i % 3` 交替分桶的三列 `Row`（列内独立堆叠）** —— 瀑布流的观感本质（无行分组行内对齐留白），新增 `floorColumnsData()` / `FloorColumnsBlock()` / `FloorCardItem()`（§4.9）与 `commentColumnsData()` / `CommentColumnsBlock()` / `CommentCardItem()`（§4.10），单列档走原 `ForEach` 逐像素回归；③ 删除 `sections` / `syncSections` / `onFloorsChanged` / `onCommentsChanged` / `FloorFlowItems` / `FooterFlowItem` / `CommentFlowItems` / `lastSectionKey` 全部死代码（哨兵改普通节点 `FooterSentinel`）；④ 首轮的 `ImageGrid` 显式总高 + `capMaxWidth` 保留（对首页成品口径、无副作用）。**为什么改后不会再错位**：不再有虚拟容器的段排放 —— 普通 `Scroll` + `Column` + `Row` 布局全部同步确定，与手机单列同一条已长期验证的渲染路径。`tools/build.ps1` → **BUILD SUCCESSFUL**（23s 增量）；**lint 0**；**待真机复验**（竖 / 横屏回复区无重叠无跨列、三列观感是否紧凑、楼层定位 / 触底翻页 / 顶部底部渐隐带 / 手机单列逐像素回归）。
+> 更新：2026-09-13 · **§4.9 帖子详情（`ThreadDetail.ets`）+ §4.10 楼中楼详情（`SubPostDetail.ets`）已落地（构建通过、待真机验收，承接"被打断的任务"）**。**§4.9 DT-A / DT-G / DT-H / DT-I / DT-J**：`isLandscape()` / `replyColumns()` / `splitMode()` + `DetailRoot.onAreaChange` 同点取高 + `aboutToAppear` 首帧同步取值；整页 `WaterFlow({ scroller: this.scroller, sections: this.sections })` 三段（让位+主楼+回复表头 / 楼层 / 哨兵）+ `FloorFlowItems()` + `FooterFlowItem()`（哨兵恒渲染）；楼层定位 `.id('floor_' + floorId)` + 高亮底 + 圆角 26 + `clip(true)` **四项一起进 FlowItem**；横屏分栏左栏固定 `DETAIL_MAIN_WIDTH = 420` + `scrollerLeft` 独立、右栏 `WaterFlow` 保留全部机制 → 楼层定位零改动；`ImageGrid` 一改三处共用调用点加 `.constraintSize({ maxWidth: DETAIL_IMAGE_GRID_MAX_WIDTH = 336 })` → 手机档 296 < 336 不生效（零回归）；沉沁四项上移到分栏外层 `Column`（与右栏 `WaterFlow` 同渲染层配对 → 真机复验顶部渐隐）；拍板值采用：#5 `DETAIL_MAIN_WIDTH = 420` / #6 `DETAIL_IMAGE_GRID_MAX_WIDTH = 336` / #7 维持右栏三列 + 真机复核。**§4.10 SP-A / SP-B / SP-D / SP-E / SP-G ~ SP-K**：判据函数 / `syncSections()`（**两段** = 让位+父楼层+回复表头 / 回复三列；与 §4.9 三段不同——本页无「加载更多」UI、无触底哨兵）+ 三挂点（`aboutToAppear` / `onCommentsChanged` / 形态变化，`locateNotifyTarget()` 追加 `commentsState` 由 `@Watch` 自动触发 → `itemsCount` 与子节点数严格一致）；`CommentFlowItems()`：空态补 0 高占位、`ForEach` 渲染所有 `FlowItem`；楼中楼定位 `.id('spc_' + commentId)` 随卡进 `FlowItem`、`flashHighlightComment()` 公式（`targetY - 120`）零改动；横屏左栏固定 `SUBPOST_MAIN_WIDTH = 420`（与 §4.9 同口径）；本页 `ImageGrid`（独立实现）单独加 `.constraintSize({ maxWidth: SUBPOST_IMAGE_GRID_MAX_WIDTH = 336 })`；分栏时 `overlay(BottomFadeOverlay)` + `blendMode(SRC_OVER, OFFSCREEN)` **两项**上移到外层 `Column`（根 `Stack` 的 `backgroundColor(Theme.bg)` 留在原处——差异 3）→ 真机复验底部渐隐。**三处不可照抄点（执行红线）兑现**：① 底部留白 = `Spacing.xl`(20)（不是 §4.9 的 160）；② 间距语言 = `Spacing.sm`(8)（不是 `Spacing.md`12）；③ 卡内间距判定重算（推荐写法：把间距挪到 `WaterFlow.rowsGap(Spacing.sm * 2)`、卡内追加的 8vp 按列内下标判断）。**§三 第 9 / 10 项状态列**：移除「受 §4.6 H-B 前置阻塞」标记，改为「已落地（构建通过、待真机验收）」；§4.9 / §4.10 状态行同步刷新、§6.1 / §6.2 视需要跟进。`tools/build.ps1` → **BUILD SUCCESSFUL**（53s）；**lint 0**；**待真机验收**：① 横屏分栏左栏 420 / 右栏三列窄列观感；② 竖屏三列在 1024 下的紧凑性 + 楼层定位 `getRectangleById` 可读时机；③ `WaterFlow` `itemsCount` 与 `floors` / `commentsState` 条数严格一致（含 `locateNotifyTarget()` 定位翻页追加路径）；④ 顶部渐隐带 / 底部渐隐带在分栏后是否仍正确；⑤ 楼层定位高亮底色圆角与楼层卡一致；⑥ 手机单列（含手机横屏 / 分屏 / 自由多窗窄窗）**逐像素不变**。
+> 更新：2026-09-18 · **「列数调整」全局档位落地（个性化页 + 8 个多列页）**：用户拍板 5 点（只含大屏档 / 不做最小卡宽护栏 / 切档**强制回顶** / 按推荐方案 / 三档位文案固定「默认 · 竖二横三 · 竖三横四」）→ 新增 AppStorage `columnMode` + `CACHE_KEY.COLUMN_MODE`(`tieba_column_mode`) 持久化，**唯一写入口** `UsageHabitsManager.setColumnMode()`（写值 + bump `columnModeTick` + 落盘）；`common/Theme.ets` 新增策略层 4 函数 `readColumnMode` / `columnModeLabel` / `isLargeScreenForm` / `overrideColumns`（`0` = 不覆盖、`1` = 横 3 竖 2、`2` = 横 4 竖 3）；8 个多列页（HomeTab / ForumsTab / Favorite / MessagesTab / PersonalContent / UserProfile / ThreadList / Search）列数函数在**窗口闸门（`<600`）之后**插覆盖块、`@StorageLink('columnModeTick') @Watch` 回写本地档位并**强制 `scrollTo({xOffset:0, yOffset:0})` 回顶**（ForumsTab / PersonalContent 原无 scroller，为此新增 `Scroller` 字段）、各页 `aboutToAppear` 直读档位补冷启动首帧（init 的 bump 可能早于页面构造）；`PersonalizedPage` 新增「列数调整」设置行 + `ColumnModeDialog` 三选一弹窗（`ImmMaterial.dialog()` + 数值宽 `dialogCardWidth()` = `max(200, min(400, 屏宽−48))`【`Dimension` 不接受 `overlayCardWidth()` 的 calc 字符串】 + `offset.dy -110` + 选中项 `checkmark_circle`）。文档新增 **§4.13**，§6.2 已过检记录同步追加一行。`tools/build.ps1` → **BUILD SUCCESSFUL**；**lint 0**；**待真机复验**（平板三档逐档列数、切档强制回顶、阔直屏与大折叠展开态三档、自由小窗 `<600` 不覆盖、手机全屏逐像素不变、重启后档位保持）。
+> 更新：2026-09-18 · **「列数调整」对阔直屏（Pura X View / 型号 VOL-AL00，2232×1320，16:9.5）加「全屏白名单」**：用户反馈阔直屏切档**竖屏无变化**（横屏有效）→ 根因 = 覆盖块的第二个条件（`isLargeScreenForm` 已含 `isWideBarDevice()`，型号白名单 `WIDE_BAR_MODEL='VOL-AL00'`）本来就成立，真正拦住的是 8 页列数函数**首行窄窗闸门** `pageWidth < 600`——阔直屏**竖屏全屏**窗口宽仅约 **440vp**（屏短边 1320px ÷ density），被误判成自由小窗而回落单列，走不到覆盖块（横屏 ≈744vp ≥ 600）。新增 `Theme.isWideBarFullscreen(pageWidth)` 作**唯一放行口**：阔直屏档设备（`isWideBarDevice()`：型号白名单 VOL-AL00 / 物理比例带 (1.4,1.85)，同档含 Pura X 展开、Pura X Max 展开）**且** 窗口宽 ≈ 屏幕短边 vp（容差 24vp，即窗口占满屏宽 = 全屏）→ 放行；自由小窗 / 左右分屏的窗口宽必然小于屏短边 → 仍拦，**09-17「小窗 <600 一律回落 1 列」结论不被破坏**。8 页闸门统一追加 `&& !isWideBarFullscreen(this.pageWidth)` + 各页补导入；个性化页设置行副标题改「平板 / 阔直屏 / 折叠屏展开的列表列数」。零回归：默认档（`ov=0`）放行后落到阔直屏恒值分支（`updateColumns()` 竖 1 / 横 3），与改前同值、逐像素不变。文档 §4.13 追加小节，§6.2 已过检记录同步追加一行。
+> 更新：2026-09-18 · **§4.9 帖子详情楼层区「单列档卡间距收口」（12 → 8）**：用户真机反馈「帖子详细页，回复区域在单列的情况下，卡片与卡片之间的间距有点大」→ 根因 = 单列档 `FloorColumnsBlock()` 直接展开 `ForEach`，被**外层通栏 `Column({ space: Spacing.md })`（=12）**一并套用 —— 该 12 本是给**主楼 / 回复表头 / 哨兵之间**用的，楼层卡之间顺带偏松。修法 = 单列分支包一层**独立 `Column({ space: Spacing.sm })`（=8）**，与 §4.10 楼中楼页单列档间距语言（`Spacing.sm`）统一口径；**多列档 `Row space=md` 与列内 `Column space=md` 未动、主楼 / 表头 / 哨兵间距 12 未动**。`tools/build.ps1` → **BUILD SUCCESSFUL**；**lint 0**；**待真机复验**（单列档卡间距收紧后观感、多列档与表头间距不变、手机单列同款收口是否可接受）。
+> 更新：2026-09-22 · **新增 §4.14 精选二级分类页（`pages/GoodCategoryPage.ets`）平板适配落地（已执行 + 构建通过）**：用户平板真机反馈长按「精选」进入的分类页**多列档卡片拉超长 / 卡片不对齐 / 图区大块空白** → 根因 = 多列档 `WaterFlow + WaterFlowSections` 虚拟容器在**双常驻槽位（translate 停靠屏外）+ 沉浸布局**下的 item 测量不可靠（21 轮迭代未根治，§4.4 / §4.2 记录过的虚拟容器风险在本页叠加双槽后放大）→ **弃用 WaterFlow，多列档收敛为「`Scroll` + 列分桶 `Row` + 最短列滞回分桶」全量渲染**（§4.11 P-B / §4.4 消息页同款已验证范式）：外层 `ForEach` 只遍历列索引、内层直读 **@State 分桶镜像**（`syncSlotColumns()` 在 `ds.onMutate` 与列数变化双触发点主动重算写入，MessagesTab「分桶结果必须写 @State」教训同源）；删除 `sections0/1`、`syncSlotSections`、`goodColumnsTemplate` 与「0 高占位格」凑数逻辑；单列档 `Scroll + Column` 结构不变、数据源同切分桶镜像 `[0]`；新增 `estimateGoodCardHeight()`（与 `ThreadCard` 渲染同式的估算高：底数 118 + 标题 ≤2 行 + 摘要 ≤2 行 + 图区〔单图 `min(列宽/1.6, 220)` / 宫格 2·4 张两列 ≤140、其余三列 ≤100〕）与 `GOOD_COL_BALANCE_THRESHOLD = 240` 滞回阈值。双槽常驻 + translate 停靠屏外 + Refresh + 左右滑切分类手势 + `onReachEnd` 翻页全部保留。`tools/build.ps1` → **BUILD SUCCESSFUL**；**lint 0**；**待真机复验**（平板多列卡片不再拉长/错位/空白、竖 2 横 3 各形态档、切分类平移动画与图片不闪、手机单列逐像素回归）。
+
+---
+
+## 附录 B、探针日志与调试开关清单
+<a id="appB"></a>
+
+| 探针 / 开关 | 位置 | 用途 |
+|---|---|---|
+| `[LARGEFOLD]` | `Theme.logLargeFoldProbe()` | 大折叠首判一次性日志（model/type/px/ratio/hit），真机到手后核比例带 |
+| `[WIDEBAR]` | `Theme.isWideBarDevice()` | 阔直屏判定首判日志 |
+| `[PURAXMAX]` | `Theme.isPuraXMaxDevice()` | 阔折叠判定首判日志 |
+| `detectWideFormDevice()` | `Theme.ets` | 各页形态闸门字段统一入口（12 文件共用） |
+| 列数档位 | 设置 → 个性化 → 列数调整 | `columnMode`：0 默认 / 1 竖二横三 / 2 竖三横四，仅大屏档生效 |
+
+---
+
+## 附录 C、旧文档映射与引用变更
+<a id="appC"></a>
+
+| 旧文档 | 去向 |
+|---|---|
+| `TiebaPura平板适配.md` | 本文正文（§A / §B / §一~§六 / 附录 A） |
+| `TiebaPura大折叠适配.md` | 本文 §七 |
+| `TiebaPura阔直屏适配.md` | 本文 §八 |
+| `帖子详细页楼层虚拟化（List + LazyForEach）— 改造与踩坑记录.md` | `帖子楼层与信息流渲染架构（List 虚拟化与整层消失）.md` §一~§十九 |
+| `楼层整层消失（List 虚拟滚动视口剔除）排查与修复 — 维护文档.md` | 同上 §二十 |
+| `docs/floor-vanish-viewport-fix.md`（2026-09 旧名） | 同上 §二十 |
+
+外部引用已同步改为新文档名 + 锚点：`README.md`（维护文档清单）、`图片加载治理.md`、`TiebaPura v1.0.8首页信息流掉帧问题和空白问题修复.md`、`渐显带不满宽（右缘缺一条竖带）排查与修复.md`、`通用-沉浸顶栏三件套.md`、`tools/发布记录.md`。
+
+**跳转说明**：本文章级与 §四 各界面小节均带显式锚点（`<a id="secA">` / `sec4-3` 形式），顶部目录为可点击跳转；新增章节时请沿用同一规则（标题下紧跟 `<a id="...">`，目录项 `[标题](#id)`），以保证目录不失效。
