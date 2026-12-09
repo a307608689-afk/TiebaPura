@@ -1,6 +1,6 @@
 {
   "name": "tieba-pura",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "modelVersion": "26.0.0",
   "description": "TiebaPura HarmonyOS Client",
   "license": "GPL-3.0",
