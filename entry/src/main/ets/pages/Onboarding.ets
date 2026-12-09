@@ -44,6 +44,21 @@ function OnbEmptyContent(): void {
 }
 
 /**
+ * 弹窗卡片宽度（vp）= max(200, min(400, 屏宽 − 48))，等价自绘浮层的 calc(100% − 48vp)。
+ * 模块级 + densityPixels 换算（沉浸文档 §3.2 官方样例口径）：CustomDialogController 成员属性初始化
+ * 发生在组件构造期，此时 UIContext 未就绪，不能用 getUIContext().px2vp()。
+ */
+function onbDialogCardWidth(): number {
+  try {
+    const d: display.Display = display.getDefaultDisplaySync();
+    const density: number = d.densityPixels > 0 ? d.densityPixels : 3;
+    return Math.max(200, Math.min(400, (d.width / density) - 48));
+  } catch (e) {
+    return 312;
+  }
+}
+
+/**
  * 新手指引（2026-12-06 新建）：冷启动首启分流入口页。
  *
  * 3 步流程：①隐私政策（必须同意，无跳过）→ ②产品介绍（软件特点 + 收藏整理与云同步）
@@ -426,40 +441,33 @@ struct Onboarding {
 
   // ===== 完整隐私政策弹窗（C4 官方沉浸材质：系统 CustomDialog 槽位，模板同 JumpTiebaDialogCard）=====
 
-  /** 控制器惰性创建（首次打开时——width 需 UIContext px2vp，构造期取不到） */
-  private privacyFullDialog: CustomDialogController | null = null;
-
-  private dialogCardWidth(): number {
-    let wVp: number = 360;
-    try {
-      wVp = this.getUIContext().px2vp(display.getDefaultDisplaySync().width);
-    } catch (e) {
-    }
-    return Math.max(200, Math.min(400, wVp - 48));
-  }
+  /**
+   * 完整政策弹窗控制器：**必须成员属性初始化**（CustomDialogController 需在组件构造期绑定宿主）。
+   * 2026-12-07 真机闪退修复：原「点击时惰性 new」写法在 open() 时因无宿主绑定崩溃。
+   * @Link 传参用工程统一写法 $isDark / $fontScale（对齐 JumpTieba / ReplyNotice 三处已验弹窗）。
+   * 宽度用模块级 onbDialogCardWidth()（densityPixels 换算，构造期无 UIContext）。
+   */
+  private privacyFullDialog: CustomDialogController = new CustomDialogController({
+    builder: PrivacyFullDialog({
+      isDark: $isDark,
+      fontScale: $fontScale,
+      onOpenOnline: (): void => {
+        this.openPrivacyPolicy();
+      }
+    }),
+    autoCancel: true,
+    alignment: DialogAlignment.Bottom,
+    offset: { dx: 0, dy: -110 },
+    maskColor: '#06000000',
+    cornerRadius: 32,
+    width: onbDialogCardWidth(),
+    customStyle: false,
+    systemMaterial: ImmMaterial.dialog(),
+    openAnimation: { duration: 220, curve: Curve.EaseOut },
+    closeAnimation: { duration: 200, curve: Curve.EaseInOut }
+  });
 
   private openPrivacyFull(): void {
-    if (this.privacyFullDialog === null) {
-      this.privacyFullDialog = new CustomDialogController({
-        builder: PrivacyFullDialog({
-          isDark: this.isDark,
-          fontScale: this.fontScale,
-          onOpenOnline: (): void => {
-            this.openPrivacyPolicy();
-          }
-        }),
-        autoCancel: true,
-        alignment: DialogAlignment.Bottom,
-        offset: { dx: 0, dy: -110 },
-        maskColor: '#06000000',
-        cornerRadius: 32,
-        width: this.dialogCardWidth(),
-        customStyle: false,
-        systemMaterial: ImmMaterial.dialog(),
-        openAnimation: { duration: 220, curve: Curve.EaseOut },
-        closeAnimation: { duration: 200, curve: Curve.EaseInOut }
-      });
-    }
     this.privacyFullDialog.open();
   }
 

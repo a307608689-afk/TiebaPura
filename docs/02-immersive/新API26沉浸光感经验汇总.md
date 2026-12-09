@@ -1,5 +1,6 @@
 # 新 API 26 沉浸光感经验汇总 — TiebaPura
 
+> **状态**：🟢 活文档 · 改点位 / 查迁移结论 · 最后更新：2026-09-18 · 归属：`02-immersive/` · 索引：[docs/README.md](../README.md)
 > **定位**：本工程在 HarmonyOS 7 / API 26 上用官方「沉浸光感（Immersive Light Sense）」的**实战经验汇总**。
 > 查「官方怎么规定的」→ `API 26 沉浸光感（Immersive Light Sense）官方能力全解.md`；查「本工程整体怎么搭的」→ 本文 §5 宿主选型表 + `通用-沉浸顶栏三件套.md` §0 组合关系；
 > **查「我现在要改一个点位，该怎么判、怎么写、怎么验」→ 就是本文。**
@@ -16,6 +17,7 @@
 ---
 
 ## 1. 一句话结论
+<a id="immi-1"></a>
 
 **真沉浸材质只在官方白名单槽位渲染；白名单之外的一切点位，只能靠 `backgroundBlurStyle` 真模糊磨砂。**
 
@@ -85,6 +87,7 @@
 ---
 
 ## 2. 越界长什么样
+<a id="immi-2"></a>
 
 ```
 Material inactive: out of scope. Use component in navigation title bar or Tabbar.
@@ -95,6 +98,7 @@ Material inactive: out of scope. Use component in navigation title bar or Tabbar
 ---
 
 ## 3. 三条硬约束（本次踩到，务必背下来）
+<a id="immi-3"></a>
 
 ### 3.1 `customStyle` 必须为 `false`
 
@@ -148,6 +152,7 @@ struct SignAllDialog {
 ---
 
 ## 4. 改造模板：自绘浮层 → 系统 CustomDialog（已验证可跑）
+<a id="immi-4"></a>
 
 ### 4.1 什么时候用这个模板
 
@@ -284,6 +289,7 @@ onShowSignAllChanged(): void {
 ---
 
 ## 5. 宿主选型表（不是所有浮层都该用 CustomDialog）
+<a id="immi-5"></a>
 
 | 原浮层形态 | 目标官方宿主 | 材质字段 |
 |---|---|---|
@@ -298,6 +304,7 @@ onShowSignAllChanged(): void {
 ---
 
 ## 6. 本次实测记录（2026-09-10）
+<a id="immi-6"></a>
 
 **对象**：`ForumsTab.ets` 一键签到弹窗。
 
@@ -1128,6 +1135,7 @@ SortSlotShell() {
 ---
 
 ## 7. 已知偏差与遗留问题
+<a id="immi-7"></a>
 
 | # | 偏差 | 说明 | 处置 |
 |---|---|---|---|
@@ -1142,6 +1150,7 @@ SortSlotShell() {
 ---
 
 ## 8. 坑位清单（累积，改一个记一个）
+<a id="immi-8"></a>
 
 | # | 坑 | 表现 | 解法 |
 |---|---|---|---|
@@ -1180,7 +1189,10 @@ SortSlotShell() {
 
 ---
 
-## 9. 待迁移清单（用户逐个改）
+## 9. 待迁移清单（已作废 · 2026-12-08）
+<a id="immi-9"></a>
+
+> **本节已作废（2026-12-08 用户确认）**：下面的清单是 2026-09-12 的迁移计划与当时状态，其中所有「⬜ 待办」均已过期——相关点位在后续迭代中已完成迁移，或已随页面改版不再适用。**保留本节只为追溯当时的迁移顺序与判定口径，不要据它判断现状**；查询某点位现状请看 §8 坑位清单，或直接读源码。
 
 ### 9.1 卡片弹窗（套 §4 模板）
 
@@ -1397,6 +1409,7 @@ SortSlotShell() {
 ---
 
 ## 10. 每改一个点位都要跑的自测清单
+<a id="immi-10"></a>
 
 - [ ] 构建通过（`tools/build.ps1` → 含 `BUILD SUCCESSFUL`）
 - [ ] 打开/关闭正常，**关闭后能再次打开**（`@Watch` 状态同步，最易出问题）
@@ -1416,6 +1429,7 @@ SortSlotShell() {
 ---
 
 ## 11. 兼容与降级
+<a id="immi-11"></a>
 
 - 工程 `compatibleSdkVersion` 仍是 `6.1.0(23)`；**API 23~25 设备上 `systemMaterial` 字段会被忽略** → 弹窗退化为系统默认样式（不崩），与工程其他 `systemMaterial` 点位的既有降级口径一致。
 - **（2026-09-10 加固）材质门限 `>= 23` → `>= 26` ＋ 低版本安全网**：`Theme.initMaterialSupport()` 改为 `sdkApiVersion >= 26` **且** `uiMaterial` 命名空间可构造（try/catch 探测）；`Theme.ets` 内 18 处 `new uiMaterial.ImmersiveMaterial(...)` 统一收口到 `createMaterial()`，不支持 / 构造失败时返回 `undefined`（官方语义＝无材质），`ImmMaterial.*` 与 `ensureXxx()` 返回类型随之放宽为 `| undefined`、**调用点零改动**。原门限 `>= 23` 会让 API 23~25 误入材质路径（`23` 是 HDS `hdsMaterial` 的起始版本），且 `Index.ets` 底栏有一处 `isSupported() ? Color.Transparent : Theme.manualGlass(...)` 在低版本会丢掉兜底色 —— 收紧后两处一并归位。构建已验证 `BUILD SUCCESSFUL`。
@@ -1427,6 +1441,7 @@ SortSlotShell() {
 ---
 
 ## 12. 变更记录
+<a id="immi-12"></a>
 
 | 日期 | 变更 |
 |---|---|

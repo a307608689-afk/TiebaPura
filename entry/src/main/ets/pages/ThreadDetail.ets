@@ -44,7 +44,7 @@ import { PreviewView, previewMorphOpenAnim, previewMorphCloseAnim } from './Imag
 import { Haptic } from '../common/Haptic';
 import { PerfTrace } from '../common/PerfTrace';
 // 图片落地分批泵（2026-12-07）：与列表卡 ThreadCard 共用同一队列
-import { queueImgLand } from '../common/ImgLandPump';
+import { queueImgLand, canLandDirectly } from '../common/ImgLandPump';
 import image from '@ohos.multimedia.image';
 // 分栏左栏「保存全部」：系统安全控件授权 + 图库建资源 / 本地字节写入
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
@@ -602,13 +602,19 @@ struct ThreadGridImage {
     const cached: string | null = ImageCache.getVerifiedCachedPath(thumb, 'g_');
     if (cached !== null) {
       this.resolvedLocal = true;
-      // 2026-12-07：同步命中同样走分批泵——首屏 6 层 × 9 图若同一帧写入，
-      // FSTAT 实测 img33 → 75ms（滚动/打开时）。泵后每帧 2 张，图片约晚 80ms 上屏。
-      queueImgLand((): void => {
-        if (!this.disposed) {
-          this.current = cached;
-        }
-      });
+      // 2026-12-08（滑到才出图根治）：命中缓存的图片优先**首帧直出**（不排队、不白块），
+      // 每帧最多 4 张（canLandDirectly 配额）；超出部分排队落地——
+      // 全量直出会让首屏 6 层 × 9 图同帧写入（实测 img33 → 75ms），
+      // 全量排队又会让图片晚 16ms×N 上屏，用户体感是「滑到了才从白块变成图片」。
+      if (canLandDirectly()) {
+        this.current = cached;
+      } else {
+        queueImgLand((): void => {
+          if (!this.disposed) {
+            this.current = cached;
+          }
+        });
+      }
       return;
     }
     // v1.25（2026-09-19）「宫格图秒加载」修复：**直连挂载即发起**，不等可见性回调。
@@ -736,12 +742,11 @@ struct AvatarImage {
       // Z1 同步命中 → 直接渲染本地真图，零等待
       const cached: string | null = ImageCache.getVerifiedCachedPath(this.url);
       if (cached !== null) {
-        // 2026-12-07：头像同步命中同样分批（首屏几十个头像同帧写入 = 一次成片长帧）
-        queueImgLand((): void => {
-          if (!this.disposed) {
-            this.current = cached;
-          }
-        });
+        // 2026-12-07（头像闪烁根治）：命中缓存必须**首帧直出**，不能走落地泵——
+        // 排队会让头像先显示直连/占位，16ms 后才换成本地路径，Image 换源 = 闪一下；
+        // List 回收重建时还会再闪一次。头像仅 36×36、解码约 0.3ms，不需要分批
+        //（分批只对「首次下载完成后集中落地」有意义，那条异步路径仍走泵）。
+        this.current = cached;
         return;
       }
       // v1.25：直连**挂载即发起**（原版时序，最快上屏）；直连若拿到贴吧 logo 占位图，
@@ -801,57 +806,63 @@ struct AvatarImage {
   }
 
   build() {
-    if (this.current.length > 0) {
-      Image(this.current)
-        .width(this.avatarSize)
-        .height(this.avatarSize)
-        .borderRadius(Radius.full)
-        .objectFit(ImageFit.Cover)
-        .onError(() => {
-          // 本地文件损坏 → 退回「直连 + 首字母遮罩」态，并允许重解析一次（有界不兜圈）
-          this.current = '';
-          this.directUrl = this.url;
-          if (!this.retried) {
-            this.retried = true;
-            this.resolveGated().catch(() => { /* 失败保持首字母 */ });
-          }
-        })
-    } else {
-      Stack() {
-        if (this.directUrl.length > 0) {
-          Image(this.directUrl)
-            .width(this.avatarSize)
-            .height(this.avatarSize)
-            .borderRadius(Radius.full)
-            .objectFit(ImageFit.Cover)
-            .onComplete((event) => {
-              if (!event || event.loadingStatus !== 1) {
-                return;
+    // 2026-12-08（头像闪烁根治）：统一节点结构 —— 始终是「一个 Stack + 同一个 Image 节点」，
+    // 换源只改 src，不再 if/else 切换整棵子树。旧实现 current 由空变有值时，
+    // 直连子树全部销毁、新建本地 Image，视觉上就是闪一下（滑动中补齐/重建时反复发生）。
+    Stack() {
+      // 唯一的 Image 节点：优先本地缓存（current），其次直连（directUrl）
+      if (this.current.length > 0 || this.directUrl.length > 0) {
+        Image(this.current.length > 0 ? this.current : this.directUrl)
+          .width(this.avatarSize)
+          .height(this.avatarSize)
+          .borderRadius(Radius.full)
+          .objectFit(ImageFit.Cover)
+          // 只有本地缓存图才同步加载（36×36 解码约 0.3ms，避免节点新建到上屏之间的白帧）；
+          // 直连 URL 必须保持异步——同步加载会阻塞主线程等网络。
+          .syncLoad(this.current.length > 0)
+          // 本地图始终显示；直连图需确认不是贴吧占位模板才显示
+          .opacity(this.current.length > 0 || this.directOk ? 1 : 0)
+          .onComplete((event) => {
+            if (this.current.length > 0) {
+              return; // 本地图无需判定占位
+            }
+            if (!event || event.loadingStatus !== 1) {
+              return;
+            }
+            // 贴吧占位模板（200×200 / 238×238）→ 保持首字母遮罩，不上屏
+            const ph: boolean = (event.width === 200 && event.height === 200)
+              || (event.width === 238 && event.height === 238);
+            if (!ph) {
+              this.directOk = true;
+            }
+          })
+          .onError(() => {
+            if (this.current.length > 0) {
+              // 本地文件损坏 → 退回「直连 + 首字母遮罩」态，并允许重解析一次（有界不兜圈）
+              this.current = '';
+              this.directUrl = this.url;
+              if (!this.retried) {
+                this.retried = true;
+                this.resolveGated().catch(() => { /* 失败保持首字母 */ });
               }
-              // 贴吧占位模板（200×200 / 238×238）→ 保持首字母遮罩，不上屏
-              const ph: boolean = (event.width === 200 && event.height === 200)
-                || (event.width === 238 && event.height === 238);
-              if (!ph) {
-                this.directOk = true;
-              }
-            })
-            .onError(() => { /* 直连失败：保持首字母遮罩，等 resolve */ })
-        }
-        if (!this.directOk) {
-          // 首字母占位层（透明）：外层首字母底可见，同时充当直连占位图的遮罩
-          Column().width(this.avatarSize).height(this.avatarSize).borderRadius(Radius.full)
-        }
+            }
+            // 直连失败：保持首字母遮罩，等 resolve
+          })
       }
-      .width(this.avatarSize)
-      .height(this.avatarSize)
-      .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean, ratio: number) => {
-        // v1.24：门控挂在始终存在的 Stack 上（撤遮罩不会摘掉门控节点）
-        GRID_VISIBILITY_PROBE_FIRED = true;
-        if (isVisible) {
-          this.startResolve();
-        }
-      })
+      // 首字母占位层（透明）：直连图未确认前充当遮罩；本地图显示时它被完全盖住
+      if (this.current.length === 0 && !this.directOk) {
+        Column().width(this.avatarSize).height(this.avatarSize).borderRadius(Radius.full)
+      }
     }
+    .width(this.avatarSize)
+    .height(this.avatarSize)
+    .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean, ratio: number) => {
+      // v1.24：门控挂在始终存在的 Stack 上（撤遮罩不会摘掉门控节点）
+      GRID_VISIBILITY_PROBE_FIRED = true;
+      if (isVisible) {
+        this.startResolve();
+      }
+    })
   }
 }
 
@@ -1306,6 +1317,8 @@ struct ThreadDetail {
   @State pickerAccountId: string = '';
   @State commentRn: number = 3;
   @State openingSubPost: boolean = false;
+  /** 楼中楼「查看更多」文字链按压态：记录正在被按住的 parentPid（空串=无按压） */
+  @State subPostPressPid: string = '';
   // ===== 一镜到底图片预览（2026-09-27 v2 自绘飞行层方案）=====
   // 预览为全屏模态（bindContentCover，瞬开瞬收）；morph 由本页自绘飞行层完成——
   // 单一图片节点装在「格子矩形 → Contain 矩形」插值的 Cover 容器里，两端与真实内容
@@ -4775,13 +4788,9 @@ struct ThreadDetail {
 
   // 同步楼层数据源：List 虚拟化下这是唯一渲染源（@State floors 不再直接驱动楼层区）
   private updateFloorDataSourceItem(floorId: string, items: FloorItem[]): void {
-    if (USE_LIST_MODE) {
-      // 2026-12-07（点赞无反应根治）：LazyForEach 单点 updateItem 在 key 未变时会复用节点，
-      // 楼中楼点赞（预览赞数变化）这类「同楼层内数值变化」尤其容易不刷新。
-      // 点赞是低频操作，直接整表 reload 保证刷新（可见项约 12 个，一次性约 100ms 可接受）。
-      this.floorDataSource.setData(items);
-      return;
-    }
+    // 2026-12-07（头像闪烁根治）：统一走单点通知（onDataChange），不再整表 setData。
+    // 整表 reload 会重建全部可见楼层卡 → 卡内头像节点全部重建 = 「点一下赞，屏幕闪一下」。
+    // 单点通知能生效的前提是 LazyForEach 的 key 含楼中楼点赞指纹（见 FloorList 的 key）。
     const idx: number = items.findIndex((f: FloorItem): boolean => f.floorId === floorId);
     if (idx >= 0) {
       this.floorDataSource.updateItem(idx, items[idx]);
@@ -4956,7 +4965,11 @@ struct ThreadDetail {
       return;
     }
     let changed: boolean = false;
-    const nextFloors: FloorItem[] = this.floors.map((f: FloorItem): FloorItem => {
+    // 2026-12-07（加载完成后头像闪烁根治）：记录真正变化的楼层下标，落地时逐个单点通知，
+    // 不再整表 setData —— 整表 reload 会重建全部可见楼层卡（约 12 张），卡内头像节点
+    // 全部重建 = 用户看到的「加载完成后头像再闪一下」。
+    const changedIdxs: number[] = [];
+    const nextFloors: FloorItem[] = this.floors.map((f: FloorItem, fIdx: number): FloorItem => {
       const fetched: CommentItem[] | undefined = pending.get(f.floorId);
       if (fetched === undefined || fetched.length === 0) {
         return f;
@@ -5001,6 +5014,7 @@ struct ThreadDetail {
         return f;
       }
       changed = true;
+      changedIdxs.push(fIdx);
       return {
         floorId: f.floorId, floor: f.floor, author: f.author,
         authorAvatar: f.authorAvatar, authorId: f.authorId,
@@ -5018,8 +5032,11 @@ struct ThreadDetail {
       return;
     }
     this.floors = nextFloors;
-    // 冗余数据源同步（无 UI 监听，仅保持与 floors 一致）
-    this.floorDataSource.setData(nextFloors);
+    // 2026-12-07（头像闪烁根治）：只对变化的楼层发单点通知（onDataChange），
+    // 未变化的楼层节点完全不动 —— 头像不重建、不闪。整表 setData 已废除。
+    for (const idx of changedIdxs) {
+      this.floorDataSource.updateItem(idx, nextFloors[idx]);
+    }
   }
 
   /** 清掉待落地的楼中楼点赞（换帖 / 切排序 / 只看楼主 / 退页） */
@@ -6035,7 +6052,20 @@ struct ThreadDetail {
           ListItem() {
             this.FloorCardItem(floor)
           }
-        }, (floor: FloorItem) => `${floor.floorId}_${floor.floor}_${floor.isLiked ? 1 : 0}_${floor.likeCount ?? 0}_${floor.commentsTotal ?? 0}_${floor.comments?.length ?? 0}`)
+        }, (floor: FloorItem) => {
+          // 2026-12-07（头像闪烁根治）：key 必须包含「楼中楼点赞指纹」——
+          // 否则单点 updateItem（onDataChange）在 key 未变时会被框架复用旧节点、界面不刷新，
+          // 当初为绕开这一点只能整表 setData，而整表 reload 会重建全部可见卡 → 头像闪一下。
+          // 指纹用**整数累加**（无字符串分配）：千楼帖整表 reload 重算全部 key 也只要 ~0.1ms。
+          let fp: number = 0;
+          const cs: CommentItem[] | undefined = floor.comments;
+          if (cs !== undefined) {
+            for (const c of cs) {
+              fp = (fp * 31 + (c.likeCount ?? 0) + (c.isLiked === true ? 1000 : 0)) | 0;
+            }
+          }
+          return `${floor.floorId}_${floor.floor}_${floor.isLiked ? 1 : 0}_${floor.likeCount ?? 0}_${floor.commentsTotal ?? 0}_${cs?.length ?? 0}_${fp}`;
+        })
         ListItem() {
           this.FooterSentinel()
         }
@@ -6521,13 +6551,27 @@ struct ThreadDetail {
       if (total > 3) {
         Row() {
           Blank()
-          Button(this.openingSubPost ? '正在打开楼中楼' : '查看更多楼中楼')
+          // 文字链按压反馈（2026-12-07）：原 Button 写法只设普通属性，但 Button 内置按压态
+          // （灰底 + 投影 + 胶囊内边距）优先级高于普通属性，按下时会把透明底与几何全部顶掉，
+          // 表现为一块外扩的带阴影灰胶囊。改用 Text + 自绘按压态：几何完全自控、无任何内置按钮样式。
+          // （A 方案的 stateStyles 已被 SDK 排除：每态只允许 1 个属性，且属性值含 this 三元表达式时
+          //   ets-loader 变换器崩溃 00308018 "Node must have a real position"。）
+          Text(this.openingSubPost ? '正在打开楼中楼' : '查看更多楼中楼')
             .fontSize(fs(12, this.fontScale))
             .fontColor(Theme.brand())
-            .backgroundColor(Color.Transparent)
             .enabled(!this.openingSubPost)
-            // 链接下沿到卡底由楼层卡 padding(Spacing.lg) 单层承担，与顶部用户名行上方留空(16)一致
-            .padding({ left: 0, right: 0, top: 2, bottom: 0 })
+            // 上下保持原几何（top 2 / bottom 0）：链接下沿到卡底由楼层卡 padding(Spacing.lg) 单层承担，与顶部用户名行上方留空(16)一致
+            // 左右各留 6vp：按压底贴住文字但不挤压字形（0 会紧贴字形边缘）
+            .padding({ left: 6, right: 6, top: 2, bottom: 0 })
+            .borderRadius(8)
+            .backgroundColor(this.subPostPressPid === parentPid ? (this.isDark ? '#333173FF' : '#1A3173FF') : Color.Transparent)
+            .onTouch((event: TouchEvent) => {
+              if (event.type === TouchType.Down) {
+                this.subPostPressPid = parentPid;
+              } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+                this.subPostPressPid = '';
+              }
+            })
             .onClick(() => { this.openSubPostDetail(parentPid, parentFloor, total); })
           Blank()
         }

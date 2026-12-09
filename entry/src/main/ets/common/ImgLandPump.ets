@@ -41,6 +41,33 @@ let imgLandPumpTimer: number = -1;
 /** 单帧最多落地张数（每 16ms） */
 const IMG_LAND_PER_FRAME: number = 2;
 
+/**
+ * 首帧直出配额（2026-12-08 图片「滑到才出图」根治）。
+ *
+ * 背景：命中本地缓存的图片本可首帧直接用 file://（零闪、不白块），但全量直出会让
+ * 首屏 6 层 × 9 图同帧写入 → 实测 75ms 大帧；全部排队又会让图片晚 16ms×N 上屏，
+ * 用户体感是「滑到了才从白块变成图片」。
+ *
+ * 折中：每帧最多允许 4 张**首帧直出**（不排队、不闪），超出部分排队落地（不产生大帧）。
+ * 配额按 16ms 窗口重置。
+ */
+const IMG_DIRECT_PER_FRAME: number = 4;
+let directQuotaUsed: number = 0;
+let directQuotaAt: number = 0;
+
+export function canLandDirectly(): boolean {
+  const now: number = Date.now();
+  if (now - directQuotaAt > 16) {
+    directQuotaAt = now;
+    directQuotaUsed = 0;
+  }
+  if (directQuotaUsed >= IMG_DIRECT_PER_FRAME) {
+    return false;
+  }
+  directQuotaUsed += 1;
+  return true;
+}
+
 export function queueImgLand(task: () => void): void {
   imgLandQueue.push(task);
   if (imgLandPumpTimer !== -1) {

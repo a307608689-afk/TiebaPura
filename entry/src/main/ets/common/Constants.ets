@@ -334,7 +334,7 @@ export const CACHE_TTL: CacheTtls = {
 export const PRIVACY_POLICY_VERSION: string = '2.0.0';
 /** 隐私政策在线地址（GitHub 渲染页；与仓库 docs/PRIVACY.md 同源） */
 export const PRIVACY_POLICY_URL: string =
-  'https://github.com/a307608689-afk/TiebaPura/blob/main/docs/PRIVACY.md';
+  'https://github.com/a307608689-afk/TiebaPura/blob/main/docs/05-release/PRIVACY.md';
 
 // 主题色（贴吧蓝）
 export const BRAND_BLUE: string = '#3173FF';

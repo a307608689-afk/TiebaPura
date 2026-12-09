@@ -690,6 +690,15 @@ export struct ThreadCard {
     // 一并延迟到「进入视口」或 1.5s 兜底（见 imgMountReady 注释）；静止场景保持原样秒出。
     if (this.getImageCount() > 0 && PerfTrace.isScrollingRecent(300)) {
       this.imgMountReady = false;
+      // 2026-12-08（滑到才出图根治）：原来只靠 onVisibleAreaChange 首次可见或 1.5s 兜底，
+      // 用户体感是「图片要滑到了才从白块变成图片」。改为挂载后 1~2 帧就挂图片节点（不等可见），
+      // 并走分批泵（每帧 2 张）避免滚动中多张卡同帧建 Image 节点（每张 7~9ms 解码）。
+      queueImgLand((): void => {
+        if (!this.disposed) {
+          this.mountImagesNow();
+        }
+      });
+      // 兜底：泵异常/队列积压时 1.5s 后强制挂
       this.imgMountTimer = setTimeout(() => {
         this.imgMountTimer = -1;
         this.mountImagesNow();

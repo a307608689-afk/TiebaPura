@@ -1,5 +1,6 @@
 # API 26 沉浸光感（Immersive Light Sense）官方能力全解
 
+> **状态**：📖 参考 · 查官方参数 / 能力范围 · 最后更新：2026-09-10 · 归属：`02-immersive/` · 索引：[docs/README.md](../README.md)
 > **定位**：本文是**官方能力的权威底稿**（what the platform actually provides），不掺工程实现建议。
 > 工程侧怎么用、有哪些历史坑 → 见 `新API26沉浸光感经验汇总.md`；两篇配合看。
 > **取证日期**：2026-09-10
@@ -11,6 +12,7 @@
 ---
 
 ## 0. TL;DR（十句话）
+<a id="api26-0"></a>
 
 1. 沉浸光感是 **API 26.0.0（HarmonyOS 7）** 才有的新能力，ArkUI 侧入口是 `uiMaterial` 命名空间 + 通用属性 `systemMaterial`，**全部成员 `@since 26.0.0`**。【SDK d.ts】
 2. 它由两部分组成：**沉浸式系统材质**（本文主角）+ **沉浸式空间动效**（弹窗/菜单的形变、流光、粒子，开发者零适配）。【官方文档】
@@ -29,6 +31,7 @@
 ---
 
 ## 1. 文档地图与两套材质体系
+<a id="api26-1"></a>
 
 ### 1.1 官方章节树
 
@@ -72,6 +75,7 @@ API 参考：`harmonyos-references/arkts-apis-uimaterial`（`@ohos.arkui.uiMater
 ---
 
 ## 2. 生效前提（三件事，缺一不可）
+<a id="api26-2"></a>
 
 | # | 前提 | 细节 | 证据 |
 |---|---|---|---|
@@ -93,6 +97,7 @@ API 参考：`harmonyos-references/arkts-apis-uimaterial`（`@ohos.arkui.uiMater
 ---
 
 ## 3. 应用级开关 `MaterialState`
+<a id="api26-3"></a>
 
 ### 3.1 三态语义
 
@@ -124,6 +129,7 @@ const info: uiMaterial.MaterialInfo = uiMaterial.getMaterialInfo();
 ---
 
 ## 4. ★ 生效范围（本能力最重要的一条）
+<a id="api26-4"></a>
 
 ### 4.1 A 档 —— 页面内**任意区域**都生效
 
@@ -157,11 +163,12 @@ Material inactive: out of scope. Use component in navigation title bar or Tabbar
 1. 把需要材质的组件放进 Navigation/NavDestination 标题栏，或 `BarPosition.End` 的底部 TabBar；
 2. 满足不了就**改用 `backgroundColor` 等通用属性**替代材质效果。
 
-> **结论（划重点）**：通用属性 `systemMaterial` 定义在 `CommonMethod` 上（`common.d.ts:23521`），**任何组件都能编译通过**，但**渲染层按 §4.1/§4.2 裁剪**。这是"能编译 ≠ 能渲染"的典型陷阱，也是本工程旧版指南（`immersive-material-guide.md`，未随工程入库）§10.1 的旧表述需要更正的地方（见 §14.3）。
+> **结论（划重点）**：通用属性 `systemMaterial` 定义在 `CommonMethod` 上（`common.d.ts:23521`），**任何组件都能编译通过**，但**渲染层按 §4.1/§4.2 裁剪**。这是"能编译 ≠ 能渲染"的典型陷阱，也是本工程早期手册（未随工程入库）§10.1 的旧表述需要更正的地方（见 §14.3）。
 
 ---
 
 ## 5. ArkTS API 全量（`uiMaterial`）
+<a id="api26-5"></a>
 
 > 全部成员 `@since 26.0.0`；`@stagemodelonly`；`@crossplatform`；`@atomicservice`；`Material` 基类额外支持 ArkTS 卡片（`@form`）。
 > 源文件：`sdk/default/openharmony/ets/api/@ohos.arkui.uiMaterial.d.ts`；导入：`import { uiMaterial } from '@kit.ArkUI';`
@@ -235,6 +242,7 @@ new uiMaterial.ImmersiveMaterial()
 ---
 
 ## 6. 逐组件适配细则
+<a id="api26-6"></a>
 
 ### 6.1 导航类
 
@@ -283,6 +291,7 @@ new uiMaterial.ImmersiveMaterial()
 ---
 
 ## 7. 开启 / 关闭：完整决策表
+<a id="api26-7"></a>
 
 ### 7.1 组件级开启的三种方式【官方文档】
 
@@ -306,6 +315,7 @@ new uiMaterial.ImmersiveMaterial()
 ---
 
 ## 8. `colorInvert` 自动反色详解
+<a id="api26-8"></a>
 
 ### 8.1 四个必须同时满足的条件【官方文档】
 
@@ -359,6 +369,7 @@ new uiMaterial.ImmersiveMaterial()
 ---
 
 ## 9. 设备算力档位（`MaterialLevel`）
+<a id="api26-9"></a>
 
 | 枚举 | 值 | 含义 | 效果实现方式 | `style` | `colorInvert` | `lightEffect` | `materialColor` | `applyShadow` / `interactive` |
 |---|---|---|---|---|---|---|---|---|
@@ -378,6 +389,7 @@ new uiMaterial.ImmersiveMaterial()
 ---
 
 ## 10. 功耗优化（官方七条 + 验收清单）
+<a id="api26-10"></a>
 
 ### 10.1 七条约束
 
@@ -414,6 +426,7 @@ new uiMaterial.ImmersiveMaterial()
 ---
 
 ## 11. 官方典型场景（两个落地范式）
+<a id="api26-11"></a>
 
 > 来源：`arkts-immersive-light-sample`
 
@@ -451,6 +464,7 @@ ExpandSafeArea(SYSTEM)  →  ImmersiveMaterial  →  BarStyle.STACK + GRADUAL_BL
 ---
 
 ## 12. FAQ 速查（官方 + 本工程实测）
+<a id="api26-12"></a>
 
 | 现象 | 根因 | 解法 |
 |---|---|---|
@@ -469,6 +483,7 @@ ExpandSafeArea(SYSTEM)  →  ImmersiveMaterial  →  BarStyle.STACK + GRADUAL_BL
 ---
 
 ## 13. 原生 C API（`native_material.h`，`@since 26.0.0`）
+<a id="api26-13"></a>
 
 > 头文件：`sdk/default/openharmony/native/sysroot/usr/include/arkui/native_material.h`
 > 库：`libace_ndk.z.so`；对应属性：`NODE_SYSTEM_MATERIAL`。
@@ -491,6 +506,7 @@ ExpandSafeArea(SYSTEM)  →  ImmersiveMaterial  →  BarStyle.STACK + GRADUAL_BL
 ---
 
 ## 14. 与本工程（TiebaPura）的对照
+<a id="api26-14"></a>
 
 ### 14.1 已满足的前提
 
@@ -539,7 +555,7 @@ entry/src/main/ets/common/Theme.ets:25-40（现状）
 > **复核结论 —— 低版本确实会被调用**：`ImmMaterial.*` 在本工程有 100+ 处**无条件**调用（`.systemMaterial(ImmMaterial.X())`，24 个文件），没有任何逐点判断。故新增 `createMaterial()` 统一构造：不支持 / 构造失败一律返回 `undefined` ——`common.d.ts:23511` 官方注释原文 *Setting it to **undefined** will make the component return to the no-material effect*，即「无材质」正是官方语义。`ImmMaterial.*` 与各 `ensureXxx()` 返回类型随之放宽为 `| undefined`，**所有调用点零改动**（`systemMaterial(material: SystemUiMaterial | undefined)` 与各 options 的 `systemMaterial?` 都接受 undefined）。
 > 顺带修复：`Index.ets` 底栏 `MaterialManager.isSupported() ? Color.Transparent : Theme.manualGlass(...)` 在 API 23~25 上原本会丢兜底色（门限一收紧即自动归位）。构建 `BUILD SUCCESSFUL`。
 
-**（2）旧版指南 `immersive-material-guide.md`（未随工程入库）§10.1 表格中"组件通用属性：页面主体任意元素直接挂载即渲染"表述有误**
+**（2）早期工程手册（未随工程入库）§10.1 表格中"组件通用属性：页面主体任意元素直接挂载即渲染"表述有误**
 
 - 官方 §4 明确：**其他组件（含通用属性）只在 Navigation/NavDestination 标题栏 或 `BarPosition.End` 底部 TabBar 生效**；
 - 该文件 §10.3 已用真机 probe 得出正确结论（自绘弹窗挂材质仍不渲染），但 §10.1 的表格没同步，两处自相矛盾；
@@ -629,6 +645,7 @@ Navigation() {
 ---
 
 ## 15. 参考链接
+<a id="api26-15"></a>
 
 **官方文档（加 `.md` 可直出正文）**
 - 沉浸光感总览：`https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/arkts-immersive-light-sense`
@@ -655,5 +672,5 @@ Navigation() {
 - `sdk/default/hms/ets/api/@hms.hds.hdsMaterial.d.ets`（HDS 侧 `hdsMaterial`，`@since 6.1.0(23)`）
 
 **工程内关联文档**
-- 旧版工程实现指南 `immersive-material-guide.md`（怎么用 / 历史坑 / 备选真模糊方案）——**该文件未随工程入库**，现行请看 `新API26沉浸光感经验汇总.md`
+- 工程实现指南：**该书未随工程入库**（历史上曾单独维护，勿再引用文件名）；现行内容见 `新API26沉浸光感经验汇总.md`（怎么用 / 历史坑）+ `通用-沉浸顶栏三件套.md`（模板）
 - 本文：官方能力底稿（平台到底给什么、边界在哪）

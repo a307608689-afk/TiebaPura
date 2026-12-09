@@ -133,6 +133,53 @@ const HOME_PREFETCH_DISTANCE_LIST: number = 5000;
  * 多列（平板/分屏）与关注流不走本开关，保持原 Scroll 分支。
  */
 const USE_LIST_MODE: boolean = true;
+/**
+ * 多列档容器开关（S1，2026-12-08）：
+ * true  = 推荐流多列走 `WaterFlow + LazyForEach`（虚拟化，与单列 List 统一；消除分桶重算/整列重建导致的闪烁与跳动）
+ * false = 回退 `Scroll` + 列分桶全量渲染（备份：backup/home_multicol_20261208/）
+ * 关注流多列仍走分桶分支（S2 再迁）。回退只需把本常量置 false。
+ */
+const HOME_MULTI_USE_WATERFLOW: boolean = true;
+/**
+ * 关注流多列容器开关（S2，2026-12-08）：与推荐流同构（见 RecommendWaterFlow / FollowingWaterFlow）。
+ * true  = 关注流多列走 `WaterFlow + LazyForEach`；false = 回退 `Scroll` + 列分桶（旧分支原样保留）。
+ * 备份：backup/home_multicol_s2_20261208/
+ */
+const HOME_MULTI_FOLLOW_USE_WATERFLOW: boolean = true;
+/**
+ * 多列 WaterFlow 顶部上移量（vp）：把列表布局区从「顶栏下方」上移到「屏幕顶（root 顶）」，
+ * 让容器视口**覆盖顶栏覆盖区** —— 内容滚进顶栏玻璃区时仍在容器视口内 → 正常绘制（玻璃下可见内容）。
+ *
+ * 取值 = 列表区起点(Refresh top，实测 196px) − root 顶(实测 78px) = 118px = 59vp。
+ *
+ * 2026-12-08 三轮结论（勿再走回头路）：
+ *  ① 顶部塞 108vp 空白 FlowItem → 只撑住首屏，滚动必然消耗掉让位区，内容照样滚进顶栏区被剔除；
+ *  ② 外层 Column padding-top 把容器下移到顶栏下缘 → 同理，滚动时 item 越过容器上边界仍被剔除
+ *     （竖屏 dump 实证：容器 top=216 已对齐顶栏下缘，但 FlowItem top=78、且有 FlowItem 为 [0,0][0,0]）；
+ *  ③ **只有让容器布局区覆盖顶栏区**（本方案）才能让滚入顶栏区的 item 继续绘制。
+ *  注意：必须改**布局边界**（负 margin），用 translate 只改绘制位置、剔除窗口不变，无效。
+ *
+ * ⚠ 换形态/设备（状态栏高度不同 → 列表区起点变化）时需复核本值：dumpLayout 看列表容器 top 是否等于 root 顶。
+ */
+const HOME_MULTI_TOP_LIFT: number = 59;
+/**
+ * 多列顶部让位空白 item 高度（vp）：容器已上移到 root 顶（39vp），首屏内容从顶栏胶囊下沿附近开始。
+ * 取值 47vp（2026-12-08 用户反馈「顶部留空稍微少点」后由 69 调小）：
+ *   卡片顶部 = 容器顶(78px) + 47vp(94px) + rowsGap(24px) = 196px；
+ *   顶栏胶囊下沿 171px → 留约 25px 呼吸；卡片顶部略进入顶栏玻璃区（<216px）也能正常绘制
+ *   （容器视口已覆盖顶栏区），不会像旧方案那样被剔除。
+ * 让位 item 会被滚动消耗，但**消耗后内容进入顶栏区仍绘制**，
+ * 这正是与「只加让位 item」旧方案的根本差别：旧方案容器边界在顶栏下方，滚上去就被剔除。
+ * WaterFlow 不支持单项跨列 → 必须按列数铺（见 colSlotIndexes）。
+ */
+const HOME_MULTI_TOP_SPACER: number = 47;
+/**
+ * 多列 WaterFlow 预创建项数：多列同屏卡数约为单列的 3 倍，取 23 起步
+ * （依据 docs/01-layout/帖子楼层与信息流渲染架构（List 虚拟化与整层消失）.md §九 cachedCount 权衡：
+ *  过小会重现「下一层在屏幕边缘突然跳出」与整层消失，过大则把单卡创建成本摊到更多帧）。
+ * 2026-12-08：底部让位按列数铺空白 FlowItem（+列数），20 → 23；顶部改用外层 padding-top，不再占 item。
+ */
+const HOME_MULTI_CACHED_COUNT: number = 26;
 /** 关注动态页：本地切片分页每页条数（聚合结果一次性拉回，翻页零请求） */
 const FOLLOW_FEED_PAGE_SIZE: number = 20;
 
@@ -679,6 +726,44 @@ export struct HomeTab {
   }
 
   /**
+   * 多列档单卡宽度（vp，数值）—— **FlowItem 内禁止用 `width('100%')`**：
+   * 实测（uitest dumpLayout，2026-12-08）FlowItem 宽 944px 时其第一层子组件 `width('100%')`
+   * 拿到的是 **WaterFlow 整宽 2880px**（百分比基准取父容器而非 FlowItem），导致卡片按 2816px
+   * 排版却只有 944px 可见 —— 图片只露左上一小块、文字被右边界裁掉、操作栏散在全宽。
+   * 与「Refresh/Tabs 包裹容器内百分比子项解析异常」同族。给确定数值后内部百分比即正常。
+   * 列宽 = (WaterFlow 实测内容宽 − 列间距×(列数−1)) ÷ 列数，与 `1fr` 列槽宽**严格相等**
+   * （列间距恒等于 columnsGap，卡片右侧不留白）。
+   * 2026-12-08 三轮实测教训：① 用 pageWidth 推算 → 口径偏小，卡片窄于列槽宽（901 vs 923px），
+   * 视觉列间距被放大；② 用固定 vp 轨道做列模板 → **本 SDK 不生效，退化成单列**；
+   * ③ 测量值必须**原样当 vp 用**（该处 `Area.width` 已是 vp，再 `px2vp` 会把 1408 压成 704）。
+   * 左右外边距由外层普通 Column 的 padding 承担，**不放 item 内**——三列都扣 32 会把
+   * 卡片间空隙放大成 columnsGap + 32 = 44vp。
+   */
+  private homeCardWidthVp(): number {
+    const cols: number = Math.max(1, this.homeColumns());
+    const base: number = this.wfWidthVp > 0
+      ? this.wfWidthVp
+      : Math.max(120, (this.pageWidth > 0 ? this.pageWidth : 360) - Spacing.lg * 2);
+    return Math.max(120, (base - Spacing.md * (cols - 1)) / cols);
+  }
+
+  /** 多列 WaterFlow 实测内容宽（vp）：onAreaChange 回填，原样使用（勿再 px2vp） */
+  @State private wfWidthVp: number = 0;
+
+  /**
+   * 列索引数组：供顶部/底部让位「按列数铺空白 FlowItem」用。
+   * WaterFlow **不支持单项跨列**，只放一个空白 item 会只占某一列 → 三列顶部/底部不齐。
+   */
+  private colSlotIndexes(): number[] {
+    const n: number = Math.max(1, this.homeColumns());
+    const out: number[] = [];
+    for (let i: number = 0; i < n; i++) {
+      out.push(i);
+    }
+    return out;
+  }
+
+  /**
    * 形态变化唯一挂点：只回填状态与列数标记，**不包任何过渡动画**
    * （列数模板不可补间，用 animateTo 包赋值只会让同一事务内其它属性出现「卡片已跳完、底栏还在爬」的错位，§4.6 H-G）。
    */
@@ -1070,9 +1155,12 @@ export struct HomeTab {
     await this.followFeed.load();
     const sets: FollowSets | null = await this.getFollowSets();
     if (sets === null || sets.names.size === 0) {
+      // [FEEDMORE] 诊断：关注吧集合未知（未登录/接口失败）→ 调用方会把本次记为空轮
+      console.info(`[FEEDMORE] engine sets null=${sets === null} names=${sets === null ? -1 : sets.names.size} cached=${this.followForumNamesLoaded}`);
       return false;
     }
     this.followFeed.setBars(sets.names);
+    console.info(`[FEEDMORE] engine ready bars=${sets.names.size} cached=${this.followForumNamesLoaded}`);
     return true;
   }
 
@@ -1082,17 +1170,24 @@ export struct HomeTab {
    */
   private kickPoolRefill(): void {
     if (!this.shouldOnlyFollow() || !this.followFeed.poolLow()) {
+      // [FEEDMORE] 诊断：补货未发起（开关/水位未低）
+      console.info(`[FEEDMORE] kick skip only=${this.shouldOnlyFollow()} poolLow=${this.followFeed.poolLow()} pool=${this.followFeed.poolSize()}`);
       return;
     }
     // 注（2026-09-29 留痕）：曾在此加「滚动静默门闸」（推迟到停手后发起），真机实测
     // FRS 请求 -53% 但 `dec` 仅 -20%、长帧占比无改善，且门闸在连续滚动下会把任务全部
     // 丢弃（defer=10/run=0/drop=10）导致供给被饿死 → 已回退。
     // 教训：只推迟「请求发起」无效——回包仍在滚动中到达；要治必须推迟「回包处理」。
+    const before: number = this.followFeed.poolSize();
+    console.info(`[FEEDMORE] kick refill START pool=${before} refilling=${this.followFeed.isRefilling()}`);
     this.ensureFollowEngine().then((ok: boolean): Promise<void> => {
       if (!ok) {
+        console.info('[FEEDMORE] kick engine NOT ready (sets null/empty)');
         return Promise.resolve();
       }
-      return this.followFeed.refill(POOL_HIGH);
+      return this.followFeed.refill(POOL_HIGH).then((): void => {
+        console.info(`[FEEDMORE] kick refill END before=${before} pool=${this.followFeed.poolSize()} zero=${this.followFeed.zeroRoundCount()}`);
+      });
     }).catch((_e: Error): void => {
       // 补货失败静默：下次出池/触底会再触发
     });
@@ -1644,10 +1739,255 @@ export struct HomeTab {
     .onAreaChange((oldValue: Area, newValue: Area) => this.onHomeViewportAreaChange(oldValue, newValue))
     .onScroll((xOffset: number, yOffset: number) => this.onHomeScroll(xOffset, yOffset))
     .onReachEnd(() => {
+      // [FEEDMORE] 诊断：触底事件本身是否派发
+      console.info(`[FEEDMORE] reachEnd loadState=${this.loadState} loading=${this.homeLoadingMore} hasMore=${this.homeHasMore} stalled=${this.homeStalledPages}`);
       if (this.loadState === LoadState.Success && !this.homeLoadingMore) {
         this.loadMoreHomeThreads();
       }
     })
+  }
+
+  /**
+   * 推荐流多列 WaterFlow（S1，2026-12-08）：与单列 RecommendList 同构的虚拟化容器，
+   * 取代「Scroll + 列分桶全量渲染」（分桶每次重组重算 + 卡高估算用单列几何 = 换列跳动与整列重建闪烁）。
+   *
+   * 三规则（整层消失根因 = 让位被容器当作视口边界，见
+   * docs/01-layout/帖子楼层与信息流渲染架构（List 虚拟化与整层消失）.md §二十）：
+   * 1. 容器不挂任何 padding（虚拟容器 padding 是裁剪区），左右边距放 FlowItem 内 Column 的 padding；
+   * 2. 底部让位用末尾空白 FlowItem，不用 padding({ bottom })；
+   * 3. 悬浮底栏不参与容器视口计算；clip(false) + expandSafeArea 原样保留（沉浸外观不动）。
+   *
+   * key 与单列一致（含 author / isLiked / likeCount）：LazyForEach key 不变时框架复用节点且不重跑
+   * item builder，昵称回填与点赞必须进 key 才会刷新画面（楼层渲染架构 §三 坑 2）。
+   * 不再采集卡高（分桶估算已不需要）。
+   */
+  @Builder
+  RecommendWaterFlow() {
+    // 外层普通 Column 承担「左右外边距 + 剩余高度」（普通容器 padding 是内容内缩、不会裁）；
+    // WaterFlow 自身不挂任何 padding（虚拟容器 padding 是裁剪区，见三规则）。
+    Column() {
+    WaterFlow({ scroller: this.homeScroller }) {
+      // 顶部让位（首屏内容从顶栏下缘开始，不被顶栏胶囊/搜索钮遮挡）。
+      // 容器已上移覆盖顶栏区（HOME_MULTI_TOP_LIFT），故让位 item 被滚动消耗后，
+      // 内容进入顶栏玻璃区仍正常绘制 —— 与旧「只加让位 item」方案的根本差别。
+      // WaterFlow 不支持单项跨列 → 按列数铺，否则各列顶部不齐。
+      ForEach(this.colSlotIndexes(), (i: number) => {
+        FlowItem() {
+          Column()
+            .width(this.homeCardWidthVp())
+            .height(HOME_MULTI_TOP_SPACER)
+        }
+      }, (i: number) => `top_${i}`)
+      LazyForEach(this.recDataSource, (item: ThreadItem) => {
+        FlowItem() {
+          Column() {
+            ThreadCard({
+              item: {
+                tid: item.tid,
+                postId: item.postId ?? '',
+                forumId: item.forumId,
+                title: item.title,
+                forumName: item.forumName,
+                forumAvatar: item.forumAvatar ?? '',
+                author: item.author,
+                authorId: item.authorId,
+                authorAvatar: item.authorAvatar ?? '',
+                replyNum: item.replyNum,
+                likeCount: item.likeCount ?? 0,
+                isLiked: item.isLiked ?? false,
+                abstract: item.abstract,
+                firstImage: item.firstImage ?? '',
+                images: item.images ?? [],
+                imageThumbs: item.imageThumbs ?? [],
+                createTime: item.createTime,
+                isTop: item.isTop,
+                isGood: item.isGood,
+              } as ThreadItemData,
+              onTap: (tid: string) => this.openThreadByTid(tid),
+              onLike: (tid: string, postId: string, liked: boolean) => this.handleLike(tid, postId, liked),
+              onShare: (d: ThreadSharePayload) => this.shareThread(d),
+              onComment: (tid: string) => this.openThreadByTid(tid),
+              onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name),
+              onImageTap: (info: FeedImageTapInfo) => this.openFeedImage(info)
+            })
+          }
+          // 数值宽度：FlowItem 内 width('100%') 会取 WaterFlow 整宽（见 homeCardWidthVp 注释）
+          // 左右外边距已由外层 Column 承担，item 内不再加 padding（否则三列都扣 32 → 卡片间空隙 44vp）
+          .width(this.homeCardWidthVp())
+        }
+      }, (item: ThreadItem) => `${item.tid}_${item.author}_${item.isLiked ? 1 : 0}_${item.likeCount ?? 0}`)
+      // 预加载/触底加载进行中的占位尾卡
+      if (this.homeLoadingMore && this.homeHasMore) {
+        FlowItem() {
+          Row({ space: 8 }) {
+            LoadingProgress()
+              .width(20)
+              .height(20)
+            Text('正在加载更多…')
+              .fontSize(13)
+              .fontColor('#8A8A8A')
+          }
+          .width(this.homeCardWidthVp())
+          .height(56)
+          .justifyContent(FlexAlign.Center)
+        }
+      }
+      // 底部让位（悬浮底栏）：空白 FlowItem —— 不能用容器 padding（裁剪区会让内容在底栏上缘被剔除）
+      // 同样按列数铺：只放一个会只占某一列的末格，导致三列底部不齐
+      ForEach(this.colSlotIndexes(), (i: number) => {
+        FlowItem() {
+          Column()
+            .width(this.homeCardWidthVp())
+            .height(150)
+        }
+      }, (i: number) => `bottom_${i}`)
+    }
+    .width('100%')
+    .height('100%')
+    // 列模板必须与 homeColumns() 单点同源（禁止直绑 this.columns）；本 SDK 的 columnsTemplate/columnsGap/rowsGap 是链式属性
+    // 必须用 1fr：固定 vp 轨道在本 SDK 不生效（实测退化成单列）
+    .columnsTemplate(this.homeColumnsTemplate())
+    .columnsGap(Spacing.md)
+    .rowsGap(Spacing.md)
+    .cachedCount(HOME_MULTI_CACHED_COUNT)
+    .scrollBar(BarState.Off)
+    .edgeEffect(EdgeEffect.Spring)
+    .clip(false)
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+    .onAreaChange((oldValue: Area, newValue: Area) => {
+      // 实测内容宽原样当 vp 用（该处 Area.width 已是 vp，再 px2vp 会把 1408 压成 704 → 卡片窄一半）
+      const w: number = Number(newValue.width);
+      if (w > 0 && w !== this.wfWidthVp) {
+        this.wfWidthVp = w;
+      }
+      this.onHomeViewportAreaChange(oldValue, newValue);
+    })
+    .onScroll((xOffset: number, yOffset: number) => this.onHomeScroll(xOffset, yOffset))
+    .onReachEnd(() => {
+      if (this.loadState === LoadState.Success && !this.homeLoadingMore) {
+        this.loadMoreHomeThreads();
+      }
+    })
+    }
+    // 外层 Column：左右外边距（Spacing.lg）+ 剩余高度 + **负 margin 上移覆盖顶栏区**
+    // 上移后列表布局区从 root 顶开始（实测 78px），顶栏悬浮在上层 —— 内容滚进顶栏玻璃区仍绘制。
+    // 必须用 margin（改布局边界）；translate 只改绘制位置、剔除窗口不变，无效。
+    .width('100%')
+    .layoutWeight(1)
+    .padding({ left: Spacing.lg, right: Spacing.lg })
+    .margin({ top: -HOME_MULTI_TOP_LIFT })
+  }
+
+  /**
+   * 关注流多列 WaterFlow（S2，2026-12-08）：与 RecommendWaterFlow 完全同构，
+   * 差异仅在 scroller（folScroller）/ 数据源（folDataSource）/ 触底与尾卡条件（fol*）。
+   * 全部坑位与结论见 RecommendWaterFlow 注释与楼层渲染架构 §21.6~§21.8。
+   */
+  @Builder
+  FollowingWaterFlow() {
+    // 外层普通 Column：左右外边距 + 剩余高度 + 负 margin 上移覆盖顶栏区（同推荐流）
+    Column() {
+      WaterFlow({ scroller: this.folScroller }) {
+        // 顶部让位：按列数铺（WaterFlow 不支持单项跨列）；容器已覆盖顶栏区，滚入顶栏玻璃区仍绘制
+        ForEach(this.colSlotIndexes(), (i: number) => {
+          FlowItem() {
+            Column()
+              .width(this.homeCardWidthVp())
+              .height(HOME_MULTI_TOP_SPACER)
+          }
+        }, (i: number) => `top_${i}`)
+        LazyForEach(this.folDataSource, (item: ThreadItem) => {
+          FlowItem() {
+            Column() {
+              ThreadCard({
+                item: {
+                  tid: item.tid,
+                  postId: item.postId ?? '',
+                  forumId: item.forumId,
+                  title: item.title,
+                  forumName: item.forumName,
+                  forumAvatar: item.forumAvatar ?? '',
+                  author: item.author,
+                  authorId: item.authorId,
+                  authorAvatar: item.authorAvatar ?? '',
+                  replyNum: item.replyNum,
+                  likeCount: item.likeCount ?? 0,
+                  isLiked: item.isLiked ?? false,
+                  abstract: item.abstract,
+                  firstImage: item.firstImage ?? '',
+                  images: item.images ?? [],
+                  imageThumbs: item.imageThumbs ?? [],
+                  createTime: item.createTime,
+                  isTop: item.isTop,
+                  isGood: item.isGood,
+                } as ThreadItemData,
+                onTap: (tid: string) => this.openThreadByTid(tid),
+                onLike: (tid: string, postId: string, liked: boolean) => this.handleLike(tid, postId, liked),
+                onShare: (d: ThreadSharePayload) => this.shareThread(d),
+                onComment: (tid: string) => this.openThreadByTid(tid),
+                onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name),
+                onImageTap: (info: FeedImageTapInfo) => this.openFeedImage(info)
+              })
+            }
+            // 数值宽度：FlowItem 内 width('100%') 会取 WaterFlow 整宽（见 homeCardWidthVp 注释）
+            .width(this.homeCardWidthVp())
+          }
+        }, (item: ThreadItem) => `${item.tid}_${item.author}_${item.isLiked ? 1 : 0}_${item.likeCount ?? 0}`)
+        // 预加载/触底加载进行中的占位尾卡（关注流独立状态）
+        if (this.folLoadingMore && this.folHasMore) {
+          FlowItem() {
+            Row({ space: 8 }) {
+              LoadingProgress()
+                .width(20)
+                .height(20)
+              Text('正在加载更多…')
+                .fontSize(13)
+                .fontColor('#8A8A8A')
+            }
+            .width(this.homeCardWidthVp())
+            .height(56)
+            .justifyContent(FlexAlign.Center)
+          }
+        }
+        // 底部让位（悬浮底栏）：按列数铺空白 FlowItem
+        ForEach(this.colSlotIndexes(), (i: number) => {
+          FlowItem() {
+            Column()
+              .width(this.homeCardWidthVp())
+              .height(150)
+          }
+        }, (i: number) => `bottom_${i}`)
+      }
+      .width('100%')
+      .height('100%')
+      // 列模板必须与 homeColumns() 单点同源；必须用 1fr（固定 vp 轨道在本 SDK 不生效）
+      .columnsTemplate(this.homeColumnsTemplate())
+      .columnsGap(Spacing.md)
+      .rowsGap(Spacing.md)
+      .cachedCount(HOME_MULTI_CACHED_COUNT)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+      .clip(false)
+      .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+      .onAreaChange((oldValue: Area, newValue: Area) => {
+        // 实测内容宽原样当 vp 用（该处 Area.width 已是 vp，再 px2vp 会把 1408 压成 704）
+        const w: number = Number(newValue.width);
+        if (w > 0 && w !== this.wfWidthVp) {
+          this.wfWidthVp = w;
+        }
+        this.onHomeViewportAreaChange(oldValue, newValue);
+      })
+      .onScroll((xOffset: number, yOffset: number) => this.onHomeScroll(xOffset, yOffset))
+      .onReachEnd(() => {
+        if (this.folState === LoadState.Success && !this.folLoadingMore) {
+          this.loadMoreFollowingThreads();
+        }
+      })
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .padding({ left: Spacing.lg, right: Spacing.lg })
+    .margin({ top: -HOME_MULTI_TOP_LIFT })
   }
 
   /**
@@ -2268,7 +2608,10 @@ export struct HomeTab {
   }
 
   async loadMoreHomeThreads(silent: boolean = false): Promise<void> {
+    // [FEEDMORE] 诊断：入口快照（hasMore=false 即「保护性停止」已生效，后续所有触发都会被挡）
+    console.info(`[FEEDMORE] enter silent=${silent} only=${this.shouldOnlyFollow()} hasMore=${this.homeHasMore} stalled=${this.homeStalledPages} loading=${this.homeLoadingMore} len=${this.threads.length} pool=${this.followFeed.poolSize()} refilling=${this.followFeed.isRefilling()}`);
     if (this.homeLoadingMore || !this.homeHasMore || this.threads.length === 0) {
+      console.info(`[FEEDMORE] SKIP gate loading=${this.homeLoadingMore} hasMore=${this.homeHasMore} len=${this.threads.length}`);
       return;
     }
     this.homeLoadingMore = true;
@@ -2297,15 +2640,20 @@ export struct HomeTab {
       if (this.shouldOnlyFollow()) {
         // 仅关注吧模式：加载更多 = 从待展示池纯出（池进池出已单点去重）；
         // 池空时同步等一轮补货，仍空则交给空轮保护（stalledPages）停住
+        const poolBefore: number = this.followFeed.poolSize();
+        const refillingBefore: boolean = this.followFeed.isRefilling();
         const engineReady: boolean = await this.ensureFollowEngine();
+        console.info(`[FEEDMORE] pool branch engineReady=${engineReady} poolBefore=${poolBefore} refillingBefore=${refillingBefore} refillingNow=${this.followFeed.isRefilling()} bars=${this.followFeed.barCount()}`);
         if (engineReady && this.followFeed.poolSize() === 0) {
           await this.followFeed.refill(POOL_HIGH);
+          console.info(`[FEEDMORE] after inline refill pool=${this.followFeed.poolSize()} zero=${this.followFeed.zeroRoundCount()} starved=${this.followFeed.isStarved()}`);
         }
         if (myToken !== this.homeLoadToken) {
           return;
         }
         if (engineReady) {
           appended = this.followFeed.take(20);
+          console.info(`[FEEDMORE] take=${appended.length} poolLeft=${this.followFeed.poolSize()}`);
         }
       } else {
         const nextPage = this.homePage + 1;
@@ -2343,6 +2691,8 @@ export struct HomeTab {
         this.kickPoolRefill();
       }
       this.homeHasMore = this.homeStalledPages < 3;
+      // [FEEDMORE] 诊断：本次结算（appended=0 且 stalled 递增是「保护性停止」的计数源）
+      console.info(`[FEEDMORE] settle appended=${appended.length} stalled=${this.homeStalledPages} hasMore=${this.homeHasMore} pool=${this.followFeed.poolSize()} total=${this.threads.length}`);
     } catch (e) {
       // 预加载失败静默忽略，靠 onReachEnd 兜底重试；仅用户主动触底时提示
       if (!silent) {
@@ -3123,10 +3473,13 @@ export struct HomeTab {
       } else {
         // 刷新区整体下移到"推荐/关注动态"按钮下方：系统默认指示器从按钮下方出现，跟手、松手刷新
         Refresh({ refreshing: this.homeRefreshing, offset: 48, friction: 62 }) {
-          if (this.homeColumns() > 1) {
-            // ===== 多列分桶 Scroll（2026-12-04）：WaterFlow 虚拟容器在沉浸布局下有视口剔除
-            //（卡片滚入顶栏区整层消失，真机实证与 docs/楼层整层消失维护文档同源），
-            // 改 Scroll + 列分桶全量渲染（GoodCategoryPage 已验收范式），瀑布观感不变。
+          if (this.homeColumns() > 1 && HOME_MULTI_USE_WATERFLOW) {
+            // S1（2026-12-08）：推荐流多列迁 WaterFlow + LazyForEach 虚拟化（见 RecommendWaterFlow 注释）。
+            // 根因已定位（让位被容器当作视口边界），三规则规避即可安全使用虚拟容器。
+            this.RecommendWaterFlow()
+          } else if (this.homeColumns() > 1) {
+            // ===== 多列分桶 Scroll（2026-12-04 引入；2026-12-08 起仅作回退路径，HOME_MULTI_USE_WATERFLOW=false 时启用）=====
+            // 原注释：WaterFlow 虚拟容器在沉浸布局下有视口剔除（卡片滚入顶栏区整层消失）→ 改 Scroll + 列分桶全量渲染。
             // 分桶机制见 bucketFeedColumns。
             Scroll(this.homeScroller) {
               Column({ space: Spacing.md }) {
@@ -3334,8 +3687,11 @@ export struct HomeTab {
         }).layoutWeight(1)
       } else {
         Refresh({ refreshing: this.folRefreshing, offset: 48, friction: 62 }) {
-          if (this.homeColumns() > 1) {
-            // ===== 多列分桶 Scroll（2026-12-04）：与推荐流同款（WaterFlow 视口剔除退役，见推荐流注释）=====
+          if (this.homeColumns() > 1 && HOME_MULTI_FOLLOW_USE_WATERFLOW) {
+            // S2（2026-12-08）：关注流多列迁 WaterFlow + LazyForEach（与推荐流同构，见 FollowingWaterFlow 注释）
+            this.FollowingWaterFlow()
+          } else if (this.homeColumns() > 1) {
+            // ===== 多列分桶 Scroll（2026-12-04 引入；2026-12-08 起仅作回退路径，HOME_MULTI_FOLLOW_USE_WATERFLOW=false 时启用）=====
             Scroll(this.folScroller) {
               Column({ space: Spacing.md }) {
                 Row({ space: Spacing.md }) {

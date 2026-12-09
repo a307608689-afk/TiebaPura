@@ -54,4 +54,5 @@ desktop.ini
 *.bak2
 *.bak3
 /build_log.txt
+/*.log
 /logs/

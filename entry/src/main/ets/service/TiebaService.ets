@@ -25,6 +25,7 @@ import { ProtoReader, ProtoWriter } from '../network/ProtobufCodec';
 import { ErrorMessage } from '../model/TiebaProtoSchema';
 import { decodePbPageTask, decodeFrsPageTask, decodePbFloorTask } from '../network/DetailDecodeTask';
 import { AuthManager } from './AuthManager';
+import { ForumSignStore } from './ForumSignStore';
 import { CacheManager } from '../cache/CacheManager';
 import { ImageCache } from '../cache/ImageCache';
 import { PerfTrace } from '../common/PerfTrace';
@@ -366,6 +367,26 @@ interface SignForumResult {
 }
 
 /**
+ * 单吧签到态（服务端权威）：来自 modern JSON 版 frs/page 的 forum.sign_in_info.user_info。
+ * is_sign_in 由服务端按北京时间判定，天然实现「官方贴吧签到后本 App 同步」与跨时区正确性。
+ */
+export interface ForumSignState {
+  /** 今日是否已签到 */
+  signed: boolean;
+  /** 连续签到天数（cont_sign_num；未签到时可能是上次值，调用方仅在 signed 时使用） */
+  days: number;
+  /** 今日签到排名（user_sign_rank；未签到时可能是上次值） */
+  rank: number;
+}
+
+/** 签到态查询结果的内存缓存项（当天有效） */
+interface SignStateCacheEntry {
+  /** 查询当日（北京时间 YYYY-MM-DD） */
+  date: string;
+  state: ForumSignState;
+}
+
+/**
  * 回复表情面板条目（P1 回复功能）：name = 表情中文名（发送编码 `#(name)`），url = 展示图源
  * （黄豆高清源优先，见 EMOJI_CDN_HD / resolveCFieldEmojiUrl 分流规则）。
  */
@@ -504,6 +525,11 @@ export class TiebaService {
   private cachedForumHeader: ForumHeaderInfo | null = null;
   /** cachedForumHeader 所属吧名（kw 原样记录）：ThreadList 取头时校验，防止上一个吧的头串显 */
   private cachedForumHeaderKw: string = '';
+  /**
+   * 单吧签到态查询结果的内存缓存（key = 账号uid_吧名，value 带日期戳）：
+   * 当天有效，避免频繁进出未签到的吧时反复打 JSON 查询（未签到不落盘，否则每次进吧都会查）。
+   */
+  private signStateCache: Map<string, SignStateCacheEntry> = new Map<string, SignStateCacheEntry>();
   /** 精选二级分类缓存（最近一次 is_good proto 请求的 forum.good_classify）：精选分类页首屏复用 */
   private cachedGoodClassify: GoodClassifyMessage[] = [];
   /** cachedGoodClassify 所属吧名：跨吧校验，防串显 */
@@ -650,6 +676,74 @@ export class TiebaService {
       hasFrsStar: toNum(forum.has_frs_star) === 1,
     };
     this.cachedForumHeaderKw = requestKw;
+  }
+
+  /**
+   * 查询单吧「今日是否已签到」的服务端权威状态。
+   *
+   * 数据源：modern JSON 版 frs/page 的 forum.sign_in_info.user_info
+   * （is_sign_in / cont_sign_num / user_sign_rank）。走 JSON 侧的原因：
+   *   · 吧主页主路径是 protobuf，其 schema（FrsForumMessage/UserMessage）不含签到字段；
+   *   · 关注列表接口 /c/f/forum/like 实测完全不返回签到字段（原始对象只有等级/积分/头像）。
+   * 请求量控制：rn=1 只取吧对象；结果按「账号 + 吧名 + 当日（北京时间）」内存缓存，
+   * 未签到的吧当天也只查一次。失败返回 null，调用方静默回落本地记录。
+   */
+  async fetchForumSignState(forumName: string): Promise<ForumSignState | null> {
+    const kw: string = forumName.trim();
+    if (kw.length === 0) {
+      return null;
+    }
+    const uid: string = AuthManager.getInstance().getActiveUid();
+    const cacheKey: string = `${uid}_${kw}`;
+    const today: string = ForumSignStore.todayStamp();
+    const cached: SignStateCacheEntry | undefined = this.signStateCache.get(cacheKey);
+    if (cached !== undefined && cached.date === today) {
+      return cached.state;
+    }
+    try {
+      const payload = await this.requestModernApi(API.FORUM_PAGE, {
+        kw: kw,
+        pn: '1',
+        sort_type: '0',
+        is_good: '0',
+        q_type: '2',
+        st_type: 'tb_forumlist',
+        with_group: '0',
+        rn: '1',
+        _client_version: '11.10.8.6',
+        client_type: '2',
+        _os_version: '26',
+        _client_type: '2',
+        scr_dip: '1',
+        scr_h: '800',
+        scr_w: '360',
+      });
+      const forumObj = payload.forum;
+      if (forumObj === undefined || forumObj === null) {
+        return null;
+      }
+      const rawObj: Record<string, Object> = JSON.parse(JSON.stringify(forumObj)) as Record<string, Object>;
+      const signInfo = rawObj['sign_in_info'] as Record<string, Object> | undefined;
+      if (signInfo === undefined || signInfo === null) {
+        return null;
+      }
+      const userInfo = signInfo['user_info'] as Record<string, Object> | undefined;
+      if (userInfo === undefined || userInfo === null) {
+        return null;
+      }
+      const state: ForumSignState = {
+        signed: this.readNumber(userInfo, ['is_sign_in']) === 1,
+        days: this.readNumber(userInfo, ['cont_sign_num']),
+        rank: this.readNumber(userInfo, ['user_sign_rank']),
+      };
+      const entry: SignStateCacheEntry = { date: today, state: state };
+      this.signStateCache.set(cacheKey, entry);
+      console.info(`[SIGNSTATE] kw=${kw} signed=${state.signed} days=${state.days} rank=${state.rank}`);
+      return state;
+    } catch (e) {
+      console.info(`[SIGNSTATE] kw=${kw} FAIL ${(e as Error).message}`);
+      return null;
+    }
   }
 
   /**

@@ -1,5 +1,6 @@
 # TiebaPura 设备形态适配总篇
 
+> **状态**：🟢 活文档 · 改布局前必读 · 最后更新：2026-12-08 · 归属：`01-layout/` · 索引：[docs/README.md](../README.md)
 > 合并自（2026-12-08）：`TiebaPura平板适配.md`（3745 行 / 35.6 万字）、`TiebaPura大折叠适配.md`、`TiebaPura阔直屏适配.md` —— 三份原文件已删除，内容全文收录于本文（平板为主干，大折叠 / 阔直屏见 §七 / §八）。
 > 覆盖形态：手机 / 平板 · 2in1 / 阔直屏（Pura X View、Pura X 展开态）/ 大折叠（Mate X 系列展开态）/ 阔折叠（Pura X Max 展开态）/ 小窗 · 分屏 · 自由多窗。
 > 阅读顺序：先看 **§A 形态判定**与 **§B 通用口径**（跨形态唯一真源），再按下表进 §四（逐界面）或 §七 / §八（形态差异）。
@@ -234,7 +235,7 @@
 
 | # | 页面 | 文件 | 类型 | 状态 |
 |---|------|------|------|------|
-| 1 | 首页 | `pages/HomeTab.ets` | 主 Tab | **已落地（2026-09-13，**方案 B 行分组** + **平板横 3 / 竖 2 列**，构建通过，见 4.2；方案 A `WaterFlow` 真机首测被否决后已回退；横屏曾因行内高度差过大收为 2 列〔决策 9〕，同日按用户拍板**撤销并恢复 3 列**〔决策 10〕）** |
+| 1 | 首页 | `pages/HomeTab.ets` | 主 Tab | **已落地（2026-09-13，**方案 B 行分组** + **平板横 3 / 竖 2 列**，构建通过，见 4.2；方案 A `WaterFlow` 真机首测被否决后已回退；横屏曾因行内高度差过大收为 2 列〔决策 9〕，同日按用户拍板**撤销并恢复 3 列**〔决策 10〕）**；**2026-12-08 S1：推荐流多列档容器迁回 `WaterFlow + LazyForEach`（开关 `HOME_MULTI_USE_WATERFLOW`，回退 = Scroll + 列分桶；详见 4.2 末尾「S1」小节与 [帖子楼层与信息流渲染架构 §二十一](./帖子楼层与信息流渲染架构（List 虚拟化与整层消失）.md#sec21)）** |
 | 2 | 进吧 | `pages/ForumsTab.ets` | 主 Tab | 已确认（见 4.1） |
 | 3 | 收藏 | `pages/Favorite.ets` | 主 Tab | **已确认（见 4.3；2026-09-14 拍板：竖 3 / 横 4；容器分叉——收藏夹列表 `lanes` / 点开的帖子列表 `WaterFlow` 瀑布流；拖拽方案四半屏面板、弹窗六处封顶）** |
 | 4 | 消息 | `pages/MessagesTab.ets` | 主 Tab | **已确认（方案 A，见 4.4）** |
@@ -681,6 +682,37 @@ Stack()
     - **仍待真机验收（4 项）**：① 矮卡是否被拉到与同行最高卡等高、底边齐；② **同行最高卡的操作栏三胶囊是否可见可点**（决策 8 的翻车点，重点看）；③ 末行补位后卡宽是否与其它行一致；④ 手机单列是否逐像素不变。
 
 **状态**：**已落地（2026-09-13，改用方案 B：`Scroll` + `Column` 内按行分组，`tools/build.ps1` 构建通过）**。方案 A `WaterFlow` 于真机首测被用户否决（横竖均「错位 + 图片过大」），**已回退方案 B**；行内高度差留白（A6）经 2026-09-13 首次尝试「行等高 + 互动栏底对齐」**因最高卡操作栏消失 bug 回退**，**同日经最小 Demo 定位根因（缺卡根 `height('100%')`）后按决策 11 重新落地**（构建通过，**待真机验收**）；其余口径不变（口径统一于判据层 / 渐隐带夹取 / 卡片几何比例化限多列档 / `deviceTypes` 前置 + 上架联动；形态为平板与折叠屏**横屏 3 列 / 竖屏 2 列**（决策 10 已撤销决策 9 的「横竖统一 2 列」）、手机单列、**不引入 `LazyForEach`**）。
+
+**S1（2026-12-08）：推荐流多列档容器迁回 `WaterFlow + LazyForEach`**
+
+- **背景**：2026-12-04 为绕开「整层消失」把多列档改为「`Scroll` + 列分桶全量渲染」（`bucketFeedColumns`）；2026-12-08 根因定位为**让位被容器当作视口边界**（虚拟容器 `padding` 是裁剪区，可规避，见 [楼层渲染架构 §20.3](./帖子楼层与信息流渲染架构（List 虚拟化与整层消失）.md#sec20-3)），该临时方案失去存在理由，且暴露出**分桶每次重组全量重算 + 卡高估算用单列几何 + 换列整列重建**导致的跳动与闪烁。
+- **落地**：新增 `RecommendWaterFlow()`（`WaterFlow` + `LazyForEach(recDataSource)`，`cachedCount` 20，`columnsTemplate` 走 `homeColumnsTemplate()`），开关 `HomeTab.HOME_MULTI_USE_WATERFLOW`（`false` = 回退分桶分支，旧代码原样保留）；**上句「不引入 `LazyForEach`」的结论仅适用于单列 `ForEach` 时期，多列档自 S1 起使用 `LazyForEach`**。备份 `backup/home_multicol_20261208/`。
+- **三规则**：容器不挂任何 padding（左右边距放 `FlowItem` 内）；底部让位用末尾 150vp 空白 `FlowItem`；悬浮底栏不参与容器视口计算，`clip(false)` + `expandSafeArea` 保留。
+- **顶部让位（第三轮验收补，2026-12-08）**：顶部与底部**不能同法**——底部让位区在内容下方（滚不到），顶部让位区在内容上方（滚动必然消耗）。最终方案 = **外层 Column `margin-top: -59vp` 让容器布局区覆盖顶栏区** + **按列数铺 47vp 顶部让位 item**（`WaterFlow` 不支持单项跨列）。三轮失败尝试（顶部塞 108vp 空白 item / 容器下移对齐顶栏下缘 / 固定 vp 轨道列模板）详见 [楼层渲染架构 §21.8](./帖子楼层与信息流渲染架构（List 虚拟化与整层消失）.md#sec21)。**单列同源问题未改**（`List` 同机制），留待后续。
+- **待办**：S2 关注流多列同构迁移；S3 清理分桶与估算全套。详见 [楼层渲染架构 §二十一](./帖子楼层与信息流渲染架构（List 虚拟化与整层消失）.md#sec21)。
+
+**S2（2026-12-08）：关注流多列同构迁移，已验收**
+
+- 新增 `FollowingWaterFlow()`，与 `RecommendWaterFlow()` 完全同构，仅换 `folScroller` / `folDataSource` / `fol*` 尾卡与触底条件；开关 `HOME_MULTI_FOLLOW_USE_WATERFLOW`（false = 回退分桶）。备份 `backup/home_multicol_s2_20261208/`。
+- 两条 feed 多列容器至此统一为 `WaterFlow + LazyForEach`，分桶分支仅作回退保留。
+
+**风险自检（§6.2 七步，S2 关注流多列迁移后重跑；改动 = 新增 `FollowingWaterFlow()` + 分支开关，零几何改动）**
+- A 错位 → **无**：与推荐流同构，列模板 / 卡片宽 / 让位全部复用同一套函数（`homeColumnsTemplate()` / `homeCardWidthVp()` / `colSlotIndexes()`）。
+- B 出屏 → **无**：外层 Column 负 margin 上移量与推荐流同一个常量（`HOME_MULTI_TOP_LIFT`），底部 150vp 让位按列数铺。
+- C 重叠 → **无**：顶部让位 47vp 按列数铺，容器视口覆盖顶栏区；`wfWidthVp` 两条 feed 共用（同宽）。
+- D 手机回归 → **无**：新分支挂在 `this.homeColumns() > 1 && HOME_MULTI_FOLLOW_USE_WATERFLOW` 内，单列关注流仍走 `FollowingList()`（`List + LazyForEach`），未触碰。**必测**：手机单列关注流切换 / 滚动 / 加载更多零变化。
+
+**风险自检（§6.2 七步，S1 容器迁移后重跑；仅换多列档滚动容器，未改列数 / 列宽 / 外边距 / 让位数值）**
+- A 错位 → **无**：列数与列模板仍由 `homeColumns()` / `homeColumnsTemplate()` 单点决定（`columnsTemplate` 链式属性，未直绑 `this.columns`）；卡片左右外边距仍 `Spacing.lg`（放在 `FlowItem` 内 `Column.padding`，与分桶分支同值）；`columnsGap` / `rowsGap` = `Spacing.md`（与原 `Column({ space })` 同值）。
+- B 出屏 → **无**：容器不挂 padding，底部让位由末尾空白 `FlowItem`(150) 承担，无裁剪区；`clip(false)` + `expandSafeArea` 保留，沉浸外观不变。
+- C 重叠 → **无**：`LazyForEach` + `FlowItem` 由 `WaterFlow` 按实测高度排布，不再有「估算高度 ≠ 实测高度」的分桶漂移；key 含 `author` / `isLiked` / `likeCount`，昵称回填与点赞会刷新画面。
+- D 手机回归 → **无**：新分支挂在 `this.homeColumns() > 1 && HOME_MULTI_USE_WATERFLOW` 条件内，手机 / 窄窗恒 1 列仍走原 `RecommendList()`（`List + LazyForEach`），未触碰单列结构；`cardColumns` 的「无条件写 1」机制未动（D1 / D6 无残留面）。**必测回归**：平板三列 → 旋转 → 小窗 < 600 → 手机单列，确认容器分支正确回落、无 `WaterFlow` 残留。
+
+**风险自检（§6.2 七步，S1 第三轮「顶部让位：容器上移覆盖顶栏区」后重跑；改动 = 外层 Column 负 margin + 顶部/底部按列数铺让位 item）**
+- A 错位 → **无**：负 margin 只上移容器、不改列模板与卡片宽（`columnsTemplate` 仍 `homeColumnsTemplate()`，卡片宽仍 `homeCardWidthVp()`）；让位 item 按列数铺，各列顶部/底部齐平。
+- B 出屏 → **无**：容器 `top` 从 196px 上移到 root 顶（78/86px），底部 = 196 − 118 + 父高 = 2762px < 屏高 2880px，无纵向溢出；左右仍由外层 Column padding(16) 收口。
+- C 重叠 → **无**：顶部让位 item（47vp）保证首屏第一行卡不被顶栏胶囊/搜索钮遮挡；容器视口覆盖顶栏区后，滚入顶栏玻璃区的 item 正常绘制，不再出现「顶栏下缘整层消失」；底部 150vp 让位仍挡住底栏区。
+- D 手机回归 → **无**：改动全部在 `RecommendWaterFlow()`（多列分支）内，单列 `RecommendList()` 未触碰；两个新常量（`HOME_MULTI_TOP_LIFT` / `HOME_MULTI_TOP_SPACER`）仅多列分支消费。**必测**：手机单列顶部观感与改前一致（内容仍可滚入顶栏下，单列未加让位）。
 
 **落地清单（2026-09-13 执行；容器选型已由方案 A `WaterFlow` 回退为**方案 B 行分组**，决策 1~10 仍全部落地）**
 
@@ -1939,6 +1971,20 @@ Row({ space: 12 }) {
 
 ### 4.8 吧内帖子列表（`pages/ThreadList.ets`）
 <a id="sec4-8"></a>
+
+**T1（2026-12-08）：多列（非搜索态）迁 `WaterFlow`，已验收**
+
+- 开关 `THREAD_LIST_MULTI_USE_WATERFLOW`（false = 回退 `Scroll` + 列分桶，旧分支原样保留）；备份 `backup/threadlist_multi_20261208/`、`backup/threadlist_multi_20261208b/`。
+- 结构：`Refresh`（`margin-top 90` / `height calc(100% − 90vp)` / `clip(false)`，**不变**）→ 外层 Column → 【吧头 + 兜底排序栏：`position` 脱离布局流 + `translate` 跟随滚动】+ 主体 Column（左右 12 / `margin-top −90vp`）→ `WaterFlow`（顶部让位 × 列数 = `90vp + multiHeaderH`、置顶卡与普通帖同为 `FlowItem`、底部让位 × 列数 = `contentBottomSpace()`）。
+- 与首页 6 处差异（置顶区 / 吧头通栏 / 搜索态 / 排序切换动画 / 左右滑手势 / 下拉刷新）及处理方式、三轮演进（①只上移 90 → ②上移 90+77 + `zIndex` → ③绝对定位 + `translate`）详见 [楼层渲染架构 §21.10 / §21.11](./帖子楼层与信息流渲染架构（List 虚拟化与整层消失）.md#sec21-10)。
+- **两条硬约束（用户明确）**：**不动沉浸光感**（材质 / 模糊 / 玻璃一律不改，故不做「滚动中降级模糊」「延迟挂载模糊胶囊」，暂不加 `renderGroup`）；**不碰 `sections`**（本工程两次真机翻车史）。
+- 搜索态多列仍为 `Scroll` + `threadRows` 行分组（**T2 待迁**）。
+
+**风险自检（§6.2 七步，T1 落地后重跑；改动 = 多列非搜索态容器类型 + 吧头定位方式，零列数/列宽/材质改动）**
+- A 错位 → **无**：列模板走 `threadColumnsTemplate()`（与 `threadColumns()` 同源）、卡片宽 `threadCardWidthVp()` 按实测容器宽算（≡ `1fr` 列槽宽）；置顶卡本就是普通格子，迁后仍为普通 `FlowItem`；吧头改绝对定位后**不再占布局**（不再把容器上边界推离顶栏区）。
+- B 出屏 → **无**：外层 Column `margin-top −90vp` + `height calc(100% + 90vp)`（T1 最终版上移 90vp），容器 `top` = root 顶；底部让位按列数铺（虚拟容器 padding 是裁剪区，不用 `padding-bottom`）。
+- C 重叠 → **无**：顶部让位 item 高 = `90vp + multiHeaderH`（`multiHeaderH` 独立 `@State`，初值 77 + `|Δ|>4` 防抖），首屏卡片接在吧头之后；吧头 `hitTestBehavior(Transparent)` 让卡片滚到其下时点击可穿透；排序切换位移**仍逐张挂卡片**（`sortShiftX`），吧头与容器静止。
+- D 手机回归 → **无**：新分支挂在 `threadColumns() > 1 && !searchMode && 开关` 内，单列仍走 `ThreadListVirtual()`（`List + LazyForEach`），搜索态仍走 `else` 分支；`headerBlockH` **未改**（新增独立 `multiHeaderH`，避免把单列 / 搜索态拖进「测量→重组」链路）；`cardColumns` 的「无条件写 1」机制未动。**必测**：手机单列切换排序 / 左右滑 / 下拉刷新 / 加载更多零变化；搜索态（单列 + 多列）零变化。
 
 **适配需求（用户原话，2026-09-13）**
 - 吧信息（吧头像 / 吧名 / 经验条 / 签到钮）**无论横竖屏都单给一列**；吧头像 / 吧名 / 经验条**左对齐**，签到钮**右对齐**

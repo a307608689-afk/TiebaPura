@@ -22,7 +22,7 @@ import { uniformTypeDescriptor as utd } from '@kit.ArkData';
 import { pasteboard, BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import { display, curves, componentSnapshot, LengthMetrics, UIContext } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
-import { TiebaService, ThreadDetailResult, HOT_RANK_PAGES } from '../service/TiebaService';
+import { TiebaService, ThreadDetailResult, HOT_RANK_PAGES, ForumSignState } from '../service/TiebaService';
 import { ForumSignStore } from '../service/ForumSignStore';
 import { ThreadItem, ForumHeaderInfo, ForumSearchData, ThreadDetail, PagedResult } from '../model/DataModel';
 import { Theme, Spacing, Radius, Breakpoint, CARD_COLUMNS_KEY, isDarkMode, ImmBlur, ImmMaterial, MaterialManager, fs, isWideBarDevice, isLargeFoldDevice, isWideFormDevice as detectWideFormDevice, readColumnMode, overrideColumns, isLargeScreenForm, isWideBarFullscreen } from '../common/Theme';
@@ -251,6 +251,31 @@ const THREAD_LIST_SWIPE_SWITCH_THRESHOLD: number = 80;
  * 多列（平板/分屏）与搜索态不走本开关，保持原 Scroll 分支。
  */
 const USE_LIST_MODE: boolean = true;
+/**
+ * 多列档容器开关（T1，2026-12-08，对齐首页 S1/S2）：
+ * true  = 多列（非搜索态）走 `WaterFlow + LazyForEach` 虚拟化；
+ * false = 回退 `Scroll` + 列分桶全量渲染（旧分支原样保留）。
+ * 备份：backup/threadlist_multi_20261208/。搜索态多列留 T2。
+ */
+const THREAD_LIST_MULTI_USE_WATERFLOW: boolean = true;
+/**
+ * 多列 WaterFlow 预创建项数：多列同屏卡数约为单列 3 倍，取 26（含底部按列数铺的让位 item）。
+ * 依据 docs/01-layout/帖子楼层与信息流渲染架构（List 虚拟化与整层消失）.md §九。
+ */
+const THREAD_LIST_MULTI_CACHED_COUNT: number = 26;
+/**
+ * 多列 WaterFlow 上移量（vp）—— **已不再使用，保留作演进留档**。
+ *
+ * 演进（2026-12-08）：
+ *  ① 最初只上移 90vp → 吧头是通栏前置块，把 WaterFlow 布局上边界推到「90 + 吧头高」处
+ *     （dumpLayout 实测 412px，远低于顶栏下缘 ~196px）→ 卡片滚过吧头下缘就整张不绘制；
+ *  ② 改为上移「90 + 77」+ 吧头 zIndex(1) → 顶部不再消失，但**吧头不随内容滚走**（它在流外，滚动只发生在流内）；
+ *  ③ 最终方案（当前）：吧头**绝对定位脱离布局流** + `translate` 跟随滚动 → 上移量回到 90vp，
+ *     吧头视觉上随内容滚走；流内让位高度 = 90vp + `multiHeaderH`（实测值）。
+ *
+ * 约束：**不动沉浸光感**（材质 / 模糊 / 玻璃一律不改），故不做「滚动中降级模糊」「延迟挂载模糊胶囊」。
+ */
+const THREAD_LIST_MULTI_WF_LIFT: number = THREAD_LIST_HEADER_TOP_SPACE + 77;
 
 /** 吧列表本地快照（含吧头信息），命中缓存即秒开再后台静默刷新 */
 interface ForumListCache {
@@ -825,6 +850,9 @@ struct ThreadList {
     // 此窗口内冻结窗口推进 + 暂缓整卡预载，让用户「退出后立刻滑」的帧预算不与转场叠加。
     PerfTrace.notePageTransition();
     this.armTransitionGuard();
+    // 签到态同步：从官方贴吧签到后回到本页（或从其它页返回）时补一次。
+    // 本地有今日记录直接回显（零请求）；无记录走服务端查询（当天内存缓存，未签到的吧不重复请求）。
+    this.restoreSignState();
   }
 
   /** 退页清理尾部提示延时器：避免定时回调落到已销毁组件（@State 写入告警 / 空引用） */
@@ -4016,8 +4044,11 @@ struct ThreadList {
       // 单列置顶是「合并卡片」（「置顶」标签 + 多条同在一个 bgCard 容器），分桶逐格渲染
       // 拼不出该样式，且虚拟容器在沉浸场景有视口剔除风险（docs/floor-vanish-viewport-fix.md，
       // 2026-09-24 实证：跨 section 虚拟化真机整层不渲染，单列档勿再迁入虚拟容器）。
-      if (this.threadColumns() > 1 && !this.searchMode) {
-        // ===== 多列分桶 Scroll（2026-12-04）：WaterFlow 虚拟容器在沉浸布局下触发视口剔除
+      if (this.threadColumns() > 1 && !this.searchMode && THREAD_LIST_MULTI_USE_WATERFLOW) {
+        // T1（2026-12-08）：多列迁 WaterFlow + LazyForEach（见 ThreadListMultiWaterFlow 注释）
+        this.ThreadListMultiWaterFlow()
+      } else if (this.threadColumns() > 1 && !this.searchMode) {
+        // ===== 多列分桶 Scroll（2026-12-04 引入；2026-12-08 起仅作回退路径，THREAD_LIST_MULTI_USE_WATERFLOW=false 时启用）=====
         //（卡片滚入顶栏区整层消失，真机实证与首页/详情页同源，见 docs/楼层整层消失维护文档），
         // 改 Scroll + 列分桶全量渲染（GoodCategoryPage 已验收范式），瀑布观感不变。
         // 吧头 + 兜底排序栏改为瀑布 Row 之前的普通子项（WaterFlowSections 的跨列机制随之退役）。
@@ -5367,6 +5398,259 @@ struct ThreadList {
       : 104;
   }
 
+  /** 多列 WaterFlow 实测内容宽（vp）：onAreaChange 回填，**原样当 vp 用**（再 px2vp 会压成一半） */
+  @State private wfWidthVp: number = 0;
+
+  /**
+   * 多列 WaterFlow 分支专用：吧头块实测高（vp）。
+   * 单独一个 @State（不动 `headerBlockH`）—— 后者仍供快照裁剪 / 内容高折算使用，
+   * 避免把单列 List 与搜索态分支也拖进「测量→重组」链路。
+   * 初值 77（竖屏实测），避免首帧让位不足导致卡片与吧头重叠一帧。
+   */
+  @State private multiHeaderH: number = 77;
+
+  /**
+   * 多列 WaterFlow 分支专用：列表滚动偏移（vp），驱动吧头 `translate` 随内容滚走。
+   * 由 `WaterFlow.onScroll` 写入 `listScroller.currentOffset().yOffset`（与 prefetchGate 同源口径）；
+   * 已滚出屏 / 回弹时不再写，减少无意义状态更新。
+   */
+  @State private headerScrollY: number = 0;
+
+  /** 列索引数组：底部让位按列数铺空白 FlowItem（WaterFlow 不支持单项跨列） */
+  private colSlotIndexes(): number[] {
+    const n: number = Math.max(1, this.threadColumns());
+    const out: number[] = [];
+    for (let i: number = 0; i < n; i++) {
+      out.push(i);
+    }
+    return out;
+  }
+
+  /** 多列列模板：必须用 `1fr`（固定 vp 轨道在本 SDK 不生效，会退化成单列） */
+  private threadColumnsTemplate(): string {
+    const n: number = Math.max(1, this.threadColumns());
+    const parts: string[] = [];
+    for (let i: number = 0; i < n; i++) {
+      parts.push('1fr');
+    }
+    return parts.join(' ');
+  }
+
+  /**
+   * 多列单卡宽度（vp，数值）：**FlowItem 内禁止 width('100%')**（百分比基准会取 WaterFlow 整宽），
+   * 必须按实测容器宽算，保证卡片宽 ≡ `1fr` 列槽宽（列间距恒等于 columnsGap）。
+   */
+  private threadCardWidthVp(): number {
+    const cols: number = Math.max(1, this.threadColumns());
+    const base: number = this.wfWidthVp > 0 ? this.wfWidthVp : Math.max(120, this.pageWidth - 24);
+    return Math.max(120, (base - Spacing.md * (cols - 1)) / cols);
+  }
+
+  /**
+   * 多列（非搜索态）WaterFlow 虚拟化（T1，2026-12-08，对齐首页 S1/S2 全部结论）。
+   *
+   * 结构（自外向内）：
+   * - Refresh：保持原 margin-top 90 + height calc(100% − 90vp) + clip(false)（下拉指示器位置不变）；
+   * - 外层 Column：**负 margin 上移 90vp** 让容器布局区覆盖顶栏区（+ 高度补偿 90vp）——
+   *   虚拟容器剔除窗口 = 布局边界，`expandSafeArea(TOP)` 不扩展它，不上移则内容滚进顶栏区会整张消失；
+   * - 顶部让位 90vp 普通占位：让吧头回到改造前的 90vp 位置（首屏不被顶栏遮挡）；
+   * - 通栏【吧头 + 兜底排序栏】：**必须移出流**（WaterFlow 不支持单项跨列），仍采集 headerBlockH 供快照裁剪；
+   * - 主体 Column：左右边距 12（吧头保持全宽）→ WaterFlow（置顶卡与普通帖同为 FlowItem、尾卡、底部让位按列数铺）。
+   *
+   * 已复用首页结论：FlowItem 内数值宽度 / `1fr` 列模板 / 底部让位按列数铺（虚拟容器 padding 是裁剪区）/
+   * key 含 author·isLiked·likeCount / cachedCount 26 / onAreaChange 原样当 vp。
+   * 排序切换动画沿用改造前口径：**位移逐张挂卡片**（sortShiftX），容器与吧头保持静止；快照锚点仍挂容器。
+   */
+  @Builder
+  ThreadListMultiWaterFlow() {
+    Refresh({ refreshing: this.refreshing, offset: 48, friction: 62 }) {
+      Column() {
+        // 顶部让位：让吧头回到原 90vp 位置（与改造前首屏观感一致）
+        Column()
+          .width('100%')
+          .height(THREAD_LIST_HEADER_TOP_SPACE)
+        // 通栏：吧头 + 兜底排序栏 —— **绝对定位脱离布局流**（否则它会占位并把 WaterFlow 上边界推离顶栏区），
+        // 用 `translate` 跟随列表滚动，视觉上与改造前「随内容滚走」一致；外观/材质/交互一律不动。
+        Column() {
+          Column() {
+            this.ForumHeaderBuilder()
+            if (!(THREAD_LIST_OFFICIAL_SORT_BAR && this.materialSupported)) {
+              this.SortTabsBuilder()
+            }
+          }
+          .width('100%')
+          .onAreaChange((_old: Area, n: Area) => {
+            const h: number = n.height as number;
+            this.headerBlockH = h;
+            // 只在明显变化时写 @State（防抖）：初值 77，首帧不抖
+            if (h > 0 && Math.abs(h - this.multiHeaderH) > 4) {
+              this.multiHeaderH = h;
+            }
+          })
+        }
+        .width('100%')
+        .position({ x: 0, y: THREAD_LIST_HEADER_TOP_SPACE })
+        .translate({ y: -this.headerScrollY })
+        // 卡片滚到吧头区域下方时点击可穿透到卡片；吧头内的关注/签到钮仍可点
+        .hitTestBehavior(HitTestMode.Transparent)
+
+        if (this.loadState === LoadState.Success) {
+          // 主体：左右边距 12（吧头保持全宽）
+          Column() {
+            WaterFlow({ scroller: this.listScroller }) {
+              // 顶部让位（= 90vp + 吧头实测高）：首屏卡片仍接在吧头之后；
+              // 容器布局上边界已上移到 root 顶，滚动时卡片进入吧头区/顶栏区仍正常绘制。
+              // WaterFlow 不支持单项跨列 → 按列数铺，否则各列顶部不齐。
+              ForEach(this.colSlotIndexes(), (i: number) => {
+                FlowItem() {
+                  Column()
+                    .width(this.threadCardWidthVp())
+                    .height(THREAD_LIST_HEADER_TOP_SPACE + this.multiHeaderH)
+                }
+              }, (i: number) => `top_${i}`)
+              LazyForEach(this.listDataSource, (item: ThreadItem) => {
+                FlowItem() {
+                  Column() {
+                    if (item.isTop === true && this.sortRule() !== 2) {
+                      // 置顶卡 = 瀑布流的普通格子：自然高度、独立卡面（与改造前多列档一致）
+                      Column() {
+                        PinnedThreadItem({
+                          item: {
+                            tid: item.tid, title: item.title, forumName: item.forumName,
+                            author: item.author, replyNum: item.replyNum, abstract: item.abstract,
+                            firstImage: item.firstImage ?? '', createTime: item.createTime,
+                            isTop: item.isTop, isGood: item.isGood,
+                          } as ThreadItemData,
+                          onTap: (tid: string) => this.openThread(tid)
+                        })
+                      }
+                      .width('100%')
+                      .backgroundColor(Theme.bgCard(this.isDark))
+                      .borderRadius(26)
+                    } else {
+                      ThreadCard({
+                        item: {
+                          tid: item.tid, postId: item.postId ?? '',
+                          title: item.title, forumName: item.forumName,
+                          forumAvatar: item.forumAvatar ?? '',
+                          author: item.author,
+                          authorAvatar: item.authorAvatar ?? '',
+                          authorId: item.authorId ?? '',
+                          replyNum: item.replyNum, likeCount: item.likeCount ?? 0,
+                          isLiked: item.isLiked ?? false,
+                          abstract: item.abstract,
+                          firstImage: item.firstImage ?? '', images: item.images ?? [],
+                          imageThumbs: item.imageThumbs ?? [],
+                          createTime: item.createTime, isTop: item.isTop, isGood: item.isGood,
+                        } as ThreadItemData,
+                        onTap: (tid: string) => this.openThread(tid),
+                        onLike: (tid: string, postId: string, liked: boolean) => this.handleLike(tid, postId, liked),
+                        onShare: (d: ThreadSharePayload) => this.shareThread(d),
+                        onComment: (tid: string) => this.openThread(tid),
+                        onAvatarTap: (id: string, name: string) => this.openUserProfile(id, name),
+                        onImageTap: (info: FeedImageTapInfo) => this.openFeedImage(info)
+                      })
+                    }
+                  }
+                  // 数值宽度：FlowItem 内 width('100%') 会取 WaterFlow 整宽（见 threadCardWidthVp 注释）
+                  .width(this.threadCardWidthVp())
+                  // 排序切换过场：位移逐张挂卡片，容器与吧头保持静止（与改造前同款）
+                  .translate({ x: this.sortShiftX() })
+                }
+              }, (item: ThreadItem) => `${item.tid}_${item.author}_${item.isLiked ? 1 : 0}_${item.likeCount ?? 0}`)
+              // 底部让位（悬浮底栏/FAB）：按列数铺空白 FlowItem —— 虚拟容器 padding 是裁剪区，不能用 padding-bottom
+              ForEach(this.colSlotIndexes(), (i: number) => {
+                FlowItem() {
+                  Column()
+                    .width(this.threadCardWidthVp())
+                    .height(this.contentBottomSpace())
+                }
+              }, (i: number) => `bottom_${i}`)
+            }
+            .width('100%')
+            .height('100%')
+            .columnsTemplate(this.threadColumnsTemplate())
+            .columnsGap(Spacing.md)
+            .rowsGap(Spacing.md)
+            .cachedCount(THREAD_LIST_MULTI_CACHED_COUNT)
+            .id(THREAD_SCROLL_SNAPSHOT_ID)
+            .scrollBar(BarState.Off)
+            .clip(false)
+            .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+            .edgeEffect(EdgeEffect.Spring)
+            .onAreaChange((oldValue: Area, newValue: Area) => {
+              const w: number = Number(newValue.width);
+              if (w > 0 && w !== this.wfWidthVp) {
+                this.wfWidthVp = w;
+              }
+              this.onViewportAreaChange(oldValue, newValue);
+            })
+            .onScroll((xOffset: number, yOffset: number) => {
+              // 驱动吧头随内容滚走：偏移取 Scroller 真值（与 prefetchGate 同源口径）
+              const atY: number = this.listScroller.currentOffset().yOffset;
+              const next: number = Math.max(0, atY);
+              // 吧头已完全滚出屏后不再写状态（减少无意义更新）
+              if (next <= THREAD_LIST_HEADER_TOP_SPACE + this.multiHeaderH && next !== this.headerScrollY) {
+                this.headerScrollY = next;
+              }
+              this.onListScroll(xOffset, yOffset);
+            })
+            .onScrollStart(() => this.onListScrollStart())
+            .onScrollStop(() => this.onListScrollStopPrefetch())
+            .onReachEnd(() => {
+              this.revealLoadHintOnReachEnd();
+              if (this.hasMore && !this.loadingMore) {
+                this.loadMore();
+              }
+            })
+            // 左右滑切排序·节点挂接（与改造前同款，与内层 Stack 的 parallelGesture 由时间戳去重）
+            .gesture(
+              PanGesture({ fingers: 1, direction: PanDirection.Horizontal, distance: 30 })
+                .onActionStart(() => {
+                  console.info('[TL_SWIPE] waterflow pan start');
+                  this.lockSwipe();
+                })
+                .onActionEnd((event: GestureEvent) => {
+                  this.onSortSwipeEnd(event);
+                  this.unlockSwipeDelayed();
+                })
+                .onActionCancel(() => {
+                  this.unlockSwipeDelayed();
+                })
+            )
+          }
+          .width('100%')
+          .layoutWeight(1)
+          .padding({ left: 12, right: 12 })
+          // 负 margin 上移 90vp：让 WaterFlow 布局上边界 = 外层 Column 顶（root 顶），覆盖顶栏区。
+          // 吧头已绝对定位脱离布局，不再需要把它的高度算进上移量（见 THREAD_LIST_MULTI_WF_LIFT 注释的演进）。
+          .margin({ top: -THREAD_LIST_HEADER_TOP_SPACE })
+        } else if (this.loadState === LoadState.Loading) {
+          // 骨架屏 / 空态 / 错误视图：整行（不进流）
+          ThreadListSkeleton({ count: 8, columns: this.threadColumns() })
+            .width('100%')
+            .opacity(this.skeletonOpacity)
+        } else if (this.loadState === LoadState.Empty) {
+          EmptyView({ message: '该吧暂无帖子', icon: '📭' })
+            .height(200)
+        } else {
+          ErrorView({ message: this.errorMsg, onRetry: () => { this.loadThreads(); } })
+            .height(200)
+        }
+      }
+      .width('100%')
+      // 上移 90vp 覆盖顶栏区 → 高度补偿 +90vp（否则底部被裁）
+      .height('calc(100% + 90vp)')
+      .margin({ top: -THREAD_LIST_HEADER_TOP_SPACE })
+    }
+    .width('100%')
+    .height('calc(100% - 90vp)')
+    .margin({ top: THREAD_LIST_HEADER_TOP_SPACE })
+    // 与改造前一致：Refresh 自身不裁切 → 列表内容可溢出到顶栏之下渲染
+    .clip(false)
+    .onRefreshing(() => { this.handleRefresh(true); })
+  }
+
   @Builder
   ForumHeaderBuilder() {
     Row({ space: 16 }) {
@@ -6094,8 +6378,19 @@ struct ThreadList {
     }
     try {
       this.getUIContext().getPromptAction().showToast({ message: '签到中...' });
+      // 点击前先查服务端权威态：官方贴吧已签到的情况下直接回显，
+      // 避免重复签到请求（服务端返回 160002）与「本地天数 +1」编造。
+      const serverState: ForumSignState | null = await TiebaService.getInstance().fetchForumSignState(this.forumName);
+      if (serverState !== null && serverState.signed) {
+        const serverDays: number = serverState.days > 0 ? serverState.days : 1;
+        this.signDays = serverDays;
+        await ForumSignStore.saveSignDays(this.forumName, serverDays);
+        this.getUIContext().getPromptAction().showToast({ message: `今日已签到，已连续签到${serverDays}天` });
+        return;
+      }
       const result = await TiebaService.getInstance().signForum(this.forumName);
-      this.signDays = result.signDays > 0 ? result.signDays : this.signDays + 1;
+      // 天数优先用服务端返回值；拿不到时按「已签到」1 天兜底，不再基于旧值 +1 编造
+      this.signDays = result.signDays > 0 ? result.signDays : 1;
       // 持久化签到结果：页面退出重进后据此回显「已签N天」（服务端吧头接口不返回签到态）
       await ForumSignStore.saveSignDays(this.forumName, this.signDays);
       const bonusMsg = result.bonusNum > 0 ? `，获得${result.bonusNum}经验` : '';
@@ -6113,12 +6408,27 @@ struct ThreadList {
     }
   }
 
-  /** 进入页面时恢复签到状态（异步，不阻塞列表加载；签到记录由 ForumSignStore 统一落盘） */
+  /**
+   * 进入页面时恢复签到状态（异步，不阻塞列表加载）：
+   * ① 本地 ForumSignStore 有今日记录 → 直接回显（零请求，本 App 签到的常态路径）；
+   * ② 本地无记录 → 查一次服务端权威签到态（官方贴吧签到后的跨客户端同步）：
+   *    已签到则落盘并回显，未签到保持原样（查询结果当天内存缓存，未签到的吧不会反复请求）。
+   */
   private restoreSignState(): void {
     ForumSignStore.loadSignDays(this.forumName).then((days: number) => {
       if (days > 0) {
         this.signDays = days;
+        return;
       }
+      TiebaService.getInstance().fetchForumSignState(this.forumName).then((state: ForumSignState | null) => {
+        if (state !== null && state.signed) {
+          const serverDays: number = state.days > 0 ? state.days : 1;
+          this.signDays = serverDays;
+          ForumSignStore.saveSignDays(this.forumName, serverDays).catch((): void => {
+          });
+        }
+      }).catch((): void => {
+      });
     }).catch((): void => {
     });
   }

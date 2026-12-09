@@ -261,6 +261,21 @@ export class FollowFeedStore {
     return this.pool.length;
   }
 
+  /** 补货是否在途（诊断用：[FEEDMORE] 打点判断 loadMore 的 refill 是否被并发锁短路） */
+  isRefilling(): boolean {
+    return this.refilling;
+  }
+
+  /** 已注入的关注吧数量（诊断用） */
+  barCount(): number {
+    return this.bars.length;
+  }
+
+  /** 补货连续零进度轮数（诊断用） */
+  zeroRoundCount(): number {
+    return this.zeroRounds;
+  }
+
   /** 池是否低于水位线低位（需补货） */
   poolLow(): boolean {
     return this.pool.length < POOL_LOW;
@@ -355,6 +370,9 @@ export class FollowFeedStore {
    */
   async refill(minTarget: number): Promise<void> {
     if (this.refilling || this.fetcher === null || this.bars.length === 0) {
+      // [FEEDMORE] 诊断：refilling=1 表示本次 refill 被并发锁直接短路（调用方 take 会拿到空，易被误记空轮）
+      hilog.info(0x0000, TAG, '[FM] refill SHORT-CIRCUIT refilling=%{public}d fetcher=%{public}d bars=%{public}d pool=%{public}d target=%{public}d',
+        this.refilling ? 1 : 0, this.fetcher === null ? 0 : 1, this.bars.length, this.pool.length, minTarget);
       return;
     }
     this.refilling = true;
@@ -364,6 +382,7 @@ export class FollowFeedStore {
         guard++;
         const picked: PickedBar[] = this.pickRound();
         if (picked.length === 0) {
+          hilog.info(0x0000, TAG, '[FM] refill picked empty, break pool=%{public}d', this.pool.length);
           break;
         }
         const tasks: Promise<ThreadItem[]>[] = [];
@@ -382,6 +401,9 @@ export class FollowFeedStore {
         } else {
           this.zeroRounds = 0;
         }
+        hilog.info(0x0000, TAG, '[FM] refill round=%{public}d picked=%{public}d raw=%{public}d added=%{public}d pool=%{public}d zero=%{public}d',
+          guard, picked.length, chunks.reduce((s: number, c: ThreadItem[]): number => s + c.length, 0),
+          added, this.pool.length, this.zeroRounds);
         if (this.zeroRounds >= 2) {
           break;
         }

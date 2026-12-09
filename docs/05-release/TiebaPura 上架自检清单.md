@@ -1,5 +1,6 @@
 # TiebaPura 上架自检清单
 
+> **状态**：🟢 活文档 · 发版前逐项过 · 最后更新：2026-12-07 · 归属：`05-release/` · 索引：[docs/README.md](../README.md)
 > 适用版本：v2.0.0（versionCode `2000000`）
 > 核对基准：2026-12-07
 > 用法：每次向应用市场提交前从上到下过一遍。每条都标了「去哪个文件哪一行核对」，不要凭记忆打勾。
@@ -8,6 +9,7 @@
 ---
 
 ## 一、阻断项（不过就别提交）
+<a id="release-1"></a>
 
 - [x] **A1 隐私政策里不得出现「默示同意」表述**
   已改：`PRIVACY.md` 引言段，原来那句「一旦您开始使用本应用，即视为您已知悉并同意」已替换为「独立弹窗 + 主动点击同意」的显式授权描述。
@@ -76,6 +78,7 @@
 ---
 
 ## 二、三处一致性核对（弹窗 ↔ 政策 ↔ 后台）
+<a id="release-2"></a>
 
 | 核对点 | App 内弹窗（`Index.ets` 的 `PrivacyCard`） | 在线政策（`PRIVACY.md`） | 结论 |
 | --- | --- | --- | --- |
@@ -91,6 +94,7 @@
 ---
 
 ## 三、权限一致性
+<a id="release-3"></a>
 
 - [x] 声明权限共 3 项，无多余
   位置：`entry/src/main/module.json5` 的 `requestPermissions`（`INTERNET` / `VIBRATE` / `KEEP_BACKGROUND_RUNNING`）。
@@ -109,6 +113,7 @@
 ---
 
 ## 四、工程配置 ↔ 市场后台表单
+<a id="release-4"></a>
 
 | 后台字段 | 应填值 | 出处 |
 | --- | --- | --- |
@@ -120,11 +125,11 @@
 | 支持的最低系统版本 | `26.0.0` | `build-profile.json5` 的 `compatibleSdkVersion`（已与 `targetSdkVersion` 同为 `26.0.0`） |
 | 目标 API | `26.0.0` | `build-profile.json5` 的 `targetSdkVersion` |
 | 设备类型 | 仅手机 | `module.json5` 的 `deviceTypes`（仅 `phone`），后台勾选须一致 |
-| 隐私政策网址 | `https://github.com/a307608689-afk/TiebaPura/blob/main/PRIVACY.md` | `common/Constants.ets` 的 `PRIVACY_POLICY_URL` |
+| 隐私政策网址 | `https://github.com/a307608689-afk/TiebaPura/blob/main/docs/05-release/PRIVACY.md` | `common/Constants.ets` 的 `PRIVACY_POLICY_URL` |
 | 隐私权利（可选） | `https://github.com/a307608689-afk/TiebaPura/issues` | — |
 
 - [x] 后台填的隐私政策网址与 `Constants.ets` 的 `PRIVACY_POLICY_URL` 逐字符一致（填 `blob` 渲染页，不要填 `raw` 源码页）。
-  已核：`Constants.ets` 的值就是 `https://github.com/a307608689-afk/TiebaPura/blob/main/PRIVACY.md`，与上表一字不差——提交时原样粘贴即可。
+  已核：`Constants.ets` 的值就是 `https://github.com/a307608689-afk/TiebaPura/blob/main/docs/05-release/PRIVACY.md`，与上表一字不差——提交时原样粘贴即可。
 - [x] 应用图标已定稿：`AppScope/resources/base/media/app_icon.png` 存在（804106 字节）；如市场另有尺寸要求需单独出图。
 - [x] 三方依赖为空，与政策「不嵌入任何第三方 SDK」一致。
   已核：根 `oh-package.json5` 与 `entry/oh-package.json5` 的 `dependencies` 均为 `{}`，`devDependencies` / `dynamicDependencies` 亦为空。
@@ -135,6 +140,7 @@
 ---
 
 ## 五、真机验证（读代码读不出来，必须上机）
+<a id="release-5"></a>
 
 > 前置条件：`hdc list targets` 非空（hdc 在 DevEco SDK 的 `toolchains\` 下）。**列表为空时本节一条都做不了**——此时不要靠「代码看得没问题」打勾，也不要拿构建目录里同名但来路不明的产物冒充已验证。
 
@@ -153,6 +159,7 @@
 ---
 
 ## 六、每次版本迭代需重跑
+<a id="release-6"></a>
 
 - [ ] **新增了权限？** 同步四处：`module.json5` 声明 → `PRIVACY.md` 1.3 表格 → 弹窗文案（若有绝对化承诺需放宽）→ 后台权限使用理由。
 - [ ] **新增了第三方依赖？** 检查是否需要在 `PRIVACY.md` 附录 B 的第三方服务清单披露；同时核对政策里「不嵌入任何第三方 SDK」这句是否还成立。
@@ -163,6 +170,7 @@
 ---
 
 ## 七、本清单覆盖不到的风险（不属于「填表」能解决的问题）
+<a id="release-7"></a>
 
 - **应用名称**：`TiebaPura` 含 `Tieba`（百度贴吧英文名），存在名称/商标层面的风险，市场可能要求改名。
 - **内容合规**：应用展示的是贴吧的用户生成内容（UGC），可能被要求提供内容审核与举报机制。

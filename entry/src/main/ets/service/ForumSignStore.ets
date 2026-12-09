@@ -34,12 +34,16 @@ interface ForumSignRecord {
  * key 按「账号 uid + 吧名」隔离，避免多账号切换时串状态。
  */
 export class ForumSignStore {
-  /** 本地日期戳（YYYY-MM-DD），用于判断签到记录是否属于「今天」 */
+  /**
+   * 签到日戳（YYYY-MM-DD，固定按北京时间 UTC+8），用于判断签到记录是否属于「今天」。
+   * 贴吧签到按北京时间 0 点重置，不能跟随设备时区——设备时区/时间与 UTC+8 不一致时，
+   * 用本地时区会把「服务端已重置为次日」误判成「今天已签到」，导致点击只走本地短路。
+   */
   static todayStamp(): string {
-    const d: Date = new Date();
-    const m: number = d.getMonth() + 1;
-    const day: number = d.getDate();
-    return `${d.getFullYear()}-${m < 10 ? '0' + m : m}-${day < 10 ? '0' + day : day}`;
+    const beijing: Date = new Date(Date.now() + 8 * 60 * 60 * 1000);
+    const m: number = beijing.getUTCMonth() + 1;
+    const day: number = beijing.getUTCDate();
+    return `${beijing.getUTCFullYear()}-${m < 10 ? '0' + m : m}-${day < 10 ? '0' + day : day}`;
   }
 
   /** 当前账号下签到记录的 key 前缀（批量读取用） */
