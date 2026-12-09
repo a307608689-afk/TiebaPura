@@ -3514,8 +3514,8 @@ struct ThreadDetail {
     if (isWideBarDevice()) {
       return 1;
     }
-    // 大折叠（docs/TiebaPura大折叠适配.md §5，2026-09-16 用户改定）：横竖屏回复区均 2 列瀑布流
-    // （分栏左右两侧 2 列）——与本轮平板拍板同值，分支保留（判据独立）
+    // 大折叠（2026-09-16 拍板横竖屏均 2 列；2026-12-09 起竖屏不再分栏走单列 FloorList，
+    // 故本值实际只在**横屏分栏的右栏**生效 = 右栏 2 列瀑布流）——平板同值，分支保留（判据独立）
     if (isLargeFoldDevice()) {
       return 2;
     }
@@ -3531,8 +3531,8 @@ struct ThreadDetail {
 
   /**
    * 是否左右分栏（§4.9 DT-I，大屏横屏）：主楼独占左栏、回复独占右栏。
-   * 大折叠（2026-09-16 用户拍板）：横竖屏**均**分栏——展开态近方形、竖屏宽 ≥600 与横屏同级，
-   * 左栏固定 420（DETAIL_MAIN_WIDTH 与横屏同款）、右栏回复单列；折叠态外屏窄走原路径单列。
+   * 大折叠（2026-12-09 用户改定 A 方案）：**横屏才分栏**，竖屏不再分栏（原 2026-09-16「横竖屏均分栏」
+   * 作废——竖屏分栏把主楼压到屏宽/3，观感等同横屏三列）；折叠态外屏窄走原路径单列。
    */
   /**
    * 分栏左栏宽度（vp）= **屏宽 / 3**（2026-09-17 用户拍板「帖子卡片跟回复卡片等宽」推广到平板，
@@ -3548,8 +3548,11 @@ struct ThreadDetail {
   }
 
   private splitMode(): boolean {
+    // 大折叠（Mate X 系列展开，2026-12-09 用户改定 A 方案）：**横屏才分栏**，竖屏走单列 FloorList。
+    // 原「横竖屏均分栏」（2026-09-16）在竖屏下把主楼压到屏宽/3（splitMainWidth），三列等宽观感等同
+    // 横屏形态、正文每行仅 8~9 字，故与本页平板档口径统一（平板档本就是横屏才分栏）。
     if (isLargeFoldDevice()) {
-      return this.currentWidth >= Breakpoint.sm;
+      return this.currentWidth >= Breakpoint.sm && this.isLandscape();
     }
     return this.isWideFormDevice && this.currentWidth >= Breakpoint.sm && this.isLandscape();
   }

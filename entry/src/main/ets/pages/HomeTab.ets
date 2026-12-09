@@ -174,10 +174,11 @@ const HOME_MULTI_TOP_LIFT: number = 59;
  */
 const HOME_MULTI_TOP_SPACER: number = 47;
 /**
- * 多列 WaterFlow 预创建项数：多列同屏卡数约为单列的 3 倍，取 23 起步
+ * 多列 WaterFlow 预创建项数：多列同屏卡数约为单列的 3 倍，取 26
  * （依据 docs/01-layout/帖子楼层与信息流渲染架构（List 虚拟化与整层消失）.md §九 cachedCount 权衡：
  *  过小会重现「下一层在屏幕边缘突然跳出」与整层消失，过大则把单卡创建成本摊到更多帧）。
- * 2026-12-08：底部让位按列数铺空白 FlowItem（+列数），20 → 23；顶部改用外层 padding-top，不再占 item。
+ * 2026-12-08 终版：顶部让位（HOME_MULTI_TOP_SPACER）与底部让位**各按列数铺**（合计 +2×列数 个 item），
+ * 20 → 26。（中间曾改外层 padding-top 方案已回退，顶部仍是让位 item）
  */
 const HOME_MULTI_CACHED_COUNT: number = 26;
 /** 关注动态页：本地切片分页每页条数（聚合结果一次性拉回，翻页零请求） */
