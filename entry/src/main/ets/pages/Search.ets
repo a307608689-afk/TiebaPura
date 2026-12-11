@@ -31,7 +31,7 @@
 import { curves } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { display } from '@kit.ArkUI';
-import { Theme, Radius, Breakpoint, fs, isDarkMode, ImmMaterial, MaterialManager, isWideBarDevice, isLargeFoldDevice, isWideFormDevice as detectWideFormDevice, readColumnMode, overrideColumns, isLargeScreenForm, isWideBarFullscreen } from '../common/Theme';
+import { Theme, Radius, Breakpoint, fs, isDarkMode, ImmMaterial, MaterialManager, isWideBarDevice, isLargeFoldDevice, isWideFormDevice as detectWideFormDevice, readColumnMode, overrideColumns, isLargeScreenForm, isWideBarFullscreen, isWideBarColumnDev, overrideColumnsWidebar } from '../common/Theme';
 import { PrefetchGate } from '../common/PrefetchGate';
 import { PerfTrace } from '../common/PerfTrace';
 import { TiebaService } from '../service/TiebaService';
@@ -68,6 +68,8 @@ struct GlobalQueryPage {
   // （离屏期间 @StorageLink 同步不重绘，故用 tick + 本地 @State 兜底，同 fontTick 范式）
   @StorageLink('columnModeTick') @Watch('onColumnModeTick') columnModeTick: number = 0;
   @State columnMode: number = 0;
+  /** 阔直屏专属档位（2026-12-11，§8.7）：@StorageProp 直接订阅，切档自动重建（含首帧同步） */
+  @StorageProp('widebarColumnMode') widebarColumnMode: number = 0;
   @State isDark: boolean = isDarkMode();
   // API26+ 真机沉浸光感：为 true 时 build 走官方 Tabs 悬浮条壳（底部模块栏整体入 .tabBar() 槽位，
   // 悬浮条本体挂 barFloatingStyle.systemMaterial 才渲染官方材质，与首页底栏同一机制）；其余走原手写真模糊兜底
@@ -225,7 +227,13 @@ struct GlobalQueryPage {
     }
     // 「列数调整」（2026-09-18，个性化 → 列数调整）：仅大屏形态（平板 / 阔直屏 / 大折叠展开）生效，
     // 窄窗与手机档已由上面的窗口闸门返回不受影响；默认档 ov=0 → 原样走下面自动适配分支（逐像素零回归）
-    if (isLargeScreenForm(this.isWideFormDevice)) {
+    // 阔直屏专属档位（2026-12-11，§8.7）：命中设备只看专属键，旧通用键不生效
+    if (isWideBarColumnDev()) {
+      const wov: number = overrideColumnsWidebar(this.widebarColumnMode, this.isLandscape);
+      if (wov > 0) {
+        return wov;
+      }
+    } else if (isLargeScreenForm(this.isWideFormDevice)) {
       const ov: number = overrideColumns(this.columnMode, this.isLandscape);
       if (ov > 0) {
         return ov;

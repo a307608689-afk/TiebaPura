@@ -35,6 +35,7 @@ import { CacheManager } from '../cache/CacheManager';
 import { ThreadItem } from '../model/DataModel';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { accountKey } from './AccountScope';
+import { DiagBeacon } from '../common/diag/DiagBeacon';
 
 const TAG: string = 'FollowFeedStore';
 
@@ -373,6 +374,9 @@ export class FollowFeedStore {
       // [FEEDMORE] 诊断：refilling=1 表示本次 refill 被并发锁直接短路（调用方 take 会拿到空，易被误记空轮）
       hilog.info(0x0000, TAG, '[FM] refill SHORT-CIRCUIT refilling=%{public}d fetcher=%{public}d bars=%{public}d pool=%{public}d target=%{public}d',
         this.refilling ? 1 : 0, this.fetcher === null ? 0 : 1, this.bars.length, this.pool.length, minTarget);
+      // §DIAG（P2）：补货被并发锁短路 → 「滑到底不加载」的核心线索
+      DiagBeacon.event('data', 'feedmore',
+        `kind=refillShort&refilling=${this.refilling ? 1 : 0}&fetcher=${this.fetcher === null ? 0 : 1}&bars=${this.bars.length}&pool=${this.pool.length}&target=${minTarget}`);
       return;
     }
     this.refilling = true;
@@ -383,6 +387,7 @@ export class FollowFeedStore {
         const picked: PickedBar[] = this.pickRound();
         if (picked.length === 0) {
           hilog.info(0x0000, TAG, '[FM] refill picked empty, break pool=%{public}d', this.pool.length);
+          DiagBeacon.event('data', 'feedmore', `kind=pickedEmpty&pool=${this.pool.length}&round=${guard}`);
           break;
         }
         const tasks: Promise<ThreadItem[]>[] = [];
@@ -404,6 +409,9 @@ export class FollowFeedStore {
         hilog.info(0x0000, TAG, '[FM] refill round=%{public}d picked=%{public}d raw=%{public}d added=%{public}d pool=%{public}d zero=%{public}d',
           guard, picked.length, chunks.reduce((s: number, c: ThreadItem[]): number => s + c.length, 0),
           added, this.pool.length, this.zeroRounds);
+        // §DIAG（P2）：每轮补货结果（raw=0 且 added=0 → 服务端空轮，可据此区分「空轮」与「在途」）
+        DiagBeacon.event('data', 'feedmore',
+          `kind=refillRound&round=${guard}&picked=${picked.length}&raw=${chunks.reduce((s: number, c: ThreadItem[]): number => s + c.length, 0)}&added=${added}&pool=${this.pool.length}&zero=${this.zeroRounds}`);
         if (this.zeroRounds >= 2) {
           break;
         }

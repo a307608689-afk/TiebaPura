@@ -22,7 +22,7 @@ import { curves, display } from '@kit.ArkUI';
 import { AuthManager } from '../service/AuthManager';
 import { TiebaService } from '../service/TiebaService';
 import { NotifyMessage } from '../model/DataModel';
-import { Theme, Spacing, Radius, fs, isDarkMode, ImmMaterial, isWideBarDevice, isLargeFoldDevice, isWideFormDevice as detectWideFormDevice, readColumnMode, overrideColumns, isLargeScreenForm, isWideBarFullscreen } from '../common/Theme';
+import { Theme, Spacing, Radius, fs, isDarkMode, ImmMaterial, isWideBarDevice, isLargeFoldDevice, isWideFormDevice as detectWideFormDevice, readColumnMode, overrideColumns, isLargeScreenForm, isWideBarFullscreen, isWideBarColumnDev, overrideColumnsWidebar } from '../common/Theme';
 import { LoadingView, EmptyView, ErrorView } from '../components/CommonComponents';
 import { formatTime } from '../common/Constants';
 import {
@@ -126,7 +126,13 @@ export struct MessagesTab {
     }
     // 「列数调整」（2026-09-18，个性化 → 列数调整）：仅大屏形态（平板 / 阔直屏 / 大折叠展开）生效，
     // 窄窗与手机档已由上面的窗口闸门返回不受影响；默认档 ov=0 → 原样走下面自动适配分支（逐像素零回归）
-    if (isLargeScreenForm(this.isWideFormDevice)) {
+    // 阔直屏专属档位（2026-12-11，§8.7）：命中设备只看专属键，旧通用键不生效
+    if (isWideBarColumnDev()) {
+      const wov: number = overrideColumnsWidebar(this.widebarColumnMode, this.isLandscape());
+      if (wov > 0) {
+        return wov;
+      }
+    } else if (isLargeScreenForm(this.isWideFormDevice)) {
       const ov: number = overrideColumns(this.columnMode, this.isLandscape());
       if (ov > 0) {
         return ov;
@@ -162,6 +168,8 @@ export struct MessagesTab {
   // （离屏期间 @StorageLink 同步不重绘，故用 tick + 本地 @State 兜底，同 fontTick 范式）
   @StorageLink('columnModeTick') @Watch('onColumnModeTick') columnModeTick: number = 0;
   @State columnMode: number = 0;
+  /** 阔直屏专属档位（2026-12-11，§8.7）：@StorageProp 直接订阅，切档自动重建（含首帧同步） */
+  @StorageProp('widebarColumnMode') widebarColumnMode: number = 0;
   @StorageLink('darkTick') @Watch('onDarkTick') darkTick: number = 0;
   @StorageLink('tabLoginRefresh') @Watch('onLoginTick') tabLoginRefresh: number = 0;
   // ===== 「沉浸式阅读补全」（2026-09-29，设置 → 个性化）=====
@@ -627,9 +635,14 @@ export struct MessagesTab {
     .animation(this.notifyImmersiveAnim())
   }
 
+  /** 窄卡轻量档（2026-12-11，§8.7）：仅阔直屏专属档位多列生效 */
+  private narrowMsg(): boolean {
+    return isWideBarColumnDev() && this.notifyColumns() > 1;
+  }
+
   @Builder
   MessageCard(item: NotifyMessage) {
-    Row({ space: Spacing.md }) {
+    Row({ space: this.narrowMsg() ? Spacing.sm : Spacing.md }) {
       // 头像
       this.Avatar(item)
 
@@ -659,9 +672,9 @@ export struct MessagesTab {
         }
 
         Text(item.content)
-          .fontSize(fs(14, this.fontScale))
+          .fontSize(fs(this.narrowMsg() ? 13 : 14, this.fontScale))
           .fontColor(Theme.textPrimary(this.isDark))
-          .maxLines(3)
+          .maxLines(this.narrowMsg() ? 2 : 3)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
 
@@ -689,10 +702,10 @@ export struct MessagesTab {
     }
     .width('100%')
     .alignItems(VerticalAlign.Top)
-    .padding(Spacing.lg)
+    .padding(this.narrowMsg() ? Spacing.md : Spacing.lg)
     .backgroundColor(Theme.bgCard(this.isDark))
     // 卡片圆角 26：与首页 ThreadCard、详情页卡片、其余列表页卡片统一（不借用全局 Radius.lg）
-    .borderRadius(26)
+    .borderRadius(this.narrowMsg() ? 22 : 26)
     .onClick(() => { this.openThread(item); })
   }
 

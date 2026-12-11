@@ -30,7 +30,7 @@ import { TiebaService } from '../service/TiebaService';
 import { AuthManager } from '../service/AuthManager';
 import { FavoriteStore, CATEGORY_DEFAULT_ID, CATEGORY_ALL_ID, BackupFolder, BackupImportSummary, BackupPayload } from '../service/FavoriteStore';
 import { LocalMemeStore, LocalMemeItem } from '../service/LocalMemeStore';
-import { Theme, Spacing, Radius, isDarkMode, ImmBlur, ImmMaterial, MaterialManager, fs, isWideBarDevice, isLargeFoldDevice, isWideFormDevice as detectWideFormDevice, readColumnMode, overrideColumns, isLargeScreenForm, isWideBarFullscreen } from '../common/Theme';
+import { Theme, Spacing, Radius, isDarkMode, ImmBlur, ImmMaterial, MaterialManager, fs, isWideBarDevice, isLargeFoldDevice, isWideFormDevice as detectWideFormDevice, readColumnMode, overrideColumns, isLargeScreenForm, isWideBarFullscreen, isWideBarColumnDev, overrideColumnsWidebar } from '../common/Theme';
 import { LoadingView, EmptyView, ErrorView, ThreadSharePayload } from '../components/CommonComponents';
 import { ListRowSkeleton } from '../components/Skeleton';
 import { FavCategoryPicker } from '../components/FavCategoryPicker';
@@ -691,7 +691,13 @@ export struct FavoriteTab {
     }
     // 「列数调整」（2026-09-18，个性化 → 列数调整）：仅大屏形态（平板 / 阔直屏 / 大折叠展开）生效，
     // 窄窗与手机档已由上面的窗口闸门返回不受影响；默认档 ov=0 → 原样走下面自动适配分支（逐像素零回归）
-    if (isLargeScreenForm(this.isWideFormDevice)) {
+    // 阔直屏专属档位（2026-12-11，§8.7）：命中设备只看专属键，旧通用键不生效
+    if (isWideBarColumnDev()) {
+      const wov: number = overrideColumnsWidebar(this.widebarColumnMode, this.isLandscape());
+      if (wov > 0) {
+        return wov;
+      }
+    } else if (isLargeScreenForm(this.isWideFormDevice)) {
       const ov: number = overrideColumns(this.columnMode, this.isLandscape());
       if (ov > 0) {
         return ov;
@@ -1127,6 +1133,8 @@ export struct FavoriteTab {
   // （离屏期间 @StorageLink 同步不重绘，故用 tick + 本地 @State 兜底，同 fontTick 范式）
   @StorageLink('columnModeTick') @Watch('onColumnModeTick') columnModeTick: number = 0;
   @State columnMode: number = 0;
+  /** 阔直屏专属档位（2026-12-11，§8.7）：@StorageProp 直接订阅，切档自动重建（含首帧同步） */
+  @StorageProp('widebarColumnMode') widebarColumnMode: number = 0;
 
   onPageShow(): void {
     this.fontSizeTick++;
@@ -3883,6 +3891,11 @@ export struct FavoriteTab {
     return Math.max(0, count - 1);
   }
 
+  /** 窄卡轻量档（2026-12-11，§8.7）：仅阔直屏专属档位多列生效（内距 12 / 标题 15sp / 摘要 2 行） */
+  private narrowFavCard(): boolean {
+    return isWideBarColumnDev() && this.favColumns() > 1;
+  }
+
   @Builder
   PostCard(card: PostCardItem, showForumBadge: boolean) {
     Column({ space: 2 }) {
@@ -3901,7 +3914,7 @@ export struct FavoriteTab {
           .borderRadius(4)
         }
         Text(card.title || '楼主暂无标题')
-          .fontSize(fs(16, this.fontScale))
+          .fontSize(fs(this.narrowFavCard() ? 15 : 16, this.fontScale))
           .lineHeight(fs(22, this.fontScale))
           .fontWeight(FontWeight.Medium)
           .fontColor(Theme.textPrimary(this.isDark))
@@ -3942,7 +3955,7 @@ export struct FavoriteTab {
         Text(card.abstract)
           .fontSize(fs(13, this.fontScale))
           .fontColor(Theme.textSecondary(this.isDark))
-          .maxLines(3)
+          .maxLines(this.narrowFavCard() ? 2 : 3)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
       }
@@ -4022,10 +4035,10 @@ export struct FavoriteTab {
       }
     }
     .width('100%')
-    .padding(Spacing.lg)
+    .padding(this.narrowFavCard() ? Spacing.md : Spacing.lg)
     .backgroundColor(Theme.bgCard(this.isDark))
     // 卡片圆角 26：与收藏页其余卡片、首页 ThreadCard、详情页卡片统一口径（不借用全局 Radius.lg）
-    .borderRadius(26)
+    .borderRadius(this.narrowFavCard() ? 22 : 26)
     .accessibilityText(`${card.title || '楼主暂无标题'}，作者 ${card.author}，${card.replyNum} 回复${card.pinned ? '，已置顶' : ''}`)
     .accessibilityDescription(this.editMode ? '点击切换勾选' : '点击打开详情，长按进入编辑')
     .onClick(() => {

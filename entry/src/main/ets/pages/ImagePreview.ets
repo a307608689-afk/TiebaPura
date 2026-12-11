@@ -28,6 +28,7 @@ import { FloorItem } from '../model/DataModel';
 import { ImageCache, acquireImagePreloadSlot, releaseImagePreloadSlot } from '../cache/ImageCache';
 import { Theme, Spacing, Radius, isDarkMode, MaterialManager, fs } from '../common/Theme';
 import { PerfTrace } from '../common/PerfTrace';
+import { isOnWifi } from '../common/NetInfo';
 
 /**
  * 图片流式补页一次触发的最大请求页数：楼层页里可能有整页无图（纯文字楼层），
@@ -39,6 +40,15 @@ const MAX_STREAM_FETCH_PER_TRIGGER: number = 2;
  * 无限翻页拖垮流量；到达上限即视作"到底"，行为与改造前一致（停在已补齐的图片上）。
  */
 const MAX_STREAM_PAGES: number = 20;
+
+/**
+ * 流式补页产出（2026-12-11）：urls 与 origins 严格同序——
+ * 补页追加 urls 时必须同步追加 origins，否则「默认显示原图」在补出来的图上会取错原图。
+ */
+interface StreamImageBatch {
+  urls: string[];
+  origins: string[];
+}
 
 /**
  * 一镜到底（2026-09-27 v2，自绘飞行层方案）：飞行/黑幕弹簧参数真源（ThreadDetail 引用）。
@@ -109,6 +119,21 @@ export struct PreviewView {
   onCollectMeme: (currentUrl: string, pckId: number, picId: number) => void = (_url: string, _pckId: number, _picId: number): void => {};
 
   @State urls: string[] = [];
+  /**
+   * 原图直链（2026-12-11「默认显示原图」）：与 urls 严格同序，空串 = 该图无原图档
+   * （老缓存 / 流式补页兜底 / 服务端未下发 originSrc）→ 显示侧回落 urls 同位置省流档。
+   */
+  private originalUrls: string[] = [];
+  /** 「默认显示原图」开关（设置-使用习惯）：AppStorage 真源，@StorageLink 即时联动 */
+  @StorageLink('imageOriginal') showOriginal: boolean = false;
+  /** 「仅 WiFi 下显示原图」子开关：缺省 true（保守省流量），仅主开关开启时生效 */
+  @StorageLink('imageOriginalWifi') originalWifiOnly: boolean = true;
+  /** 当前是否允许拉原图：开关开 + （未勾仅 WiFi 或确实在 WiFi）；非 WiFi / 查询失败回落 720 */
+  @State originalAllowed: boolean = false;
+  /** 网络类型判定节流时间戳（翻页时最多每 3s 查一次，避免高频 getDefaultNet） */
+  private originalNetCheckedAt: number = 0;
+  /** 原图已落地的 URL（终态保护：原图成功后晚到的 720 不覆盖，防画质回退） */
+  private origDoneUrls: Set<string> = new Set<string>();
   @State currentIndex: number = 0;
   /** 打开时的初始图索引（交接位图只服务这一页） */
   private initialIndex: number = -1;
@@ -204,11 +229,19 @@ export struct PreviewView {
     } else if (params && typeof params.url === 'string') {
       this.urls = [decodeURIComponent(`${params.url}`)];
     }
+    // 原图直链（2026-12-11，与 urls 严格同序）：缺省/非数组 → 空表，所有图回落省流档；
+    // 不过滤空串（必须保持索引对齐，空串由 originOf 判定回落）
+    const routeOrigins: Object | undefined = params ? params.origins : undefined;
+    if (Array.isArray(routeOrigins)) {
+      this.originalUrls = (routeOrigins as Object[]).map((item: Object) => `${item}`);
+    }
     if (params && params.index !== undefined) {
       this.currentIndex = Number(params.index) || 0;
     }
     this.initialIndex = this.currentIndex;
     this.isDark = isDarkMode();
+    // 「默认显示原图」网络门禁：异步判定不阻塞首帧；判定前按不允许处理（回落 720，安全）
+    this.refreshOriginalAllowed();
     // 流式补页上下文：只有从帖子详情页带上下文进来才有补页能力，其它调用点（单图预览等）保持原行为
     this.initImageStream(params);
     // 缓冲①：打开即预取下一页，滑到最后一张时数据大概率已在路上
@@ -415,6 +448,8 @@ export struct PreviewView {
         .onChange((index: number) => {
           this.currentIndex = index;
           this.resetZoom();
+          // 翻页时刷新原图网络许可（3s 节流）：WiFi 断开/切到数据后及时回落 720，不再继续烧流量
+          this.refreshOriginalAllowed();
           // P2 邻图预取 / P3 收紧（2026-09-26）：翻到新页即补齐 ±1 邻域基础档（kickedUrls 去重，
           // 重复触发零开销）；新当前图此时才拉高清档（hdAttempts 去重，已拉过/在途则跳过）；
           // +2 远邻图延迟到滑动停歇后再取，避免翻页动画期叠加 720 下载/解码突发
@@ -748,6 +783,70 @@ export struct PreviewView {
    *    P3：高清档只在 includeHd=true（当前图）时拉取；邻图滑到成为当前图时由翻页回调补拉。
    * 每条链各占一个闸门槽位（priority：当前图 1 插队 / 邻图 0），失败静默回落直连。
    */
+  /**
+   * 原图直链查询（2026-12-11）：按 url 定位同序原图档；无更高清档返回空串。
+   * 判定「更高清」用 o !== url：服务端只给 originSrc 的图（URL 本身无 w 参数）原图与省流档同源，
+   * 拉原图不会更清晰，直接回落 720 链。
+   */
+  private originalOf(url: string): string {
+    const idx: number = this.urls.indexOf(url);
+    if (idx < 0) {
+      return '';
+    }
+    const o: string = idx < this.originalUrls.length ? this.originalUrls[idx] : '';
+    if (o.length === 0 || o === url) {
+      return '';
+    }
+    return o;
+  }
+
+  /**
+   * 刷新原图网络许可（2026-12-11）：开关关 → 不允许；未勾「仅 WiFi」→ 允许；
+   * 勾了仅 WiFi → 查网络类型，WiFi 才允许，非 WiFi / 查询失败一律不允许（保守省流量）。
+   * 翻页时调用有 3s 节流，避免高频 getDefaultNet；首次打开必查（时间戳初值 0）。
+   */
+  private async refreshOriginalAllowed(force: boolean = false): Promise<void> {
+    if (!this.showOriginal) {
+      this.originalAllowed = false;
+      return;
+    }
+    if (!this.originalWifiOnly) {
+      this.originalAllowed = true;
+      return;
+    }
+    const now: number = Date.now();
+    if (!force && now - this.originalNetCheckedAt < 3000) {
+      return;
+    }
+    this.originalNetCheckedAt = now;
+    let wifi: boolean | null = null;
+    try {
+      wifi = await isOnWifi();
+    } catch (e) {
+      wifi = null;
+    }
+    const prev: boolean = this.originalAllowed;
+    this.originalAllowed = wifi === true;
+    if (!prev && this.originalAllowed) {
+      // 异步判定从「不允许」升到「允许」：当前图补拉原图（首帧按未知态只拉了 720 兜底）
+      this.upgradeCurrentToOriginal();
+    }
+  }
+
+  /**
+   * 把当前图升级到原图档：清掉 720 链占位的 hdAttempts 标记后重新踢一次高清链。
+   * 仅当开关开、有更高清档、原图尚未落地时执行；幂等（hdAttempts 重设后不会重复进入）。
+   */
+  private upgradeCurrentToOriginal(): void {
+    const idx: number = this.currentIndex;
+    const url: string = idx >= 0 && idx < this.urls.length ? this.urls[idx] : '';
+    if (url.length === 0 || this.originalOf(url).length === 0 || this.origDoneUrls.has(url)) {
+      return;
+    }
+    this.hdAttempts.delete(url);
+    this.kickImage(idx, 1, true);
+  }
+
   private kickImage(idx: number, priority: number, includeHd: boolean): void {
     if (idx < 0 || idx >= this.urls.length) {
       return;
@@ -762,13 +861,24 @@ export struct PreviewView {
     if (local !== null) {
       this.setLocalSrc(url, local, false);
     }
-    // ② 同步直出高清档（2026-09-26）：pv_ 文件已在盘上（上次预览过/翻回看过的图）→
-    //    首帧即高清终态，零网络、零二次替换闪变；标记终态后基础档晚到不会降级覆盖
+    // ② 同步直出高清档（2026-09-26；2026-12-11 增补原图档）：原图档（o_）已在盘上 >
+    //    pv_ 720 已在盘上 → 首帧即高清终态，零网络、零二次替换闪变；标记终态后基础档晚到不会降级覆盖。
+    //    只有 720 在盘上时不置 hdAttempts —— 开关开时仍要由 ④ 拉原图（720 先上屏兜底）。
+    //    本地原图查询不受网络许可影响（读盘零流量）：开关开且本地有原图就直出。
+    const origUrl: string = this.showOriginal ? this.originalOf(url) : '';
+    const origSync: string | null = origUrl.length > 0 ? ImageCache.getOriginalCachedPath(origUrl) : null;
     const hdSync: string | null = ImageCache.getPreviewCachedPath(url);
-    if (hdSync !== null) {
+    if (origSync !== null) {
+      this.setLocalSrc(url, origSync, true);
+      this.hdDoneUrls.add(url);
+      this.origDoneUrls.add(url);
+      this.hdAttempts.set(url, 1);
+    } else if (hdSync !== null) {
       this.setLocalSrc(url, hdSync, true);
       this.hdDoneUrls.add(url);
-      this.hdAttempts.set(url, 1);
+      if (origUrl.length === 0) {
+        this.hdAttempts.set(url, 1);
+      }
     }
     if (!this.kickedUrls.has(url)) {
       this.kickedUrls.add(url);
@@ -794,13 +904,14 @@ export struct PreviewView {
       })();
     }
     if (includeHd && !this.hdAttempts.has(url)) {
-      // ④ 高清档：当前图直跑（闸门 priority 插队）；邻图只经串行队列（scheduleFarNeighborKick）
+      // ④ 高清档：当前图直跑（闸门 priority 插队）；邻图只经串行队列（scheduleFarNeighborKick）。
+      //    2026-12-11：开关开且网络许可 + 有更高清档 → 拉原图（失败自动回落 720）
       this.hdAttempts.set(url, 1);
       this.currentHdActive++;
       this.runHdChain(url, priority, (): void => {
         this.currentHdActive = Math.max(0, this.currentHdActive - 1);
         this.pumpHdQueue();
-      });
+      }, this.originalAllowed && origUrl.length > 0);
     }
   }
 
@@ -810,7 +921,8 @@ export struct PreviewView {
    * onSettled：首次终局（成功或首次失败）回调一次，供当前图放行邻图串行队列；
    * 重试链传 null（队列早已放行，重试在后台独立继续，不把队列卡死整个重试窗口）。
    */
-  private runHdChain(url: string, priority: number, onSettled: (() => void) | null): void {
+  private runHdChain(url: string, priority: number, onSettled: (() => void) | null,
+    allowOriginal: boolean = false): void {
     (async (): Promise<void> => {
       let done: boolean = false;
       try {
@@ -823,10 +935,35 @@ export struct PreviewView {
           return;
         }
         try {
-          const hd: string = await ImageCache.resolvePreview(url);
+          // 2026-12-11：原图优先（开关开 + 网络许可 + 有更高清档）。原图失败 / 被占位检测
+          // 拦截一律回落 720 链 —— 保证开关打开后画质下限不低于现状，不会「开了原图反而更糊」。
+          let hd: string = '';
+          let fromOriginal: boolean = false;
+          const origUrl: string = allowOriginal ? this.originalOf(url) : '';
+          if (origUrl.length > 0) {
+            try {
+              hd = await ImageCache.resolveOriginal(origUrl);
+            } catch (e) {
+              hd = '';
+            }
+            if (hd.startsWith('file://')) {
+              fromOriginal = true;
+            } else {
+              hd = '';
+            }
+          }
+          if (hd.length === 0) {
+            hd = await ImageCache.resolvePreview(url);
+          }
           if (hd.startsWith('file://')) {
-            this.setLocalSrc(url, hd, true);
             done = true;
+            if (fromOriginal) {
+              this.origDoneUrls.add(url);
+              this.setLocalSrc(url, hd, true);
+            } else if (!this.origDoneUrls.has(url)) {
+              // 原图已是终态时，晚到的 720 不覆盖（防画质回退）；无原图则正常上屏
+              this.setLocalSrc(url, hd, true);
+            }
           }
         } catch (e) {
           // 静默：显示侧维持基础档/原始 URL 直连
@@ -844,7 +981,7 @@ export struct PreviewView {
           this.hdAttempts.set(url, attempt + 1);
           const timer: number = setTimeout(() => {
             this.hdRetryTimers.delete(url);
-            this.runHdChain(url, priority, null);
+            this.runHdChain(url, priority, null, allowOriginal);
           }, attempt === 1 ? 2000 : 8000);
           this.hdRetryTimers.set(url, timer);
         }
@@ -1049,9 +1186,11 @@ export struct PreviewView {
         if (this.nextStreamPage > this.maxStreamPage) {
           this.streamEnded = true;
         }
-        const fresh: string[] = this.extractStreamImages(result.floors ?? []);
-        if (fresh.length > 0) {
-          this.urls = [...this.urls, ...fresh];
+        const fresh: StreamImageBatch = this.extractStreamImages(result.floors ?? []);
+        if (fresh.urls.length > 0) {
+          this.urls = [...this.urls, ...fresh.urls];
+          // 原图直链同步追加（与 urls 严格同序）：缺失由 originalOf 判定回落省流档
+          this.originalUrls = [...this.originalUrls, ...fresh.origins];
           break;
         }
       }
@@ -1075,14 +1214,25 @@ export struct PreviewView {
    * 楼中楼图片预览已独立（宫格点击走单张预览），主图流左右滑/补页均不应出现楼中楼图。
    * 空串过滤仅为防御：空 url 不可渲染，正常解析不应产生。
    */
-  private extractStreamImages(floors: FloorItem[]): string[] {
-    const out: string[] = [];
+  private extractStreamImages(floors: FloorItem[]): StreamImageBatch {
+    const urls: string[] = [];
+    const origins: string[] = [];
     for (const floor of floors) {
       if (floor.images && floor.images.length > 0) {
-        out.push(...floor.images);
+        // 单循环同时产出两数组：urls 跳过空串，origins 用同一下标取值 →
+        // 与改造前 filter 语义一致，且两侧索引严格对齐（空串 origin 由消费侧回落）
+        const floorOrigins: string[] = floor.imageOrigins ?? [];
+        for (let i = 0; i < floor.images.length; i++) {
+          const u: string = floor.images[i];
+          if (u.length === 0) {
+            continue;
+          }
+          urls.push(u);
+          origins.push(i < floorOrigins.length ? floorOrigins[i] : '');
+        }
       }
     }
-    return out.filter((url: string) => url.length > 0);
+    return { urls, origins };
   }
 
   private async saveCurrentImage(): Promise<void> {
@@ -1099,9 +1249,13 @@ export struct PreviewView {
       const dest = await fileIo.open(createdUri, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE);
       try {
         const imageUrl: string = this.urls[this.currentIndex];
-        // 预览提速 P4：高清档（pv_，720/原图）已落地 → 直接拷贝本地文件，
-        // 零网络等待且保存的就是预览终态那份最高清字节；未落地维持原网络请求兜底
-        const hdPath: string | null = ImageCache.getPreviewCachedPath(imageUrl);
+        // 预览提速 P4：高清档已落地 → 直接拷贝本地文件，零网络等待且保存的是预览终态字节；
+        // 未落地维持原网络请求兜底。2026-12-11：开关开且原图已落地时优先拷原图（保存 = 最高画质）
+        const origUrl: string = this.showOriginal ? this.originalOf(imageUrl) : '';
+        let hdPath: string | null = origUrl.length > 0 ? ImageCache.getOriginalCachedPath(origUrl) : null;
+        if (hdPath === null) {
+          hdPath = ImageCache.getPreviewCachedPath(imageUrl);
+        }
         if (hdPath !== null) {
           const srcFile: fileIo.File =
             fileIo.openSync(hdPath.substring('file://'.length), fileIo.OpenMode.READ_ONLY);

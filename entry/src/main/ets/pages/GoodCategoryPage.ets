@@ -24,7 +24,7 @@ import { CACHE_KEY } from '../common/Constants';
 import { ThreadItem, ForumHeaderInfo, PagedResult } from '../model/DataModel';
 import { Theme, Spacing, Radius, Breakpoint, CARD_COLUMNS_KEY, isDarkMode, ImmMaterial, MaterialManager, fs,
   isWideBarDevice, isLargeFoldDevice, isWideFormDevice as detectWideFormDevice, readColumnMode, overrideColumns,
-  isLargeScreenForm, isWideBarFullscreen } from '../common/Theme';
+  isLargeScreenForm, isWideBarFullscreen, isWideBarColumnDev, overrideColumnsWidebar } from '../common/Theme';
 import { LoadingView, EmptyView, ErrorView, ThreadCard, ThreadItemData, ThreadSharePayload } from '../components/CommonComponents';
 import { ShareUtil } from '../common/ShareUtil';
 
@@ -212,6 +212,8 @@ struct GoodCategoryPage {
   @State isLandscape: boolean = false;
   private isWideFormDevice: boolean = false;
   @State columnMode: number = 0;
+  /** 阔直屏专属档位（2026-12-11，§8.7）：@StorageProp 直接订阅，切档自动重建（含首帧同步） */
+  @StorageProp('widebarColumnMode') widebarColumnMode: number = 0;
   @StorageLink('columnModeTick') @Watch('onColumnModeTick') columnModeTick: number = 0;
   private colCacheKey: string = '';
   private colCacheValue: number = 1;
@@ -904,17 +906,19 @@ struct GoodCategoryPage {
       h += Math.min(Math.ceil(title.length / cpl), 2) * 24 + 8;
     }
     const abs: string = item.abstract ?? '';
+    // 窄卡档（§8.7）：卡宽 <180 → 宫格 2 列、摘要 1 行（与 ThreadCard.cardTier 同源）
+    const narrow: boolean = colWidth < 180;
     if (abs.length > 0) {
       const cpl2: number = Math.max(10, Math.floor(colWidth / 14));
-      h += Math.min(Math.ceil(abs.length / cpl2), 2) * 20 + 6;
+      h += Math.min(Math.ceil(abs.length / cpl2), narrow ? 1 : 2) * 20 + 6;
     }
     const imgs: string[] = item.images ?? [];
     const n: number = Math.min(imgs.length, 9);
     if (n === 1) {
       h += Math.min(colWidth / 1.6, 220) + 10;
     } else if (n >= 2) {
-      const perRow: number = (n === 2 || n === 4) ? 2 : 3;
-      const cap: number = (n === 2 || n === 4) ? 140 : 100;
+      const perRow: number = narrow ? 2 : ((n === 2 || n === 4) ? 2 : 3);
+      const cap: number = narrow ? 999 : ((n === 2 || n === 4) ? 140 : 100);
       const cellW: number = (colWidth - 8 * (perRow - 1)) / perRow;
       const cellH: number = Math.min(cellW, cap);
       const rows: number = Math.ceil(n / perRow);
@@ -925,7 +929,7 @@ struct GoodCategoryPage {
 
   /** 列数（派生缓存）：键 = 宽|高|档位，折叠展开必变键不漏翻档（ThreadList.threadColumns 同款） */
   private goodColumns(): number {
-    const key: string = `${this.pageWidth}|${this.pageHeight}|${this.columnMode}`;
+    const key: string = `${this.pageWidth}|${this.pageHeight}|${this.columnMode}|${this.widebarColumnMode}`;
     if (key === this.colCacheKey) {
       return this.colCacheValue;
     }
@@ -941,7 +945,13 @@ struct GoodCategoryPage {
       return 1;
     }
     // 「列数调整」用户显式档：仅大屏形态生效
-    if (isLargeScreenForm(this.isWideFormDevice)) {
+    // 阔直屏专属档位（2026-12-11，§8.7）：命中设备只看专属键，旧通用键不生效
+    if (isWideBarColumnDev()) {
+      const wov: number = overrideColumnsWidebar(this.widebarColumnMode, this.isLandscape);
+      if (wov > 0) {
+        return wov;
+      }
+    } else if (isLargeScreenForm(this.isWideFormDevice)) {
       const ov: number = overrideColumns(this.columnMode, this.isLandscape);
       if (ov > 0) {
         return ov;

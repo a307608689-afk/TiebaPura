@@ -126,6 +126,10 @@ struct UsageHabitsPage {
   @StorageLink('autoRotateOff') autoRotateOff: boolean = false;
   /** 「吧主页默认进入界面」档位（0 = 热门 / 1 = 最新；持久化，弹窗点选即写） */
   @StorageLink('forumDefaultSort') forumDefaultSort: number = 0;
+  /** 「默认显示原图」开关（2026-12-11）：打开大图预览时加载未压缩原图，默认关 */
+  @StorageLink('imageOriginal') imageOriginal: boolean = false;
+  /** 「仅 WiFi 下显示原图」子开关：缺省 true（保守省流量），仅主开关开启时显示/生效 */
+  @StorageLink('imageOriginalWifi') imageOriginalWifi: boolean = true;
   @State isDark: boolean = isDarkMode();
   @StorageLink('fontScale') fontScale: number = 1.0;
   /** 页面可见时自增，强制组件重建使字号实时生效 */
@@ -307,6 +311,69 @@ struct UsageHabitsPage {
           .backgroundColor(Theme.bgCard(this.isDark))
           .borderRadius(Radius.lg)
           .onClick(() => { this.forumSortController.open(); })
+
+          // 默认显示原图（2026-12-11）：只影响大图预览（帖子详情 / 楼中楼 / 首页直开），
+          // 详情宫格与列表卡保持省流档（格子小，原图无收益且更占内存）
+          Row({ space: Spacing.md }) {
+            SymbolGlyph($r('sys.symbol.picture'))
+              .fontColor([Theme.brand()])
+              .fontSize(fs(22, this.fontScale))
+
+            Column({ space: 2 }) {
+              Text('默认显示原图')
+                .fontSize(fs(16, this.fontScale))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Theme.textPrimary(this.isDark))
+              Text('打开大图时加载未压缩原图，更清晰但更耗流量')
+                .fontSize(fs(13, this.fontScale))
+                .fontColor(Theme.textSecondary(this.isDark))
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            Toggle({ type: ToggleType.Switch, isOn: this.imageOriginal })
+              .selectedColor(BRAND_BLUE)
+              .onChange((isOn: boolean) => {
+                UsageHabitsManager.getInstance().setImageOriginal(isOn);
+              })
+          }
+          .width('100%')
+          .padding({ left: Spacing.lg, right: Spacing.lg, top: Spacing.md, bottom: Spacing.md })
+          .backgroundColor(Theme.bgCard(this.isDark))
+          .borderRadius(Radius.lg)
+
+          // 仅 WiFi 下显示原图（子开关，主开关开启时才显示）：移动数据回落省流档
+          if (this.imageOriginal) {
+            Row({ space: Spacing.md }) {
+              Text('↳')
+                .fontSize(fs(20, this.fontScale))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Theme.textTertiary(this.isDark))
+                .margin({ left: 4 })
+
+              Column({ space: 2 }) {
+                Text('仅 WiFi 下显示原图')
+                  .fontSize(fs(15, this.fontScale))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Theme.textPrimary(this.isDark))
+                Text('移动数据下自动回落省流档，避免流量消耗')
+                  .fontSize(fs(13, this.fontScale))
+                  .fontColor(Theme.textSecondary(this.isDark))
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              Toggle({ type: ToggleType.Switch, isOn: this.imageOriginalWifi })
+                .selectedColor(BRAND_BLUE)
+                .onChange((isOn: boolean) => {
+                  UsageHabitsManager.getInstance().setImageOriginalWifiOnly(isOn);
+                })
+            }
+            .width('100%')
+            .padding({ left: Spacing.lg, right: Spacing.lg, top: Spacing.md, bottom: Spacing.md })
+            .backgroundColor(Theme.bgCard(this.isDark))
+            .borderRadius(Radius.lg)
+          }
 
           // 回复风险提醒（P1 回复功能）：与回复须知弹窗「不再提示」勾选双向挂钩（同一把持久化键）
           Row({ space: Spacing.md }) {

@@ -39,6 +39,7 @@
 import { displaySync } from '@kit.ArkGraphics2D';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { PerfTrace } from './PerfTrace';
+import { DiagBeacon } from './diag/DiagBeacon';
 
 const TAG = 'FrameRateBoost';
 const LOG_DOMAIN = 0x0000;
@@ -118,6 +119,12 @@ class FrameRateBoostManager {
           + `d33=${this.statD33} d50=${this.statD50} d100=${this.statD100} ${ctx} win=${win}`;
       hilog.info(FSTAT_LOG_DOMAIN, FSTAT_TAG, '%{public}s', line);
       PerfTrace.appendLine(`${PerfTrace.stamp()} ${line}`);
+      // §DIAG（2026-12-11 P2）：只把「有长帧的窗口」写进诊断缓冲（d33 及以上任一 > 0），
+      // 否则每 2s 一条会在半小时内占满 4000 条缓冲；关闭诊断时 event() 首行短路。
+      if (this.statD33 > 0 || this.statD50 > 0 || this.statD100 > 0) {
+        DiagBeacon.event('frame', 'fstat',
+          `fps=${fps}&max=${this.statMaxGap}&d33=${this.statD33}&d50=${this.statD50}&d100=${this.statD100}&win=${win}`);
+      }
       this.statFrames = 0;
       this.statMaxGap = 0;
       this.statMaxGapAt = 0;

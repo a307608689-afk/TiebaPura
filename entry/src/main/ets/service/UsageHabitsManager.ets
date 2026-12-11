@@ -21,8 +21,9 @@ import { window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { CacheManager } from '../cache/CacheManager';
 import { CACHE_KEY } from '../common/Constants';
-import { isWideBarFlatDevice } from '../common/Theme';
+import { isWideBarFlatDevice, isWideBarColumnDev } from '../common/Theme';
 import { accountKey } from './AccountScope';
+import { DiagBeacon } from '../common/diag/DiagBeacon';
 
 const TAG: string = 'UsageHabitsManager';
 
@@ -71,6 +72,21 @@ export class UsageHabitsManager {
       const savedColumnMode = await cache.get(CACHE_KEY.COLUMN_MODE);
       const cm: number = Number.parseInt(savedColumnMode ?? '0', 10);
       AppStorage.setOrCreate('columnMode', (cm === 1 || cm === 2) ? cm : 0);
+      // 「列数调整」阔直屏专属档位（2026-12-11，文档 §8.7）：仅 Pura X View 等阔直屏直板生效。
+      // 缺省 → 以旧档位播种一次并落盘（老用户切档手感不丢）；非命中设备恒 0 且永不读取。
+      const savedWidebar: string | undefined = await cache.get(CACHE_KEY.WIDEBAR_COLUMN_MODE);
+      const gated: boolean = isWideBarColumnDev();
+      let wcm: number = Number.parseInt(savedWidebar ?? '', 10);
+      if (wcm !== 1 && wcm !== 2) {
+        wcm = 0;
+      }
+      if (savedWidebar === null || savedWidebar === undefined) {
+        wcm = gated ? ((cm === 1 || cm === 2) ? cm : 0) : 0;
+        if (gated) {
+          await cache.put(CACHE_KEY.WIDEBAR_COLUMN_MODE, `${wcm}`);
+        }
+      }
+      AppStorage.setOrCreate('widebarColumnMode', wcm);
       // 「帖子沉浸式阅读」：缺省 null → 关闭，老用户升级零行为变化
       const savedImmersiveRead = await cache.get(CACHE_KEY.IMMERSIVE_READ);
       AppStorage.setOrCreate('immersiveReading', savedImmersiveRead === '1');
@@ -80,6 +96,12 @@ export class UsageHabitsManager {
       // 「吧主页默认进入界面」：缺省 null → 0（热门，用户拍板默认档），老用户升级零回归
       const savedForumSort = await cache.get(CACHE_KEY.FORUM_DEFAULT_SORT);
       AppStorage.setOrCreate('forumDefaultSort', savedForumSort === '1' ? 1 : 0);
+      // 「默认显示原图」与「仅 WiFi 下显示原图」子开关：
+      // 主开关缺省 null → 关（现状零变化）；子开关缺省 null → 开（保守省流量），老用户升级零回归
+      const savedImageOriginal = await cache.get(CACHE_KEY.IMAGE_ORIGINAL);
+      AppStorage.setOrCreate('imageOriginal', savedImageOriginal === '1');
+      const savedImageOriginalWifi = await cache.get(CACHE_KEY.IMAGE_ORIGINAL_WIFI);
+      AppStorage.setOrCreate('imageOriginalWifi', savedImageOriginalWifi !== '0');
       // 冷启动可能早于各列表页构造：bump 一次 tick，让已构造的页面重读档位（未构造页 aboutToAppear 自会读）
       AppStorage.setOrCreate('columnModeTick', (AppStorage.get<number>('columnModeTick') ?? 0) + 1);
     } catch (e) {
@@ -89,9 +111,12 @@ export class UsageHabitsManager {
       AppStorage.setOrCreate('appDarkMode', false);
       AppStorage.setOrCreate('autoRotateOff', false);
       AppStorage.setOrCreate('columnMode', 0);
+      AppStorage.setOrCreate('widebarColumnMode', 0);
       AppStorage.setOrCreate('immersiveReading', false);
       AppStorage.setOrCreate('immersiveReadExtra', false);
       AppStorage.setOrCreate('forumDefaultSort', 0);
+      AppStorage.setOrCreate('imageOriginal', false);
+      AppStorage.setOrCreate('imageOriginalWifi', true);
     }
   }
 
@@ -174,6 +199,8 @@ export class UsageHabitsManager {
     const v: number = (mode === 1 || mode === 2) ? mode : 0;
     AppStorage.setOrCreate('columnMode', v);
     AppStorage.setOrCreate('columnModeTick', (AppStorage.get<number>('columnModeTick') ?? 0) + 1);
+    // §DIAG（P3）：设置变更（列数调整会触发各列表页重算列数 + 回顶，是「布局突然变了」类反馈的关键线索）
+    DiagBeacon.event('ui', 'set', `key=columnMode&value=${v}`);
     this.persistColumnMode(v).catch(() => {
     });
   }
@@ -186,6 +213,42 @@ export class UsageHabitsManager {
       const cache = CacheManager.getInstance();
       await cache.init(this.context);
       await cache.put(CACHE_KEY.COLUMN_MODE, `${mode}`);
+    } catch (e) {
+      // 忽略持久化错误
+    }
+  }
+
+  /**
+   * 「列数调整」阔直屏专属档位（文档 §8.7）：0 = 默认 / 1 = 竖二横三 / 2 = 迷你多列。
+   * 仅 `isWideBarColumnDev()`（Pura X View 等阔直屏直板）生效，其它形态恒 0。
+   */
+  getWidebarColumnMode(): number {
+    const v: number = AppStorage.get<number>('widebarColumnMode') ?? 0;
+    return (v === 1 || v === 2) ? v : 0;
+  }
+
+  /**
+   * 设置阔直屏专属档位：写 AppStorage + 落盘 + 递增 `columnModeTick` 广播。
+   * 复用同一个 tick —— 8 个多列页的 `@StorageLink('columnModeTick') @Watch` 已就位，
+   * 回写本地档位 + 重算分桶 + 强制回顶全部沿用既有链路，无需新增广播通道。
+   */
+  async setWidebarColumnMode(mode: number): Promise<void> {
+    const v: number = (mode === 1 || mode === 2) ? mode : 0;
+    AppStorage.setOrCreate('widebarColumnMode', v);
+    AppStorage.setOrCreate('columnModeTick', (AppStorage.get<number>('columnModeTick') ?? 0) + 1);
+    DiagBeacon.event('ui', 'set', `key=widebarColumnMode&value=${v}`);
+    this.persistWidebarColumnMode(v).catch(() => {
+    });
+  }
+
+  private async persistWidebarColumnMode(mode: number): Promise<void> {
+    if (!this.context) {
+      return;
+    }
+    try {
+      const cache = CacheManager.getInstance();
+      await cache.init(this.context);
+      await cache.put(CACHE_KEY.WIDEBAR_COLUMN_MODE, `${mode}`);
     } catch (e) {
       // 忽略持久化错误
     }
@@ -249,6 +312,46 @@ export class UsageHabitsManager {
       const cache = CacheManager.getInstance();
       await cache.init(this.context);
       await cache.put(CACHE_KEY.FORUM_DEFAULT_SORT, `${mode}`);
+    } catch (e) {
+      // 忽略持久化错误
+    }
+  }
+
+  /**
+   * 当前是否开启「默认显示原图」：打开大图预览时加载未压缩原图（详情宫格 / 列表卡不受影响）。
+   * 真源为 AppStorage（PreviewView 用 @StorageLink 直接同步），manager 只负责冷启动恢复与落盘。
+   */
+  isImageOriginal(): boolean {
+    return AppStorage.get<boolean>('imageOriginal') ?? false;
+  }
+
+  /** 设置「默认显示原图」：立即更新 AppStorage 并落盘。 */
+  async setImageOriginal(enabled: boolean): Promise<void> {
+    AppStorage.setOrCreate('imageOriginal', enabled);
+    this.persistImageOriginal(CACHE_KEY.IMAGE_ORIGINAL, enabled ? '1' : '0').catch(() => {
+    });
+  }
+
+  /** 当前是否「仅 WiFi 下显示原图」：缺省 true（保守省流量），仅主开关开启时生效。 */
+  isImageOriginalWifiOnly(): boolean {
+    return AppStorage.get<boolean>('imageOriginalWifi') ?? true;
+  }
+
+  /** 设置「仅 WiFi 下显示原图」：立即更新 AppStorage 并落盘。 */
+  async setImageOriginalWifiOnly(enabled: boolean): Promise<void> {
+    AppStorage.setOrCreate('imageOriginalWifi', enabled);
+    this.persistImageOriginal(CACHE_KEY.IMAGE_ORIGINAL_WIFI, enabled ? '1' : '0').catch(() => {
+    });
+  }
+
+  private async persistImageOriginal(key: string, value: string): Promise<void> {
+    if (!this.context) {
+      return;
+    }
+    try {
+      const cache = CacheManager.getInstance();
+      await cache.init(this.context);
+      await cache.put(key, value);
     } catch (e) {
       // 忽略持久化错误
     }

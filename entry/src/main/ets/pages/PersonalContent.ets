@@ -29,7 +29,7 @@ import { AuthManager } from '../service/AuthManager';
 import { HistoryStore } from '../service/HistoryStore';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { curves, display } from '@kit.ArkUI';
-import { Theme, Spacing, Radius, Breakpoint, isDarkMode, ImmBlur, ImmMaterial, MaterialManager, fs, isWideBarDevice, isLargeFoldDevice, isWideFormDevice as detectWideFormDevice, readColumnMode, overrideColumns, isLargeScreenForm, isWideBarFullscreen } from '../common/Theme';
+import { Theme, Spacing, Radius, Breakpoint, isDarkMode, ImmBlur, ImmMaterial, MaterialManager, fs, isWideBarDevice, isLargeFoldDevice, isWideFormDevice as detectWideFormDevice, readColumnMode, overrideColumns, isLargeScreenForm, isWideBarFullscreen, isWideBarColumnDev, overrideColumnsWidebar } from '../common/Theme';
 import { LoadingView, EmptyView, ErrorView } from '../components/CommonComponents';
 
 enum PersonalMode {
@@ -96,6 +96,8 @@ struct PersonalContent {
   // （离屏期间 @StorageLink 同步不重绘，故用 tick + 本地 @State 兜底，同 fontTick 范式）
   @StorageLink('columnModeTick') @Watch('onColumnModeTick') columnModeTick: number = 0;
   @State columnMode: number = 0;
+  /** 阔直屏专属档位（2026-12-11，§8.7）：@StorageProp 直接订阅，切档自动重建（含首帧同步） */
+  @StorageProp('widebarColumnMode') widebarColumnMode: number = 0;
   /** 内容列表 Scroller：「列数调整」切档后强制回到列表顶部用（2026-09-18） */
   private listScroller: Scroller = new Scroller();
   /** 下拉刷新进行中（2026-09-22，docs/下拉刷新.md）：显式 true→false 变化链 + 看门狗 */
@@ -534,7 +536,13 @@ struct PersonalContent {
     }
     // 「列数调整」（2026-09-18，个性化 → 列数调整）：仅大屏形态（平板 / 阔直屏 / 大折叠展开）生效，
     // 窄窗与手机档已由上面的窗口闸门返回不受影响；默认档 ov=0 → 原样走下面自动适配分支（逐像素零回归）
-    if (isLargeScreenForm(this.isWideFormDevice)) {
+    // 阔直屏专属档位（2026-12-11，§8.7）：命中设备只看专属键，旧通用键不生效
+    if (isWideBarColumnDev()) {
+      const wov: number = overrideColumnsWidebar(this.widebarColumnMode, this.isLandscape);
+      if (wov > 0) {
+        return wov;
+      }
+    } else if (isLargeScreenForm(this.isWideFormDevice)) {
       const ov: number = overrideColumns(this.columnMode, this.isLandscape);
       if (ov > 0) {
         return ov;
@@ -611,16 +619,20 @@ struct PersonalContent {
    * 多列档卡片无底部外距（margin 参数化为 0），列间距由分桶循环的 +6 承担。
    */
   private estimateContentCardHeight(item: PersonalContentItem, colWidth: number): number {
-    let h: number = 62;
+    // 轻量档：内距 12（常数底数 54）、标题 15sp、摘要 1 行（§8.7）
+    const narrow: boolean = this.narrowCard();
+    const titleFs: number = narrow ? 15 : 16;
+    const absMax: number = narrow ? 1 : 2;
+    let h: number = narrow ? 54 : 62;
     const title: string = item.title ?? '';
     if (title.length > 0) {
-      const cpl: number = Math.max(8, Math.floor(colWidth / 16));
+      const cpl: number = Math.max(8, Math.floor(colWidth / titleFs));
       h += Math.min(Math.ceil(title.length / cpl), 2) * 22 + 6;
     }
     const abs: string = item.abstract ?? '';
     if (abs.length > 0) {
       const cpl2: number = Math.max(10, Math.floor(colWidth / 13));
-      h += Math.min(Math.ceil(abs.length / cpl2), 2) * 18 + 6;
+      h += Math.min(Math.ceil(abs.length / cpl2), absMax) * 18 + 6;
     }
     return h;
   }
@@ -1014,11 +1026,16 @@ struct PersonalContent {
    * 逐像素不变）；**多列档传 0**（列内间距由外层 `Column({ space: 6 })` 承担 → 上下 6 = 左右列间 6，
    * 2026-09-14 用户要求「上下间距跟左右间距一致」；原样叠加会造成上下 18 vs 左右 6）。
    */
+  /** 窄卡轻量档（2026-12-11，§8.7）：仅阔直屏专属档位的多列生效（内距 12 / 标题 15sp / 摘要 1 行） */
+  private narrowCard(): boolean {
+    return isWideBarColumnDev() && this.pcColumns() > 1;
+  }
+
   @Builder
   ContentCard(item: PersonalContentItem, bottomMargin: number) {
     Column({ space: 6 }) {
       Text(item.title)
-        .fontSize(fs(16, this.fontScale))
+        .fontSize(fs(this.narrowCard() ? 15 : 16, this.fontScale))
         .fontWeight(FontWeight.Medium)
         .fontColor(Theme.textPrimary(this.isDark))
         .maxLines(2)
@@ -1027,7 +1044,7 @@ struct PersonalContent {
       Text(item.abstract || '暂无摘要')
         .fontSize(fs(13, this.fontScale))
         .fontColor(Theme.textSecondary(this.isDark))
-        .maxLines(2)
+        .maxLines(this.narrowCard() ? 1 : 2)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .width('100%')
       Row() {
@@ -1046,11 +1063,11 @@ struct PersonalContent {
       .width('100%')
     }
     .width('100%')
-    .padding(Spacing.lg)
+    .padding(this.narrowCard() ? Spacing.md : Spacing.lg)
     .backgroundColor(Theme.bgCard(this.isDark))
     // 卡片圆角 26：我的帖子 / 我的点赞 / 浏览历史 / 我的收藏四页共用本卡片，与首页 ThreadCard、
     // 详情页卡片统一口径（不借用全局 Radius.lg）
-    .borderRadius(26)
+    .borderRadius(this.narrowCard() ? 22 : 26)
     .margin({ bottom: bottomMargin })
     .onClick(() => {
       // 点击即预取：利用跳转动画窗口后台取详情，详情页打开即命中缓存秒开

@@ -16,11 +16,12 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { Theme, Spacing, Radius, isDarkMode, ImmBlur, ImmMaterial, fs } from '../common/Theme';
+import { Theme, Spacing, Radius, isDarkMode, ImmBlur, ImmMaterial, fs, isWideBarColumnDev } from '../common/Theme';
 import { PerfTrace } from '../common/PerfTrace';
 // 图片落地分批泵（2026-12-07）：与详情页共用同一队列，避免多卡同帧换源挤爆主线程
 import { queueImgLand } from '../common/ImgLandPump';
 import { ImageCache } from '../cache/ImageCache';
+import { DiagBeacon } from '../common/diag/DiagBeacon';
 import {
   acquireImagePreloadSlot as acquireImagePreloadSlotInner,
   releaseImagePreloadSlot as releaseImagePreloadSlotInner
@@ -120,6 +121,9 @@ export interface ThreadItemData {
   // ThreadCard 多图宫格首画直连小图，本地 960 真图落地后自动升级；单图分支不用（大图区会糊）。
   // 缺省/空串回退原 URL，其它页面数据源不携带时行为与改造前一致。
   imageThumbs?: string[];
+  // 2026-12-11「默认显示原图」：与 images 同序的官方原图直链（首页 feed media.originPic）。
+  // 仅预览（ImagePreview）在开关打开时消费，列表卡渲染完全不读；缺省回落省流档。
+  imageOrigins?: string[];
   createTime: string;
   isTop: boolean;
   isGood?: boolean;
@@ -134,6 +138,8 @@ export interface ThreadItemData {
 export interface FeedImageTapInfo {
   tid: string;
   urls: string[];
+  /* 原图直链（与 urls 同序；2026-12-11「默认显示原图」，缺省/空串回落 urls 同位置） */
+  origins: string[];
   index: number;
   cellId: string;
   displaySrc: string;
@@ -322,6 +328,7 @@ export struct ThreadCard {
     firstImage: '',
     images: [],
     imageThumbs: [],
+    imageOrigins: [],
     createTime: '',
     isTop: false,
     isGood: false,
@@ -337,6 +344,11 @@ export struct ThreadCard {
   // 图片直开预览回调（2026-12-04）：首页/吧主页注入实现 → FeedImagePreviewHost 一镜到底。
   // 不注入（UserProfile/Search 等其它页面）时图片点击保持原行为（冒泡进帖详情）。
   onImageTap: (info: FeedImageTapInfo) => void = (_info: FeedImageTapInfo) => {};
+  /**
+   * 实测卡宽（vp，2026-12-11 §8.7）：0 = 未注入 → 卡宽档按 `display` 物理屏宽估算（与 actionCompact 同式）。
+   * 仅有阔直屏专属档位的页面可传值；其它调用点不传，行为零变化。
+   */
+  @Prop cardWidthVp: number = 0;
   // v1.26（P2）按下即预取：计时器句柄与按下起点（Move 位移判滚动用）
   private pressPrefetchTimer: number = -1;
   private pressX: number = 0;
@@ -443,6 +455,148 @@ export struct ThreadCard {
     this.actionCompactCachedKey = this.cardColumns;
     this.actionCompactCachedValue = compact;
     return compact;
+  }
+
+  // ===== 卡宽档（2026-12-11，文档 §8.7「Pura X View 专属档位」）=====
+  // 仅 isWideBarColumnDev()（阔直屏直板：Pura X View 及其同规格套壳）且多列时生效；
+  // 其它形态 cardTier() 恒 0 → 所有几何逐像素维持现状（手机 / 平板 / 折叠 / Pura X 展开 / X Max）。
+  // 档位由**实测卡宽**决定：≥240 标准 / 180~239 窄版 / 150~179 迷你 / <150 迷你+。
+  // 注：列距沿用现状 12vp（暂不引入「≥3 列取 8」），故卡宽公式与 actionCompact 同源同式。
+  private cardTierCachedKey: string = '';
+  private cardTierCachedValue: number = 0;
+
+  private cardTier(): number {
+    if (!isWideBarColumnDev() || this.cardColumns <= 1) {
+      return 0;
+    }
+    const key: string = `${this.cardColumns}|${this.cardWidthVp}`;
+    if (key === this.cardTierCachedKey) {
+      return this.cardTierCachedValue;
+    }
+    let w: number = this.cardWidthVp;
+    if (w <= 0) {
+      try {
+        const d: display.Display = display.getDefaultDisplaySync();
+        const screenW: number = this.getUIContext().px2vp(d.width);
+        w = (screenW - Spacing.lg * 2 - Spacing.md * (this.cardColumns - 1)) / this.cardColumns;
+      } catch (e) {
+        w = 400;
+      }
+    }
+    let tier: number = 0;
+    if (w < 150) {
+      tier = 3;
+    } else if (w < 180) {
+      tier = 2;
+    } else if (w < 240) {
+      tier = 1;
+    }
+    this.cardTierCachedKey = key;
+    this.cardTierCachedValue = tier;
+    return tier;
+  }
+
+  /** 卡内左右内边距（标准 16 / 窄版 14 / 迷你 12 / 迷你+ 10） */
+  private padH(): number {
+    const t: number = this.cardTier();
+    return t >= 3 ? 10 : (t >= 2 ? 12 : (t >= 1 ? 14 : 16));
+  }
+
+  /** 头部上内边距 */
+  private headerTopPad(): number {
+    const t: number = this.cardTier();
+    return t >= 3 ? 10 : (t >= 2 ? 12 : 16);
+  }
+
+  /** 头像边长（40 / 36 / 32 / 24） */
+  private avatarSize(): number {
+    const t: number = this.cardTier();
+    return t >= 3 ? 24 : (t >= 2 ? 32 : (t >= 1 ? 36 : 40));
+  }
+
+  /** 标题字号（17 / 16 / 15 / 14） */
+  private titleSize(): number {
+    const t: number = this.cardTier();
+    return t >= 3 ? 14 : (t >= 2 ? 15 : (t >= 1 ? 16 : 17));
+  }
+
+  /** 迷你+ 不显示作者时间行 */
+  private showTimeText(): boolean {
+    return this.cardTier() < 3;
+  }
+
+  /** 迷你+ 不渲染摘要 */
+  private showAbstract(): boolean {
+    return this.cardTier() < 3;
+  }
+
+  /** 摘要行数：迷你 1 行 / 窄版 2 行（单列档仍由调用点维持 4 行） */
+  private abstractLines(): number {
+    return this.cardTier() >= 2 ? 1 : 2;
+  }
+
+  /** 宫格列数：迷你及以下固定 2 列（格更大更好辨认），其余沿用现状 2/3 列 */
+  private gridCols(): number {
+    if (this.cardTier() >= 2) {
+      return 2;
+    }
+    return (this.getImageCount() === 2 || this.getImageCount() === 4) ? 2 : 3;
+  }
+
+  /** 宫格格高封顶（迷你及以下不限高，1:1 按列宽走） */
+  private gridCellMaxH(): number {
+    if (this.cardTier() >= 2) {
+      return 999;
+    }
+    return (this.getImageCount() === 2 || this.getImageCount() === 4) ? 140 : 100;
+  }
+
+  /** 卡片圆角（26 / 22 / 20 / 16） */
+  private cardRadius(): number {
+    const t: number = this.cardTier();
+    return t >= 3 ? 16 : (t >= 2 ? 20 : (t >= 1 ? 22 : 26));
+  }
+
+  /** 操作栏是否显示文字标签（迷你及以下改「图标 + 数字」） */
+  private actionShowText(): boolean {
+    return this.cardTier() < 2;
+  }
+
+  /** 迷你+ 只保留评论 / 点赞两枚（分享移入详情） */
+  private actionTwoOnly(): boolean {
+    return this.cardTier() >= 3;
+  }
+
+  /** 操作栏胶囊高度（36 标准 / 30 窄版 / 28 迷你及以下；非专属形态回落 actionCompact） */
+  private actionHeight(): number {
+    const t: number = this.cardTier();
+    if (t >= 2) {
+      return 28;
+    }
+    if (t === 1) {
+      return 30;
+    }
+    return this.actionCompact() ? 30 : 36;
+  }
+
+  /** 操作栏图标字号（迷你档 16 / 窄版沿用收缩 15~16 / 标准原尺寸） */
+  private actionIconSize(isHeart: boolean): number {
+    const t: number = this.cardTier();
+    if (t >= 2) {
+      return isHeart ? 17 : 16;
+    }
+    if (this.actionCompact()) {
+      return isHeart ? 16 : 15;
+    }
+    return isHeart ? 19 : 18;
+  }
+
+  /** 互动数文案：迷你+ 档 ≥10000 显示「x.x万」（两枚胶囊各约 48vp，四位数必挤） */
+  private countText(n: number): string {
+    if (this.cardTier() >= 3 && n >= 10000) {
+      return `${(n / 10000).toFixed(1)}万`;
+    }
+    return `${n}`;
   }
   /**
    * 图片加载失败标记：任一图加载失败时降级为作者头像缩略 + 失败提示，
@@ -1031,13 +1185,17 @@ export struct ThreadCard {
       return null;
     }
     const count: number = Math.min(imgs.length, 9);
+    const srcOrigins: string[] = this.getItem().imageOrigins ?? [];
     const urls: string[] = [];
+    const origins: string[] = [];
     for (let i = 0; i < count; i++) {
       urls.push(imgs[i]);
+      origins.push(i < srcOrigins.length ? srcOrigins[i] : '');
     }
     const info: FeedImageTapInfo = {
       tid: tid,
       urls: urls,
+      origins: origins,
       index: idx,
       cellId: this.feedCellId(idx),
       // 无本地缓存时的飞行层首帧源：与该格子当前渲染源同 URL（解码缓存即时，无空窗）
@@ -1065,22 +1223,22 @@ export struct ThreadCard {
     Column() {
       // ========== 跳转详情区域：作者→标题→摘要→图片→吧标签（点击跳帖子详情）==========
       Column() {
-        // 作者信息行
-        Row({ space: 10 }) {
+        // 作者信息行（卡宽档：头像 40/36/32/24、间距 10/6、迷你+ 隐藏时间）
+        Row({ space: this.cardTier() >= 2 ? 6 : 10 }) {
           // 作者头像（独立点击进用户主页；stopPropagation 避免触发整卡跳详情）
-          // 2026-12-07 卡片瘦身：滚动中创建的卡先出 40×40 等大占位，下一帧再挂 Image 节点
+          // 2026-12-07 卡片瘦身：滚动中创建的卡先出等大占位，下一帧再挂 Image 节点
           //（尺寸固定，延后不影响布局；见 avatarReady 注释）
           if (!this.avatarReady) {
             Column()
-              .width(40)
-              .height(40)
-              .borderRadius(20)
+              .width(this.avatarSize())
+              .height(this.avatarSize())
+              .borderRadius(this.avatarSize() / 2)
               .backgroundColor(Theme.bgCard(isDarkMode()))
           } else if (this.getItem().authorAvatar && this.getItem().authorAvatar!.length > 0) {
             Image(this.getItem().authorAvatar!)
-              .width(40)
-              .height(40)
-              .borderRadius(20)
+              .width(this.avatarSize())
+              .height(this.avatarSize())
+              .borderRadius(this.avatarSize() / 2)
               .objectFit(ImageFit.Cover)
               .clip(true)
               .hitTestBehavior(HitTestMode.Block)
@@ -1090,13 +1248,13 @@ export struct ThreadCard {
           } else {
             Stack() {
               Text(this.getItem().author.charAt(0))
-                .fontSize(fs(18, this.fontScale))
+                .fontSize(fs(this.cardTier() >= 2 ? 14 : 18, this.fontScale))
                 .fontWeight(FontWeight.Bold)
                 .fontColor(Color.White)
             }
-            .width(40)
-            .height(40)
-            .borderRadius(20)
+            .width(this.avatarSize())
+            .height(this.avatarSize())
+            .borderRadius(this.avatarSize() / 2)
             .backgroundColor(Theme.brand())
             .alignContent(Alignment.Center)
             .hitTestBehavior(HitTestMode.Block)
@@ -1108,43 +1266,49 @@ export struct ThreadCard {
           // 作者名和时间
           Column({ space: 2 }) {
             Text(this.getItem().author)
-              .fontSize(fs(15, this.fontScale))
+              .fontSize(fs(this.cardTier() >= 2 ? 13 : 15, this.fontScale))
               .fontWeight(FontWeight.Medium)
               .fontColor(Theme.textPrimary(isDarkMode()))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
               .hitTestBehavior(HitTestMode.Block)
               .onClick(() => {
                 // 点击作者名跳用户主页（Block 阻断冒泡，避免触发整卡跳详情）
                 this.onAvatarTap(this.getItem().authorId ?? '', this.getItem().author);
               })
-            Text(this.getItem().createTime)
-              .fontSize(fs(12, this.fontScale))
-              .fontColor(Theme.textTertiary(isDarkMode()))
+            if (this.showTimeText()) {
+              Text(this.getItem().createTime)
+                .fontSize(fs(12, this.fontScale))
+                .fontColor(Theme.textTertiary(isDarkMode()))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
           }
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
         }
         .width('100%')
-        .padding({ left: 16, right: 16, top: 16 })
+        .padding({ left: this.padH(), right: this.padH(), top: this.headerTopPad() })
 
-        // 标题
+        // 标题（卡宽档：17/16/15/14sp）
         Text(this.getItem().title)
-          .fontSize(fs(17, this.fontScale))
+          .fontSize(fs(this.titleSize(), this.fontScale))
           .fontWeight(FontWeight.Bold)
           .fontColor(Theme.textPrimary(isDarkMode()))
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
-          .padding({ left: 16, right: 16, top: 8 })
+          .padding({ left: this.padH(), right: this.padH(), top: 8 })
 
-        // 正文摘要：多列档降为 2 行（列窄、一屏要放下更多卡），单列逐像素维持现状 4 行
-        if (this.getItem().abstract.length > 0) {
+        // 正文摘要：多列档 2 行（迷你档 1 行、迷你+ 不渲染），单列逐像素维持现状 4 行
+        if (this.showAbstract() && this.getItem().abstract.length > 0) {
           Text(this.getItem().abstract)
-            .fontSize(fs(14, this.fontScale))
+            .fontSize(fs(this.cardTier() >= 2 ? 13 : 14, this.fontScale))
             .fontColor(Theme.textSecondary(isDarkMode()))
-            .maxLines(this.cardColumns > 1 ? 2 : 4)
+            .maxLines(this.cardColumns > 1 ? this.abstractLines() : 4)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .width('100%')
-            .padding({ left: 16, right: 16, top: 6 })
+            .padding({ left: this.padH(), right: this.padH(), top: 6 })
         }
 
         // 图片区域
@@ -1153,7 +1317,7 @@ export struct ThreadCard {
             this.ImageGallery()
           }
           .width('100%')
-          .padding({ left: 16, right: 16, top: 10 })
+          .padding({ left: this.padH(), right: this.padH(), top: 10 })
         }
 
         // 吧标签
@@ -1176,7 +1340,7 @@ export struct ThreadCard {
           }
         }
         .width('100%')
-        .padding({ left: 16, right: 16, top: 10 })
+        .padding({ left: this.padH(), right: this.padH(), top: 10 })
       }
       .width('100%')
       .hitTestBehavior(HitTestMode.Default)
@@ -1207,20 +1371,26 @@ export struct ThreadCard {
       // 2026-12-07 卡片瘦身：滚动中创建的卡先出等高占位，下一帧再挂载三枚带背景模糊的胶囊
       //（见 actionReady 注释）；非滚动场景立即挂载，观感零变化。
       if (this.actionReady) {
-      Row({ space: this.actionCompact() ? 8 : 12 }) {
+      Row({ space: this.cardTier() >= 2 ? 6 : (this.actionCompact() ? 8 : 12) }) {
         // 分享按钮 - 圆角胶囊（玻璃光感背景不变）+ 简约黑色分享图标（与帖子详情页右上角同款 sys.symbol.share）
+        // 卡宽档：迷你及以下不显示「分享」文字（迷你+ 整枚隐藏，分享移入详情）
+        if (!this.actionTwoOnly()) {
         Row({ space: this.actionCompact() ? 4 : 6 }) {
           SymbolGlyph($r('sys.symbol.share'))
-            .fontSize(fs(this.actionCompact() ? 15 : 18, this.fontScale))
+            .fontSize(fs(this.actionIconSize(false), this.fontScale))
             .fontColor([Theme.textPrimary(isDarkMode())])
-          Text('分享')
-            .fontSize(fs(this.actionCompact() ? 11 : 13, this.fontScale))
-            .fontColor(Theme.textPrimary(isDarkMode()))
+          if (this.actionShowText()) {
+            Text('分享')
+              .fontSize(fs(this.actionCompact() ? 11 : 13, this.fontScale))
+              .fontColor(Theme.textPrimary(isDarkMode()))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+          }
         }
         .layoutWeight(1)
-        .height(this.actionCompact() ? 30 : 36)
+        .height(this.actionHeight())
         .justifyContent(FlexAlign.Center)
-        .borderRadius(this.actionCompact() ? 15 : 18)
+        .borderRadius(this.actionHeight() / 2)
         .backgroundColor(Theme.sheetGlass(isDarkMode()))
         .backgroundBlurStyle(BlurStyle.Regular, { scale: 0.85 })
         .border({ width: 0.5, color: Theme.manualGlassBorder() })
@@ -1241,20 +1411,23 @@ export struct ThreadCard {
           };
           this.onShare(payload);
         })
+        }
         
         // 评论按钮 - 玻璃胶囊背景不变 + 实心气泡三点图标 ellipsis_message_fill（与分享 sys.symbol.share 同为填充风格，避免描边图标过细）
         Row({ space: this.actionCompact() ? 4 : 6 }) {
           SymbolGlyph($r('sys.symbol.ellipsis_message_fill'))
-            .fontSize(fs(this.actionCompact() ? 15 : 18, this.fontScale))
+            .fontSize(fs(this.actionIconSize(false), this.fontScale))
             .fontColor([Theme.textPrimary(isDarkMode())])
-          Text(`${this.getItem().replyNum}`)
+          Text(this.countText(this.getItem().replyNum))
             .fontSize(fs(this.actionCompact() ? 11 : 13, this.fontScale))
             .fontColor(Theme.textPrimary(isDarkMode()))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         .layoutWeight(1)
-        .height(this.actionCompact() ? 30 : 36)
+        .height(this.actionHeight())
         .justifyContent(FlexAlign.Center)
-        .borderRadius(this.actionCompact() ? 15 : 18)
+        .borderRadius(this.actionHeight() / 2)
         .backgroundColor(Theme.sheetGlass(isDarkMode()))
         .backgroundBlurStyle(BlurStyle.Regular, { scale: 0.85 })
         .border({ width: 0.5, color: Theme.manualGlassBorder() })
@@ -1270,21 +1443,23 @@ export struct ThreadCard {
         Row({ space: this.actionCompact() ? 4 : 6 }) {
           if (this.getItem().isLiked) {
             SymbolGlyph($r('sys.symbol.heart_fill'))
-              .fontSize(fs(this.actionCompact() ? 16 : 19, this.fontScale))
+              .fontSize(fs(this.actionIconSize(true), this.fontScale))
               .fontColor([Theme.textPrimary(isDarkMode())])
           } else {
             SymbolGlyph($r('sys.symbol.heart'))
-              .fontSize(fs(this.actionCompact() ? 16 : 19, this.fontScale))
+              .fontSize(fs(this.actionIconSize(true), this.fontScale))
               .fontColor([Theme.textPrimary(isDarkMode())])
           }
-          Text(`${this.getItem().likeCount ?? 0}`)
+          Text(this.countText(this.getItem().likeCount ?? 0))
             .fontSize(fs(this.actionCompact() ? 11 : 13, this.fontScale))
             .fontColor(Theme.textPrimary(isDarkMode()))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         .layoutWeight(1)
-        .height(this.actionCompact() ? 30 : 36)
+        .height(this.actionHeight())
         .justifyContent(FlexAlign.Center)
-        .borderRadius(this.actionCompact() ? 15 : 18)
+        .borderRadius(this.actionHeight() / 2)
         .backgroundColor(Theme.sheetGlass(isDarkMode()))
         .backgroundBlurStyle(BlurStyle.Regular, { scale: 0.85 })
         .border({ width: 0.5, color: Theme.manualGlassBorder() })
@@ -1300,13 +1475,18 @@ export struct ThreadCard {
         })
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 12, bottom: 14 })
+      .padding({
+        left: this.padH(),
+        right: this.padH(),
+        top: this.cardTier() >= 2 ? 8 : 12,
+        bottom: this.cardTier() >= 2 ? 10 : 14
+      })
       } else {
-        // 等高占位（12 + 胶囊 36 + 14 = 62；compact 档 12 + 30 + 14 = 56），
-        // 保证操作栏延后挂载时布局零跳动
+        // 等高占位（12 + 胶囊 36 + 14 = 62；compact 档 12 + 30 + 14 = 56；
+        // 迷你档 8 + 28 + 10 = 46），保证操作栏延后挂载时布局零跳动
         Row()
           .width('100%')
-          .height(this.actionCompact() ? 56 : 62)
+          .height(this.cardTier() >= 2 ? 46 : (this.actionCompact() ? 56 : 62))
       }
     }
     .width('100%')
@@ -1314,8 +1494,8 @@ export struct ThreadCard {
     // 卡片圆角 26：与帖子详情页卡片（楼主卡 / 楼层卡）统一口径，不借用全局 Radius.lg（=16）。
     // 注：卡内「分享/评论/点赞」胶囊圆角 18、距卡片底 14，严格同心应为 18 + 14 = 32；
     // 26 是按统一视觉口径取的值（比 32 略收敛，胶囊与外角不再严格同心，观感更克制）。
-    // 操作栏内边距与三枚胶囊尺寸一律不动。
-    .borderRadius(26)
+    // 操作栏内边距与三枚胶囊尺寸一律不动（卡宽档见 cardTier）。
+    .borderRadius(this.cardRadius())
     // 2026-12-05 预载视口门控：进入视口才发起整卡图片预载（见 aboutToAppear 注释）
     .onVisibleAreaChange([0.0, 1.0], (isVisible: boolean, ratio: number) => {
       CARD_PRELOAD_PROBE_FIRED = true;
@@ -1386,7 +1566,7 @@ export struct ThreadCard {
       .width('100%')
       .aspectRatio(1)
       .constraintSize({
-        maxHeight: (this.getImageCount() === 2 || this.getImageCount() === 4) ? 140 : 100
+        maxHeight: this.gridCellMaxH()
       })
       .borderRadius(Radius.md)
       // 图位底色（2026-09-30）：图未到达、或已被判定为"确认占位"（贴吧对失效图返回长条/贴字占位图，
@@ -1463,6 +1643,8 @@ export struct ThreadCard {
     const u: string = imgs[0];
     hilog.warn(LOG_DOMAIN, TAG, 'onError single url=%{public}s', shortUrl(u));
     ImageCache.debugLog(`card onError single url=${shortUrl(u)}`);
+    // §DIAG（P3）：图片失败（单图）——「图不出来」的直接证据
+    DiagBeacon.event('img', 'fail', `kind=single&url=${shortUrl(u)}`);
     this.retryOrFail(u);
   }
 
@@ -1496,6 +1678,8 @@ export struct ThreadCard {
   private handleGridImageError(img: string): void {
     hilog.warn(LOG_DOMAIN, TAG, 'onError grid url=%{public}s', shortUrl(img));
     ImageCache.debugLog(`card onError grid url=${shortUrl(img)}`);
+    // §DIAG（P3）：图片失败（宫格）
+    DiagBeacon.event('img', 'fail', `kind=grid&url=${shortUrl(img)}`);
     sdMark(`err tid=${this.getItem().tid} k=${this.shineSrcKind.get(img) ?? '-'} u=${tailUrl(img)}`);
     // 2026-09-20 宫格秒加载：若当前显示的是 srcPic 缩略图且加载失败，标记回退原图 bigPic 直连
     //（重试逻辑不变，仍按原 URL 解析本地缓存）。整体赋新对象触发重渲染，与 setCachedImage 同口径。
@@ -1618,7 +1802,7 @@ export struct ThreadCard {
               })
             }, (img: string, idx: number) => `${idx}`)
           }
-          .columnsTemplate((this.getImageCount() === 2 || this.getImageCount() === 4) ? '1fr 1fr' : '1fr 1fr 1fr')
+          .columnsTemplate(this.gridCols() === 2 ? '1fr 1fr' : '1fr 1fr 1fr')
           .columnsGap(8)
           .rowsGap(8)
           .width('100%')

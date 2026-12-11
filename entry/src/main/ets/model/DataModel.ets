@@ -51,6 +51,8 @@ export interface FragmentsResult {
   fragments: ContentFragment[];
   text: string;
   images: string[];
+  /** 原图 URL（与 images 严格同序；空串 = 该图无原图档，显示侧回落 images 同位置） */
+  imageOrigins: string[];
 }
 
 // 帖子列表项
@@ -72,6 +74,8 @@ export interface ThreadItem {
   firstImage?: string;  // 首图
   images?: string[];    // 帖子图片列表
   imageThumbs?: string[]; // 宫格缩略图通道（与 images 同序，官方 media.srcPic；首页 feed 专用，其它数据源缺省回退原 URL）
+  /** 原图通道（与 images 同序，官方 media.originPic；缺省/空串 = 该图无原图档，显示侧回落 images） */
+  imageOrigins?: string[];
   createTime: string;   // 发布时间
   isTop: boolean;       // 是否置顶
   isGood?: boolean;     // 是否精选/精品
@@ -91,7 +95,9 @@ export interface ThreadDetail {
   authorId?: string;
   content: string;          // 楼主正文（HTML）
   contentText: string;      // 纯文本
-  images: string[];         // 正文图片
+  images: string[];         // 正文图片（省流档）
+  /** 原图 URL（与 images 严格同序；空串 = 无原图档，预览侧回落 images 同位置） */
+  imageOrigins?: string[];
   fragments?: ContentFragment[];
   replyNum: number;
   likeCount?: number;
@@ -112,6 +118,8 @@ export interface FloorItem {
   authorId?: string;
   contentText: string;
   images: string[];
+  /** 原图 URL（与 images 严格同序；空串 = 无原图档，预览侧回落 images 同位置） */
+  imageOrigins?: string[];
   fragments?: ContentFragment[];
   createTime: string;
   isAuthor: boolean;    // 是否楼主
@@ -134,6 +142,8 @@ export interface CommentItem {
   replyToId?: string;
   content: string;
   images?: string[];
+  /** 原图 URL（与 images 严格同序；空串 = 无原图档，预览侧回落 images 同位置） */
+  imageOrigins?: string[];
   fragments?: ContentFragment[];
   floor?: number;
   createTime: string;

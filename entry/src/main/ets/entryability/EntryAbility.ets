@@ -31,6 +31,8 @@ import { FavSyncManager } from '../service/FavSyncManager';
 import { LocalMemeStore } from '../service/LocalMemeStore';
 import { CACHE_KEY } from '../common/Constants';
 import { PerfTrace } from '../common/PerfTrace';
+import { DiagBeacon } from '../common/diag/DiagBeacon';
+import { DIAG_KEY_CRASH_PENDING } from '../common/diag/DiagTypes';
 
 const TAG: string = 'EntryAbility';
 
@@ -50,6 +52,11 @@ export default class EntryAbility extends UIAbility {
     // §CRASHGUARD（2026-09-29 稳定性批次）：崩溃兜底——启动时核对上会话异常退出标记，
     // 并注册本会话的未捕获异常记录器（落盘日志 + 标记，下次启动可见）。纯诊断/护栏，不改任何业务行为。
     this.setupCrashGuard();
+    // §DIAG（2026-12-11）：诊断日志初始化（默认关闭 → 零开销）。
+    // 只读开关/级别、复位缓冲；**不注册 errorManager**（崩溃链路复用上面 §CRASHGUARD）。
+    DiagBeacon.init(this.context).catch((): void => {
+      // 初始化失败不影响启动
+    });
     // 关键时序：在首帧渲染前 fire-and-forget 异步把 Application Configuration 同步到 manual 值。
     // 此前 onWindowStageCreate loadContent 回调里调 setColorMode 会有 setColorMode 异步窗口与
     // onConfigurationUpdate 竞态（回调里 Configuration.colorMode 仍是旧值，按旧值再 setColorMode
@@ -105,6 +112,11 @@ export default class EntryAbility extends UIAbility {
       const lastCrash: string = prefs.getSync('crash_marker_ts', '') as string;
       if (lastCrash.length > 0) {
         hilog.warn(0x0000, TAG, '[CRASHGUARD] previous session exited abnormally, ts=%{public}s', lastCrash);
+        // §DIAG（2026-12-11）：额外留一份「待提示」标记供设置页引导用户导出诊断日志，
+        // 原 crash_marker_ts 的清除语义保持不变（用户导出后再清 DIAG_KEY_CRASH_PENDING）。
+        try {
+          prefs.putSync(DIAG_KEY_CRASH_PENDING, lastCrash);
+        } catch (_) { /* 尽力而为 */ }
         try {
           prefs.deleteSync('crash_marker_ts');
           prefs.flush().catch((): void => {});
@@ -132,6 +144,9 @@ export default class EntryAbility extends UIAbility {
 
   /** 崩溃记录：写下次启动可见的标记 + 落盘崩溃日志（同步 IO：崩溃时刻不能依赖异步调度） */
   private recordGlobalError(err: Error): void {
+    // §DIAG（2026-12-11）：异常也写进诊断缓冲（关闭时首行短路），
+    // 这样用户导出的 JSONL 里能看到异常栈，而不只存在于沙箱 crash_logs/
+    DiagBeacon.error(err.message ?? '', err.stack ?? '');
     try {
       const prefs: preferences.Preferences =
         preferences.getPreferencesSync(this.context, { name: 'tieba_diag' });
@@ -154,6 +169,12 @@ export default class EntryAbility extends UIAbility {
       try {
         fileIo.writeSync(f.fd,
           `ts=${Date.now()}\nname=${err.name ?? ''}\nmessage=${err.message ?? ''}\nstack=${err.stack ?? ''}\n`);
+        // §DIAG（2026-12-11）：追加重启前的最近事件快照（同步写，崩溃时刻不能依赖异步）。
+        // 关闭诊断时 crashSnapshot() 返回空串，行为与改造前完全一致。
+        const snap: string = DiagBeacon.crashSnapshot();
+        if (snap.length > 0) {
+          fileIo.writeSync(f.fd, `\n--- diag tail (${DiagBeacon.size()} events, dropped=${DiagBeacon.dropped()}) ---\n${snap}`);
+        }
       } finally {
         fileIo.closeSync(f);
       }

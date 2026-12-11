@@ -356,7 +356,7 @@ struct Settings {
       this.SettingItem(
         $r('sys.symbol.ellipsis_circle'),
         '更多',
-        '其他杂项',
+        '其他杂项（含诊断日志：遇到卡顿或异常时开启后导出反馈）',
         () => { this.getUIContext().getRouter().pushUrl({ url: 'pages/SettingsMore' }).catch(() => {}); }
       )
     }

@@ -23,6 +23,7 @@ import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AuthManager } from '../service/AuthManager';
+import { DiagBeacon } from '../common/diag/DiagBeacon';
 
 const TAG: string = 'HttpClient';
 
@@ -760,7 +761,19 @@ export class HttpClient {
     }
   }
 
+  /**
+   * §DIAG（2026-12-11）诊断用路径：只保留「host + path」，**去掉 query**。
+   * query 里可能带 tbs / 搜索词 / 签名等敏感信息，且会把日志体积放大数倍。
+   */
+  private static diagPath(url: string): string {
+    const q: number = url.indexOf('?');
+    const s: string = q >= 0 ? url.substring(0, q) : url;
+    return s.length > 120 ? s.substring(0, 120) : s;
+  }
+
   private static async request(url: string, method: string, body: string | ArrayBuffer | undefined, headers?: Record<string, string>, withCookie: boolean = true): Promise<string> {
+    // §DIAG：请求耗时（取时间戳成本极低，可无条件；字符串拼接只在诊断开启时做）
+    const t0: number = Date.now();
     try {
       const request = new rcp.Request(url, method);
       request.headers = HttpClient.buildHeaders(headers, withCookie);
@@ -770,7 +783,12 @@ export class HttpClient {
       const response = await HttpClient.getSession().fetch(request);
       const status = response.statusCode;
       if (status >= 200 && status < 300) {
-        return await response.toString() ?? '';
+        const text: string = await response.toString() ?? '';
+        if (DiagBeacon.enabled) {
+          DiagBeacon.event('req', 'ok',
+            `api=${HttpClient.diagPath(url)}&code=${status}&ms=${Date.now() - t0}&len=${text.length}`);
+        }
+        return text;
       }
       if (status >= 300 && status < 400) {
         throw new BizError(status, '网络重定向过多，请稍后重试');
@@ -785,10 +803,19 @@ export class HttpClient {
     } catch (error) {
       const businessError = error as BusinessError;
       if (error instanceof BizError) {
+        if (DiagBeacon.enabled) {
+          const biz: BizError = error as BizError;
+          DiagBeacon.event('req', 'fail',
+            `api=${HttpClient.diagPath(url)}&code=${biz.code}&ms=${Date.now() - t0}&kind=biz&msg=${biz.message.substring(0, 60)}`);
+        }
         throw error;
       }
       const message: string = businessError.message ?? '网络请求失败，请检查网络连接';
       hilog.error(0x0000, TAG, 'request error: %{public}s', message);
+      if (DiagBeacon.enabled) {
+        DiagBeacon.event('req', 'fail',
+          `api=${HttpClient.diagPath(url)}&code=${businessError.code ?? -1}&ms=${Date.now() - t0}&kind=net&msg=${message.substring(0, 60)}`);
+      }
       if (businessError.code === 1007900047 || message.toLowerCase().includes('redirect')) {
         throw new BizError(31001, '网络重定向过多，请稍后重试');
       }

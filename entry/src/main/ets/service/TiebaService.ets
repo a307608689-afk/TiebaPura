@@ -1664,6 +1664,9 @@ export class TiebaService {
       // 多图宫格首画直连（几十 KB 级 vs bigPic 数百 KB），本地 960 落地后自动升级高清。
       const images: string[] = [];
       const imageThumbs: string[] = [];
+      // 原图通道（2026-12-11）：media.originPic 是官方下发的原图直链，与 images 同序；
+      // 仅「默认显示原图」开关打开时被预览消费，列表卡渲染完全不读它
+      const imageOrigins: string[] = [];
       for (const m of item.media ?? []) {
         const mediaObj = m as Record<string, string>;
         const big: string = mediaObj.bigPic ?? mediaObj.srcPic ?? mediaObj.originPic ?? '';
@@ -1672,6 +1675,7 @@ export class TiebaService {
         }
         images.push(big);
         imageThumbs.push(mediaObj.srcPic ?? '');
+        imageOrigins.push(mediaObj.originPic ?? '');
       }
       return {
         tid: `${item.threadId ?? item.id ?? ''}`,
@@ -1690,6 +1694,7 @@ export class TiebaService {
         firstImage: item.media?.[0]?.bigPic ?? item.media?.[0]?.srcPic ?? item.media?.[0]?.originPic ?? '',
         images: images,
         imageThumbs: imageThumbs,
+        imageOrigins: imageOrigins,
         createTime: item.lastTime ?? `${item.lastTimeInt ?? item.createTime ?? ''}`,
         isTop: item.isTop === 1 || item.isMemberTop === 1,
         isGood: item.isGood === 1,
@@ -2743,6 +2748,8 @@ export class TiebaService {
     const fragments: ContentFragment[] = [];
     const textParts: string[] = [];
     const images: string[] = [];
+    // 原图通道（与 images 严格同序；空串 = 无原图档）：仅「默认显示原图」开关打开时被预览消费
+    const imageOrigins: string[] = [];
     for (const item of contentList ?? []) {
       const type: number = item.type ?? 0;
       // 取图档位：不按字段名硬排序（实测 bigCdnSrc=w960 平均 207KB、originSrc=原图平均 865KB/最大 8.14MB），
@@ -2755,6 +2762,9 @@ export class TiebaService {
       const pickedUrl: string = TiebaService.pickImageUrl(imgCands);
       const rawUrl: string = TiebaService.rewriteUrlWidth(pickedUrl, TiebaService.CARD_IMG_WIDTH);
       const imageUrl: string = this.normalizeUrl(rawUrl);
+      // 原图档：originSrc 是服务端下发的无宽度参数原图（注入 w 会被 CDN 返防盗链 logo，
+      // 故不能反向构造）；为空时留空串，显示侧回落 images 同位置的省流档
+      const originUrl: string = this.normalizeUrl(item.originSrc ?? '');
       TiebaService.logImagePick(pickedUrl, rawUrl, imgCands);
       const memePicUrl: string = this.normalizeUrl(item.memeInfo?.picUrl ?? item.memeInfo?.thumbnail ?? '');
       const memePackageUrl: string = this.resolveMemePackageUrl(item.memeInfo?.pckId, item.memeInfo?.picId);
@@ -2813,6 +2823,7 @@ export class TiebaService {
         if (imageUrl.length > 0) {
           fragments.push({ type: ContentFragmentType.IMAGE, text: item.text ?? '', imageUrl });
           images.push(imageUrl);
+          imageOrigins.push(originUrl);
         }
         if (item.text !== undefined && item.text.length > 0) {
           textParts.push(item.text);
@@ -2852,10 +2863,11 @@ export class TiebaService {
         }
         if (imageUrl.length > 0) {
           images.push(imageUrl);
+          imageOrigins.push(originUrl);
         }
       }
     }
-    return { fragments, text: textParts.join(''), images };
+    return { fragments, text: textParts.join(''), images, imageOrigins };
   }
 
   /**
@@ -2939,6 +2951,7 @@ export class TiebaService {
       isLiked: Number(post?.agree?.hasAgree ?? post?.hasAgree ?? 0) === 1 || Number(post?.agree?.agreeType ?? 0) > 0,
       contentText: contentResult.text,
       images: contentResult.images,
+      imageOrigins: contentResult.imageOrigins,
       fragments: contentResult.fragments,
       createTime: formatTime(post?.time ?? ''),
       isAuthor: (post?.floor ?? parentFloor) === 1,
@@ -3090,6 +3103,7 @@ export class TiebaService {
       replyToId: '',
       content: contentResult.text,
       images: contentResult.images,
+      imageOrigins: contentResult.imageOrigins,
       fragments: contentResult.fragments,
       floor: subPost.floor,
       createTime: formatTime(subPost.time ?? ''),
@@ -3426,6 +3440,7 @@ export class TiebaService {
         content: mobile.detail.content,
         contentText: mobile.detail.contentText,
         images: mobile.detail.images,
+        imageOrigins: mobile.detail.imageOrigins,
         fragments: mobile.detail.fragments ?? [],
         likeCount: mobile.detail.likeCount ?? web.detail.likeCount ?? 0,
         isLiked: mobile.detail.isLiked ?? web.detail.isLiked ?? false,
@@ -3525,6 +3540,7 @@ export class TiebaService {
           replyToId: `${comment.reply_to_id ?? ''}`,
           content: commentContent.text,
           images: commentContent.images,
+          imageOrigins: commentContent.imageOrigins,
           fragments: commentContent.fragments,
           floor: comment.floor,
           createTime: formatTime(comment.time ?? ''),
@@ -3555,6 +3571,7 @@ export class TiebaService {
           || Number(record.agree?.agreeType ?? record.agree?.agree_type ?? record.agreeType ?? record.agree_type ?? 0) > 0,
         contentText: textParts,
         images,
+        imageOrigins: floorContent.imageOrigins,
         fragments,
         createTime: formatTime(record.time ?? ''),
         isAuthor: floor === 1 || floorAuthor === author,
@@ -3621,6 +3638,7 @@ export class TiebaService {
       content: firstFloor?.contentText ?? thread?.first_post_content ?? '',
       contentText: firstFloor?.contentText ?? thread?.first_post_content ?? '',
       images: firstFloor?.images ?? [],
+      imageOrigins: firstFloor?.imageOrigins ?? [],
       fragments: firstFloor?.fragments ?? [],
       replyNum: thread?.reply_num !== undefined ? Number(thread.reply_num) : parsed.length,
       createTime: thread?.create_time ?? thread?.last_time ?? '',
@@ -3667,6 +3685,8 @@ export class TiebaService {
     const fragments: ContentFragment[] = [];
     const textParts: string[] = [];
     const images: string[] = [];
+    // 原图通道（与 images 严格同序；空串 = 无原图档）：仅「默认显示原图」开关打开时被预览消费
+    const imageOrigins: string[] = [];
     for (const item of contentList ?? []) {
       const type: number = item.type ?? 0;
       const imgCands2: string[] = [
@@ -3676,6 +3696,8 @@ export class TiebaService {
       const pickedUrl2: string = TiebaService.pickImageUrl(imgCands2);
       const rawUrl2: string = TiebaService.rewriteUrlWidth(pickedUrl2, TiebaService.CARD_IMG_WIDTH);
       const imageUrl: string = this.normalizeUrl(rawUrl2);
+      // 原图档：origin_src 与 pb 的 originSrc 同义（无宽度参数原图）；为空留空串回落省流档
+      const originUrl: string = this.normalizeUrl(item.origin_src ?? '');
       TiebaService.logImagePick(pickedUrl2, rawUrl2, imgCands2);
       const memePicUrl: string = this.normalizeUrl(item.meme_pic_url ?? '');
       const memePackageUrl: string = this.resolveMemePackageUrl(item.meme_pck_id, item.meme_pic_id);
@@ -3733,6 +3755,7 @@ export class TiebaService {
         if (imageUrl.length > 0) {
           fragments.push({ type: ContentFragmentType.IMAGE, text: item.text ?? '', imageUrl });
           images.push(imageUrl);
+          imageOrigins.push(originUrl);
         }
         if (item.text !== undefined && item.text.length > 0) {
           textParts.push(item.text);
@@ -3772,11 +3795,12 @@ export class TiebaService {
         }
         if (imageUrl.length > 0) {
           images.push(imageUrl);
+          imageOrigins.push(originUrl);
         }
       }
     }
     this.expandUrlLinksInFragments(fragments, textParts);
-    return { fragments, text: textParts.join(''), images };
+    return { fragments, text: textParts.join(''), images, imageOrigins };
   }
 
   private displayAuthor(author?: ModernAuthorRecord): string {
@@ -4328,9 +4352,19 @@ export class TiebaService {
       }
       const firstMedia: ModernMediaRecord | undefined = item.media !== undefined && item.media.length > 0 ? item.media[0] : undefined;
       const media: string = firstMedia?.pic ?? firstMedia?.src_pic ?? firstMedia?.big_pic ?? firstMedia?.origin_pic ?? '';
-      const images: string[] = (item.media ?? [])
-        .map((m: ModernMediaRecord) => m.pic ?? m.src_pic ?? m.big_pic ?? m.origin_pic ?? '')
-        .filter((url: string) => url.length > 0);
+      // images 与 imageOrigins 严格同序（2026-12-11）：显式循环统一判定，
+      // 避免两遍 map/filter 对空 URL 的取舍不一致导致索引错位、预览取错原图
+      const mediaList: ModernMediaRecord[] = item.media ?? [];
+      const images: string[] = [];
+      const imageOrigins: string[] = [];
+      for (const m of mediaList) {
+        const u: string = m.pic ?? m.src_pic ?? m.big_pic ?? m.origin_pic ?? '';
+        if (u.length === 0) {
+          continue;
+        }
+        images.push(u);
+        imageOrigins.push(m.origin_pic ?? '');
+      }
       let abstractText: string = '';
       if (typeof item.abstract === 'string') {
         abstractText = item.abstract;
@@ -4354,6 +4388,7 @@ export class TiebaService {
         abstract: abstractText,
         firstImage: media,
         images: images,
+        imageOrigins: imageOrigins,
         createTime: item.last_time ?? '',
         isTop: `${item.is_top ?? ''}` === '1',
         isGood: `${item.is_good ?? item.isGood ?? ''}` === '1',

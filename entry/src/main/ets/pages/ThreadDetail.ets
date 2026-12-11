@@ -43,6 +43,7 @@ import { ImageCache, cancelPendingImagePrefetch } from '../cache/ImageCache';
 import { PreviewView, previewMorphOpenAnim, previewMorphCloseAnim } from './ImagePreview';
 import { Haptic } from '../common/Haptic';
 import { PerfTrace } from '../common/PerfTrace';
+import { DiagBeacon } from '../common/diag/DiagBeacon';
 // 图片落地分批泵（2026-12-07）：与列表卡 ThreadCard 共用同一队列
 import { queueImgLand, canLandDirectly } from '../common/ImgLandPump';
 import image from '@ohos.multimedia.image';
@@ -1612,6 +1613,8 @@ struct ThreadDetail {
   private scrollerLeft: Scroller = new Scroller();
 
   aboutToAppear(): void {
+    // §DIAG（P3）：详情页进出（与首页/吧主页同款，便于长帧按页面归因）
+    DiagBeacon.scene('enter', 'page=ThreadDetail');
     // P0-2 归因打点：详情页是本期报告的第三页，进入即登记页面上下文
     PerfTrace.setPage('ThreadDetail');
     MaterialManager.init();
@@ -3797,6 +3800,7 @@ struct ThreadDetail {
 
   /** 退页清理：藏起 180ms / 唤出 16ms 窗口内退出本页时，延时回调不再落到已销毁的组件上 */
   aboutToDisappear(): void {
+    DiagBeacon.scene('leave', 'page=ThreadDetail');
     // 停手收紧保险定时器清理
     if (this.idleSlimTimer !== -1) {
       clearTimeout(this.idleSlimTimer);
@@ -6129,7 +6133,14 @@ struct ThreadDetail {
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
-        }, (col: FloorItem[], colIdx: number) => `col_${this.floorEpoch}_${colIdx}_${col.length}_${col[0]?.floorId ?? 'e'}_${this.localRev}`)
+        // 2026-12-12（多列「进帖两三秒严重掉帧」根治·刀 1）：列 key 去掉 col.length。
+        // 旧 key 含列长度 → 每补挂 2 层列长度就变 → 整列十几张卡整棵子树销毁重建
+        // （单步 150~200ms，一页 30 层 = 15 步 ≈ 2~3 秒连续重帧，仅多列分栏命中）。
+        // 分桶是「前缀稳定贪心」（floorColumnsData 只往后追加、旧卡落列不变），列长度不是列的身份；
+        // 去掉后补挂/追加只让内层 ForEach 新建新卡，老卡零重建。
+        // localRev 保留：新回复 / pid 回填等真正的数据变更仍需整列重建刷新。
+        // 仅多列分支，单列（手机 / 折叠外屏 / 竖屏）走 else 分支，零影响。
+        }, (col: FloorItem[], colIdx: number) => `col_${this.floorEpoch}_${colIdx}_${col[0]?.floorId ?? 'e'}_${this.localRev}`)
       }
       .width('100%')
       .alignItems(VerticalAlign.Top)
@@ -6498,7 +6509,7 @@ struct ThreadDetail {
                 if ((comment.images ?? []).length > 0) {
                   // 同楼层卡：宫格 336 封顶防平板 2 列列宽拉伸（容器已 alignItems Start）
                   // singlePreview=true：楼中楼图点开单张预览，不进主图流（2026-09-20 预览解耦）
-                  this.ImageGrid(comment.images ?? [], true, true)
+                  this.ImageGrid(comment.images ?? [], true, true, comment.imageOrigins ?? [])
                 }
               }
               .alignItems(HorizontalAlign.Start)
@@ -6734,6 +6745,29 @@ struct ThreadDetail {
     return all;
   }
 
+  /**
+   * 原图直链列表（2026-12-11「默认显示原图」）：与 collectAllImages 严格同序。
+   * 老磁盘缓存里的详情数据没有 imageOrigins → 逐项对齐补空串，预览侧回落省流档（不阻塞、不报错）。
+   */
+  private collectAllOrigins(): string[] {
+    const all: string[] = [];
+    if (this.detail && this.detail.images && this.detail.images.length > 0) {
+      const detailOrigins: string[] = this.detail.imageOrigins ?? [];
+      for (let i = 0; i < this.detail.images.length; i++) {
+        all.push(i < detailOrigins.length ? detailOrigins[i] : '');
+      }
+    }
+    for (const floor of this.floors) {
+      if (floor.images && floor.images.length > 0) {
+        const floorOrigins: string[] = floor.imageOrigins ?? [];
+        for (let i = 0; i < floor.images.length; i++) {
+          all.push(i < floorOrigins.length ? floorOrigins[i] : '');
+        }
+      }
+    }
+    return all;
+  }
+
   private getImageGlobalOffset(localImages: string[]): number {
     const all = this.collectAllImages();
     if (localImages.length === 0) return 0;
@@ -6777,6 +6811,7 @@ struct ThreadDetail {
     }
     const previewParams: Record<string, Object> = {
       'urls': allImages,
+      'origins': this.collectAllOrigins(),
       'index': globalIdx,
       'tid': this.tid,
       'sortType': this.sortType,
@@ -7192,6 +7227,7 @@ struct ThreadDetail {
     ImageCache.resolvePreview(url).catch((): void => {});
     const previewParams: Record<string, Object> = {
       'urls': allImages,
+      'origins': this.collectAllOrigins(),
       'index': globalIdx,
       'tid': this.tid,
       'sortType': this.sortType,
@@ -7428,10 +7464,22 @@ struct ThreadDetail {
     this.getUIContext().getPromptAction().showToast({ message });
   }
 
-  /** 单张写入已建好的图库句柄：本地已有（高清档 pv_ → 基础档）直接拷，未落地才走网络下载 */
+  /** 单张写入已建好的图库句柄：本地已有（原图 o_ → 高清档 pv_ → 基础档）直接拷，未落地才走网络下载 */
   private async writeImageToFd(url: string, dest: fileIo.File): Promise<void> {
-    const localPath: string | null =
-      ImageCache.getPreviewCachedPath(url) ?? ImageCache.getVerifiedCachedPath(url);
+    // 2026-12-11「默认显示原图」：开关开且原图已落地时优先拷原图（保存 = 预览终态最高画质）
+    let localPath: string | null = null;
+    if (AppStorage.get<boolean>('imageOriginal') ?? false) {
+      const all: string[] = this.collectAllImages();
+      const idx: number = all.indexOf(url);
+      const origins: string[] = this.collectAllOrigins();
+      const originUrl: string = idx >= 0 && idx < origins.length ? origins[idx] : '';
+      if (originUrl.length > 0 && originUrl !== url) {
+        localPath = ImageCache.getOriginalCachedPath(originUrl);
+      }
+    }
+    if (localPath === null) {
+      localPath = ImageCache.getPreviewCachedPath(url) ?? ImageCache.getVerifiedCachedPath(url);
+    }
     if (localPath !== null) {
       const srcFile: fileIo.File =
         fileIo.openSync(localPath.substring('file://'.length), fileIo.OpenMode.READ_ONLY);
@@ -7814,7 +7862,7 @@ struct ThreadDetail {
   }
 
   @Builder
-  ImageGrid(images: string[], capMaxWidth: boolean = true, singlePreview: boolean = false) {
+  ImageGrid(images: string[], capMaxWidth: boolean = true, singlePreview: boolean = false, origins: string[] = []) {
     Grid() {
       ForEach(images, (img: string, idx: number) => {
         GridItem() {
@@ -7848,7 +7896,11 @@ struct ThreadDetail {
             // 楼中楼宫格（singlePreview=true）：单张预览——urls 只含当前这张（单元素 Swiper 不可滑），
             // 不带流式补页上下文；v2.4 起同样参与一镜到底（URL 哈希定位）。
             if (singlePreview) {
-              const singleParams: Record<string, Object> = { 'urls': [img] };
+              // 楼中楼单图：原图直链随 singleParams 透传（缺失回落省流档）
+              const singleParams: Record<string, Object> = {
+                'urls': [img],
+                'origins': [idx < origins.length ? origins[idx] : '']
+              };
               this.openImagePreview(singleParams, this.gridCellNodeId(images, idx), img);
               return;
             }
@@ -7865,6 +7917,7 @@ struct ThreadDetail {
             // loadedPage/totalPage 用于给出补页游标与上限（详见 ImagePreview.ets 的流式补页说明）。
             const previewParams: Record<string, Object> = {
               'urls': allImages,
+              'origins': this.collectAllOrigins(),
               'index': globalIdx,
               'tid': this.tid,
               'sortType': this.sortType,

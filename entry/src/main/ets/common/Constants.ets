@@ -160,6 +160,12 @@ export interface CacheKeys {
    */
   COLUMN_MODE: string;
   /**
+   * 「列数调整」—— Pura X View 专属档位（'0' = 默认 / '1' = 竖二横三 / '2' = 迷你多列）。
+   * 仅 `Theme.isWideBarColumnDev()`（阔直屏直板，含同规格套壳）生效；其它形态零读取。
+   * 缺省 null 且命中门禁时，以旧 `COLUMN_MODE` 播种一次；老用户切档手感不丢。
+   */
+  WIDEBAR_COLUMN_MODE: string;
+  /**
    * 「帖子沉浸式阅读」开关（'1' = 详情页向下滑动时自动隐藏顶栏与底栏，向上滑动 / 回到顶部恢复）。
    * 覆盖帖子详情页 ThreadDetail（顶栏三钮 + 排序胶囊 + 评论底栏）与楼中楼页 SubPostDetail（顶栏）；
    * 缺省 null → 关闭，老用户升级零行为变化。
@@ -184,6 +190,16 @@ export interface CacheKeys {
    * 弹窗勾选与设置-使用习惯「回复风险提醒」开关双向挂钩，共用本键。
    */
   REPLY_NOTICE_OFF: string;
+  /**
+   * 「默认显示原图」开关（'1' = 打开大图预览时加载未压缩原图；缺省 null → 关闭，现状零变化）。
+   * 仅影响图片预览（帖子详情 / 楼中楼 / 首页直开），详情宫格与列表卡保持省流档。
+   */
+  IMAGE_ORIGINAL: string;
+  /**
+   * 「仅 WiFi 下显示原图」子开关（'0' = 移动数据也加载原图；缺省 null → 仅 WiFi，保守省流量）。
+   * 仅在 IMAGE_ORIGINAL 开启时生效并显示。
+   */
+  IMAGE_ORIGINAL_WIFI: string;
   /**
    * 吧主页「精选长按进入精选分类页」首次提示已展示标记（'1' = 已提示过；缺省 = 未提示）。
    * 设备级一次性：不按吧、不按账号；仅吧主页首次进入时弹一次教育提示，无「不再提示」勾选、无设置页开关。
@@ -278,11 +294,14 @@ export const CACHE_KEY: CacheKeys = {
   PRIVACY_AGREED: 'tieba_privacy_agreed',
   ONBOARDING_DONE: 'tieba_onboarding_done',
   COLUMN_MODE: 'tieba_column_mode',
+  WIDEBAR_COLUMN_MODE: 'tieba_widebar_column_mode',
   IMMERSIVE_READ: 'tieba_immersive_read',
   IMMERSIVE_READ_EXTRA: 'tieba_immersive_read_extra',
   FORUM_DEFAULT_SORT: 'tieba_forum_default_sort',
   LATEST_SORT_MODE: 'tieba_latest_sort_mode',
   REPLY_NOTICE_OFF: 'tieba_reply_notice_off',
+  IMAGE_ORIGINAL: 'tieba_image_original',
+  IMAGE_ORIGINAL_WIFI: 'tieba_image_original_wifi',
   GOOD_LONGPRESS_TIP: 'tieba_good_longpress_tip',
   REPLY_EMOJI_FAVS: 'tieba_reply_emoji_favs',
   REPLY_EMOJI_RECENT: 'tieba_reply_emoji_recent',

@@ -18,7 +18,7 @@
 
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { display } from '@kit.ArkUI';
-import { Theme, Spacing, Radius, Breakpoint, isDarkMode, ImmBlur, ImmMaterial, MaterialManager, fs, isWideBarDevice, isLargeFoldDevice, isPuraXMaxDevice, isWideFormDevice as detectWideFormDevice, readColumnMode, overrideColumns, isLargeScreenForm, isWideBarFullscreen } from '../common/Theme';
+import { Theme, Spacing, Radius, Breakpoint, isDarkMode, ImmBlur, ImmMaterial, MaterialManager, fs, isWideBarDevice, isLargeFoldDevice, isPuraXMaxDevice, isWideFormDevice as detectWideFormDevice, readColumnMode, overrideColumns, isLargeScreenForm, isWideBarFullscreen, isWideBarColumnDev, overrideColumnsWidebar } from '../common/Theme';
 import { ToastUtil, ToastType } from '../common/ToastUtil';
 import { Haptic } from '../common/Haptic';
 import { TiebaService, BlacklistPermOptions } from '../service/TiebaService';
@@ -183,6 +183,8 @@ struct UserProfile {
   // （离屏期间 @StorageLink 同步不重绘，故用 tick + 本地 @State 兜底，同 fontTick 范式）
   @StorageLink('columnModeTick') @Watch('onColumnModeTick') columnModeTick: number = 0;
   @State columnMode: number = 0;
+  /** 阔直屏专属档位（2026-12-11，§8.7）：@StorageProp 直接订阅，切档自动重建（含首帧同步） */
+  @StorageProp('widebarColumnMode') widebarColumnMode: number = 0;
 
   onPageShow(): void {
     this.fontSizeTick++;
@@ -774,7 +776,13 @@ struct UserProfile {
     }
     // 「列数调整」（2026-09-18，个性化 → 列数调整）：仅大屏形态（平板 / 阔直屏 / 大折叠展开）生效，
     // 窄窗与手机档已由上面的窗口闸门返回不受影响；默认档 ov=0 → 原样走下面自动适配分支（逐像素零回归）
-    if (isLargeScreenForm(this.isWideFormDevice)) {
+    // 阔直屏专属档位（2026-12-11，§8.7）：命中设备只看专属键，旧通用键不生效
+    if (isWideBarColumnDev()) {
+      const wov: number = overrideColumnsWidebar(this.widebarColumnMode, this.isLandscape);
+      if (wov > 0) {
+        return wov;
+      }
+    } else if (isLargeScreenForm(this.isWideFormDevice)) {
       const ov: number = overrideColumns(this.columnMode, this.isLandscape);
       if (ov > 0) {
         return ov;
@@ -1398,12 +1406,17 @@ struct UserProfile {
     .layoutWeight(1)
   }
 
+  /** 窄卡轻量档（2026-12-11，§8.7）：仅阔直屏专属档位多列生效 */
+  private narrowPosts(): boolean {
+    return isWideBarColumnDev() && this.profileColumns() > 1;
+  }
+
   /** 帖子卡片：复用 PersonalContent.ContentCard 样式 */
   @Builder
   PostCard(item: PersonalContentItem) {
     Column({ space: 6 }) {
       Text(item.title)
-        .fontSize(fs(16, this.fontScale))
+        .fontSize(fs(this.narrowPosts() ? 15 : 16, this.fontScale))
         .fontWeight(FontWeight.Medium)
         .fontColor(Theme.textPrimary(this.isDark))
         .maxLines(2)
@@ -1412,7 +1425,7 @@ struct UserProfile {
       Text(item.abstract || '暂无摘要')
         .fontSize(fs(13, this.fontScale))
         .fontColor(Theme.textSecondary(this.isDark))
-        .maxLines(2)
+        .maxLines(this.narrowPosts() ? 1 : 2)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .width('100%')
       Row() {
@@ -1431,10 +1444,10 @@ struct UserProfile {
       .width('100%')
     }
     .width('100%')
-    .padding(Spacing.lg)
+    .padding(this.narrowPosts() ? Spacing.md : Spacing.lg)
     .backgroundColor(Theme.bgCard(this.isDark))
     // 卡片圆角 26：与首页 ThreadCard、详情页卡片、其余列表页卡片统一（不借用全局 Radius.lg）
-    .borderRadius(26)
+    .borderRadius(this.narrowPosts() ? 22 : 26)
     .accessibilityText(item.title)
     .onClick(() => {
       // 点击即预取：利用跳转动画窗口后台取详情，详情页打开即命中缓存秒开

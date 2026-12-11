@@ -1318,7 +1318,7 @@ struct SubPostDetail {
                 if ((comment.images ?? []).length > 0) {
                   // 列内回复卡：跟随列宽（杜绝窄列交叉轴测量歧义）
                   // singlePreview=true：楼中楼图点开单张预览（2026-09-20 预览解耦）
-                  this.ImageGrid(comment.images ?? [], false, true)
+                  this.ImageGrid(comment.images ?? [], false, true, comment.imageOrigins ?? [])
                 }
               }
               .layoutWeight(1)
@@ -1424,6 +1424,19 @@ struct SubPostDetail {
     return all;
   }
 
+  /** 原图直链（2026-12-11「默认显示原图」）：与 collectAllImages 严格同序，老缓存缺字段补空串 */
+  private collectAllOrigins(): string[] {
+    const all: string[] = [];
+    if (this.detail && this.detail.parent && this.detail.parent.images && this.detail.parent.images.length > 0) {
+      const parentImages: string[] = this.detail.parent.images;
+      const parentOrigins: string[] = this.detail.parent.imageOrigins ?? [];
+      for (let i = 0; i < parentImages.length; i++) {
+        all.push(i < parentOrigins.length ? parentOrigins[i] : '');
+      }
+    }
+    return all;
+  }
+
   private getImageGlobalOffset(localImages: string[]): number {
     const all = this.collectAllImages();
     if (localImages.length === 0) return 0;
@@ -1441,7 +1454,7 @@ struct SubPostDetail {
    * （urls 只传当前这张，左右滑不切图）；false = 父楼层宫格，走父楼层图列表（原全局行为去掉楼中楼图）。
    */
   @Builder
-  ImageGrid(images: string[], capMaxWidth: boolean = true, singlePreview: boolean = false) {
+  ImageGrid(images: string[], capMaxWidth: boolean = true, singlePreview: boolean = false, origins: string[] = []) {
     Grid() {
       ForEach(images, (img: string, idx: number) => {
         GridItem() {
@@ -1459,7 +1472,10 @@ struct SubPostDetail {
             if (singlePreview) {
               this.getUIContext().getRouter().pushUrl({
                 url: 'pages/ImagePreview',
-                params: { urls: [img] }
+                params: {
+                  urls: [img],
+                  origins: [idx < origins.length ? origins[idx] : '']
+                }
               }).catch(() => {
                 this.getUIContext().getPromptAction().showToast({ message: '图片预览打开失败，请稍后重试' });
               });
@@ -1469,7 +1485,7 @@ struct SubPostDetail {
             const offset = this.getImageGlobalOffset(images);
             this.getUIContext().getRouter().pushUrl({
               url: 'pages/ImagePreview',
-              params: { urls: allImages, index: offset + idx }
+              params: { urls: allImages, origins: this.collectAllOrigins(), index: offset + idx }
             }).catch(() => {
               this.getUIContext().getPromptAction().showToast({ message: '图片预览打开失败，请稍后重试' });
             });

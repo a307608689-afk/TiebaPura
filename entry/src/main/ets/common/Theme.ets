@@ -1323,8 +1323,29 @@ export function isLargeScreenForm(isWideForm: boolean): boolean {
  *
  * 入参传各页已维护的窗口实宽（pageWidth，vp）。未就绪 / 异常一律 false（安全方向 = 维持原闸门行为）。
  */
+/**
+ * 最近一次「可信」的窗口宽（vp，模块级单值）：页面 onAreaChange 在转场 / 退回 / 重建过渡帧里
+ * 偶发报出 1~2vp 的假宽度，会把阔直屏竖屏误判成「自由小窗」→ 回落单列（2026-12-11 实机现象：
+ * 切到迷你多列后先变单列、过一会自己恢复）。真实自由多窗最小也在 200vp 以上，故 <200 一律视为过渡帧。
+ */
+let _lastGoodWindowW: number = 0;
+
+/** 取可信窗口宽：入参 ≥200vp 视为真实值并记为最新可信值；否则回落上次可信值（没有则原样返回） */
+export function effectiveWindowWidth(pageWidth: number): number {
+  if (pageWidth >= 200) {
+    _lastGoodWindowW = pageWidth;
+    return pageWidth;
+  }
+  return _lastGoodWindowW > 0 ? _lastGoodWindowW : pageWidth;
+}
+
+/** 全屏白名单判定结果的迟滞态（进 24vp / 出 40vp），防边界宽度抖动反复翻档 */
+let _wideBarFullscreenLatched: boolean = false;
+
 export function isWideBarFullscreen(pageWidth: number): boolean {
-  if (pageWidth <= 0) {
+  // 过渡帧假宽度（<200vp）一律用「上次可信值」参与判定，避免瞬时小值把竖屏判成小窗
+  const w: number = effectiveWindowWidth(pageWidth);
+  if (w <= 0) {
     return false;
   }
   if (!isWideBarDevice()) {
@@ -1333,8 +1354,21 @@ export function isWideBarFullscreen(pageWidth: number): boolean {
   try {
     const d: display.Display = display.getDefaultDisplaySync();
     const shortEdge: number = Math.min(d.width, d.height) / d.densityPixels;
-    // 容差 24vp：仅吸收 vp 取整误差；自由多窗即使拉到极宽也仍小于该值（分屏为屏宽一半）
-    return shortEdge > 0 && pageWidth >= shortEdge - 24;
+    if (shortEdge <= 0) {
+      return false;
+    }
+    // 迟滞：进入需 ≥ shortEdge−24，退出需 < shortEdge−40（防 1~2vp 边界抖动来回翻）
+    if (_wideBarFullscreenLatched) {
+      if (w < shortEdge - 40) {
+        _wideBarFullscreenLatched = false;
+      }
+      return _wideBarFullscreenLatched;
+    }
+    if (w >= shortEdge - 24) {
+      _wideBarFullscreenLatched = true;
+      return true;
+    }
+    return false;
   } catch (e) {
     return false;
   }
@@ -1352,6 +1386,64 @@ export function overrideColumns(mode: number, isLandscape: boolean): number {
     return isLandscape ? 4 : 3;
   }
   return 0;
+}
+
+/**
+ * 「列数调整」—— Pura X View 专属档位（2026-12-11，文档 §8.7）：
+ * `0` 默认 / `1` 竖二横三 / `2` 迷你多列（竖 3 列走「迷你+」卡形、横 4 列走「迷你」卡形）。
+ * 读 AppStorage（UsageHabitsManager.init 冷启动恢复 + setWidebarColumnMode 写入）。
+ */
+export function readWidebarColumnMode(): number {
+  const v: number = AppStorage.get<number>('widebarColumnMode') ?? 0;
+  return (v === 1 || v === 2) ? v : 0;
+}
+
+/** 专属档位文案（仅 `isWideBarColumnDev()` 命中时显示；非命中设备仍用 columnModeLabel） */
+export function columnModeLabelWidebar(mode: number): string {
+  if (mode === 1) {
+    return '竖二横三';
+  }
+  if (mode === 2) {
+    return '迷你多列';
+  }
+  return '默认';
+}
+
+/** 专属档位的列数覆盖值：`1 → 竖 2 / 横 3`；`2 → 竖 3 / 横 4`；`0` = 不覆盖 */
+export function overrideColumnsWidebar(mode: number, isLandscape: boolean): number {
+  if (mode === 1) {
+    return isLandscape ? 3 : 2;
+  }
+  if (mode === 2) {
+    return isLandscape ? 4 : 3;
+  }
+  return 0;
+}
+
+/**
+ * Pura X View 专属列数档位的生效门禁（§8.7-7.2）：
+ * 直接复用「阔直屏**直板**」能力带判定（`!isFoldable() && phone`，比例带 1.4~1.85 / 型号兜底 VOL-AL00）——
+ * 同规格套壳自动命中，Pura X 展开态（VDE）、Pura X Max 展开、大折叠展开、平板、手机一律 false。
+ */
+export function isWideBarColumnDev(): boolean {
+  return isWideBarFlatDevice();
+}
+
+/**
+ * 列表列间距（vp）：`≥3 列 → 8`，否则 `12`（§8.7-7.4）。
+ * 窄列下 12vp 缝隙占比过大；按列数分档避免「列宽 ↔ 间距」循环依赖。
+ * 列宽消费方（列宽估算 / 瀑布流分桶 / 列模板）必须与本函数同源。
+ */
+export function columnGapVp(cols: number): number {
+  return cols >= 3 ? Spacing.sm : Spacing.md;
+}
+
+/** 专属档位下当前列数的实测卡宽（vp）：`(窗口宽 − 页边距×2 − 列距×(列数−1)) / 列数` */
+export function cardWidthVpFor(pageWidth: number, cols: number): number {
+  if (pageWidth <= 0 || cols <= 0) {
+    return 0;
+  }
+  return (pageWidth - Spacing.lg * 2 - columnGapVp(cols) * (cols - 1)) / cols;
 }
 
 /**

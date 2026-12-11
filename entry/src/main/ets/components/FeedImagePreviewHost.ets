@@ -150,7 +150,7 @@ export struct FeedImagePreviewHost {
     for (let i = 0; i < info.urls.length; i++) {
       this.openCellIds.push(`fc_${info.tid}_${i}`);
     }
-    this.previewParams = { 'urls': info.urls, 'index': info.index } as Record<string, Object>;
+    this.previewParams = { 'urls': info.urls, 'origins': info.origins, 'index': info.index } as Record<string, Object>;
     this.previewClosing = false;
     // 打开方向触摸屏障：从这一帧起拦住下层列表所有点击，直到预览挂载（@Watch 撤）
     this.shieldShow = true;

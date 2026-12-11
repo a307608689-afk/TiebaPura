@@ -17,6 +17,10 @@
  */
 
 import { Theme, Spacing, Radius, isDarkMode, ImmBlur, ImmMaterial, MaterialManager, fs, tabletTopFadeStop } from '../common/Theme';
+import { DiagBeacon } from '../common/diag/DiagBeacon';
+import { DiagLevel } from '../common/diag/DiagTypes';
+import { common } from '@kit.AbilityKit';
+import { picker, fileIo } from '@kit.CoreFileKit';
 
 /**
  * 设置 - 更多（2026-09-20 新建）。
@@ -32,13 +36,122 @@ struct SettingsMorePage {
   /** 页面可见时自增，强制组件重建使字号实时生效 */
   @State fontSizeTick: number = 0;
 
+  // ===== 诊断日志（2026-12-11，方案见 docs/03-performance/诊断日志采集与导出方案.md）=====
+  @State diagOn: boolean = false;
+  /** 0 = 标准，1 = 详细 */
+  @State diagLevel: number = 0;
+  @State diagCount: number = 0;
+  @State diagBytes: number = 0;
+  /** 上次导出的提示（路径 / 错误） */
+  @State diagMsg: string = '';
+  /** 上次异常退出的时间戳（非空则提示导出） */
+  @State crashPending: string = '';
+  private diagTimer: number = -1;
+
   onPageShow(): void {
     this.fontSizeTick++;
+    this.syncDiagState();
+    this.startDiagTimer();
+  }
+
+  onPageHide(): void {
+    this.stopDiagTimer();
   }
 
   aboutToAppear(): void {
     MaterialManager.init();
     this.isDark = isDarkMode();
+    this.syncDiagState();
+  }
+
+  aboutToDisappear(): void {
+    this.stopDiagTimer();
+  }
+
+  /** 同步诊断状态（开关 / 级别 / 条数 / 体积 / 崩溃待提示） */
+  private syncDiagState(): void {
+    this.diagOn = DiagBeacon.enabled;
+    this.diagLevel = DiagBeacon.level === DiagLevel.Detailed ? 1 : 0;
+    this.diagCount = DiagBeacon.size();
+    this.diagBytes = DiagBeacon.byteSize();
+    DiagBeacon.readCrashPending().then((ts: string): void => {
+      this.crashPending = ts;
+    }).catch((): void => {
+    });
+  }
+
+  /** 页面可见时每秒刷新条数 / 体积（离开页面即停，避免无谓定时器） */
+  private startDiagTimer(): void {
+    this.stopDiagTimer();
+    this.diagTimer = setInterval((): void => {
+      this.diagCount = DiagBeacon.size();
+      this.diagBytes = DiagBeacon.byteSize();
+    }, 1000);
+  }
+
+  private stopDiagTimer(): void {
+    if (this.diagTimer !== -1) {
+      clearInterval(this.diagTimer);
+      this.diagTimer = -1;
+    }
+  }
+
+  private bytesText(n: number): string {
+    if (n < 1024) {
+      return `${n} B`;
+    }
+    if (n < 1024 * 1024) {
+      return `${(n / 1024).toFixed(1)} KB`;
+    }
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  /**
+   * 导出诊断日志：生成 JSONL → 系统文件选择器（DocumentViewPicker）让用户存到「下载」。
+   * 沙箱路径用户拿不到，所以**必须**走 Picker（方案 §8）。
+   * Picker 取消/失败时不抛错、不清空缓冲（下次还能导）。
+   */
+  private exportDiag(): void {
+    // 先取内容但**不清空**（用户可能在 Picker 里取消，取消后数据必须还在）
+    const content: string = DiagBeacon.peekJsonl();
+    if (content.length === 0) {
+      this.getUIContext().getPromptAction().showToast({
+        message: '暂无日志：请确认开关已开启，操作复现问题后再导出'
+      });
+      return;
+    }
+    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    const docPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(ctx);
+    const options: picker.DocumentSaveOptions = new picker.DocumentSaveOptions();
+    options.newFileNames = [DiagBeacon.suggestFileName()];
+    docPicker.save(options).then((uris: string[]): void => {
+      if (!uris || uris.length === 0) {
+        // 用户取消：不清空缓冲，数据保留
+        this.getUIContext().getPromptAction().showToast({ message: '已取消导出，日志仍保留' });
+        this.syncDiagState();
+        return;
+      }
+      try {
+        const f: fileIo.File = fileIo.openSync(uris[0],
+          fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+        try {
+          fileIo.writeSync(f.fd, content);
+        } finally {
+          fileIo.closeSync(f);
+        }
+        // 写盘成功后才清空缓冲
+        DiagBeacon.consume();
+        this.diagMsg = `已导出（缓冲已清空）：${uris[0]}`;
+        this.syncDiagState();
+        this.getUIContext().getPromptAction().showToast({ message: '日志已保存，可直接发送给开发者' });
+      } catch (e) {
+        this.diagMsg = `写入失败（数据已保留）：${(e as Error).message ?? ''}`;
+        this.getUIContext().getPromptAction().showToast({ message: '写入失败，请换个位置重试' });
+      }
+    }).catch((e: Error): void => {
+      this.diagMsg = `导出取消/失败（数据已保留）：${e.message ?? ''}`;
+      this.syncDiagState();
+    });
   }
 
   build() {
@@ -90,6 +203,138 @@ struct SettingsMorePage {
                 this.getUIContext().getPromptAction().showToast({ message: '新手指引打开失败，请稍后重试' });
               });
             })
+
+          // ===== 诊断（2026-12-11）=====
+          Text('诊断')
+            .fontSize(fs(13, this.fontScale))
+            .fontColor(Theme.textSecondary(this.isDark))
+            .width('100%')
+            .padding({ left: Spacing.sm, top: Spacing.sm })
+
+          // 开关行 + 级别 + 状态 + 操作
+          Column({ space: Spacing.sm }) {
+            Row({ space: Spacing.md }) {
+              SymbolGlyph($r('sys.symbol.ellipsis_circle'))
+                .fontColor([Theme.brand()])
+                .fontSize(fs(22, this.fontScale))
+
+              Column({ space: 2 }) {
+                Text('诊断日志')
+                  .fontSize(fs(16, this.fontScale))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Theme.textPrimary(this.isDark))
+                Text('开启后记录性能与异常数据，复现问题后导出给开发者；30 分钟自动关闭')
+                  .fontSize(fs(12, this.fontScale))
+                  .fontColor(Theme.textSecondary(this.isDark))
+                  .maxLines(2)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis })
+              }
+                .layoutWeight(1)
+                .alignItems(HorizontalAlign.Start)
+                .margin({ left: Spacing.xs })
+
+              Toggle({ type: ToggleType.Switch, isOn: this.diagOn })
+                .selectedColor(Theme.brand())
+                .onChange((on: boolean): void => {
+                  this.diagOn = on;
+                  DiagBeacon.setEnabled(on).then((): void => {
+                    this.syncDiagState();
+                  }).catch((): void => {
+                  });
+                })
+            }
+            .width('100%')
+            .padding({ left: Spacing.lg, right: Spacing.lg, top: Spacing.md, bottom: Spacing.sm })
+
+            // 采集级别：标准 / 详细（保留已有数据，只改后续上限）
+            Row({ space: Spacing.sm }) {
+              Text('采集级别')
+                .fontSize(fs(14, this.fontScale))
+                .fontColor(Theme.textPrimary(this.isDark))
+                .layoutWeight(1)
+              Text('标准')
+                .fontSize(fs(13, this.fontScale))
+                .fontWeight(this.diagLevel === 0 ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.diagLevel === 0 ? Theme.brand() : Theme.textSecondary(this.isDark))
+                .padding({ left: Spacing.sm, right: Spacing.sm, top: 4, bottom: 4 })
+                .onClick((): void => {
+                  this.diagLevel = 0;
+                  DiagBeacon.setLevel(DiagLevel.Standard).then((): void => {
+                    this.syncDiagState();
+                  }).catch((): void => {
+                  });
+                })
+              Text('详细')
+                .fontSize(fs(13, this.fontScale))
+                .fontWeight(this.diagLevel === 1 ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.diagLevel === 1 ? Theme.brand() : Theme.textSecondary(this.isDark))
+                .padding({ left: Spacing.sm, right: Spacing.sm, top: 4, bottom: 4 })
+                .onClick((): void => {
+                  this.diagLevel = 1;
+                  DiagBeacon.setLevel(DiagLevel.Detailed).then((): void => {
+                    this.syncDiagState();
+                  }).catch((): void => {
+                  });
+                })
+            }
+            .width('100%')
+            .padding({ left: Spacing.lg, right: Spacing.lg, bottom: Spacing.sm })
+
+            // 状态行
+            Row() {
+              Text(`已记录 ${this.diagCount} 条 · ${this.bytesText(this.diagBytes)}${this.diagOn ? '' : ' · 未开启'}`)
+                .fontSize(fs(12, this.fontScale))
+                .fontColor(Theme.textTertiary(this.isDark))
+                .layoutWeight(1)
+            }
+            .width('100%')
+            .padding({ left: Spacing.lg, right: Spacing.lg, bottom: Spacing.xs })
+
+            // 上次异常退出提示
+            if (this.crashPending.length > 0) {
+              Text(`⚠ 检测到上次异常退出（${this.crashPending}），建议导出日志后反馈`)
+                .fontSize(fs(12, this.fontScale))
+                .fontColor(Theme.brand())
+                .width('100%')
+                .padding({ left: Spacing.lg, right: Spacing.lg, bottom: Spacing.xs })
+            }
+
+            // 操作：导出 / 清除
+            Row({ space: Spacing.sm }) {
+              Button('导出日志')
+                .fontSize(fs(14, this.fontScale))
+                .layoutWeight(1)
+                .backgroundColor(Theme.brand())
+                .fontColor(Color.White)
+                .onClick((): void => {
+                  this.exportDiag();
+                })
+              Button('清除')
+                .fontSize(fs(14, this.fontScale))
+                .layoutWeight(1)
+                .backgroundColor(Theme.segGlass(this.isDark, false))
+                .fontColor(Theme.textSecondary(this.isDark))
+                .onClick((): void => {
+                  DiagBeacon.clear();
+                  this.syncDiagState();
+                })
+            }
+            .width('100%')
+            .padding({ left: Spacing.lg, right: Spacing.lg, bottom: Spacing.md })
+
+            if (this.diagMsg.length > 0) {
+              Text(this.diagMsg)
+                .fontSize(fs(11, this.fontScale))
+                .fontColor(Theme.textTertiary(this.isDark))
+                .width('100%')
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .padding({ left: Spacing.lg, right: Spacing.lg, bottom: Spacing.sm })
+            }
+          }
+          .width('100%')
+          .backgroundColor(Theme.bgCard(this.isDark))
+          .borderRadius(Radius.lg)
         }
         .width('100%')
         .padding({ left: Spacing.lg, right: Spacing.lg, bottom: Spacing.xl })

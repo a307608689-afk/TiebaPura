@@ -35,11 +35,13 @@ import { FollowFeedStore, POOL_HIGH, sortThreadsByTimeDesc } from '../service/Fo
 import { accountKey } from '../service/AccountScope';
 import { HistoryStore } from '../service/HistoryStore';
 import { FollowItem, PagedResult, ThreadItem, PersonalContentItem } from '../model/DataModel';
-import { Theme, Spacing, Radius, Breakpoint, CARD_COLUMNS_KEY, isDarkMode, ImmBlur, ImmMaterial, fs, isWideBarDevice, isLargeFoldDevice, isWideFormDevice as detectWideFormDevice, readColumnMode, overrideColumns, isLargeScreenForm, isWideBarFullscreen } from '../common/Theme';
+import { Theme, Spacing, Radius, Breakpoint, CARD_COLUMNS_KEY, isDarkMode, ImmBlur, ImmMaterial, fs, isWideBarDevice, isLargeFoldDevice, isWideFormDevice as detectWideFormDevice, readColumnMode, overrideColumns, isLargeScreenForm, isWideBarFullscreen, isWideBarColumnDev, overrideColumnsWidebar } from '../common/Theme';
 import { ErrorView, EmptyView, ThreadCard, ThreadItemData, ThreadSharePayload, FeedImageTapInfo } from '../components/CommonComponents';
 import { FeedImagePreviewController } from '../components/FeedImagePreviewHost';
 import { ThreadListSkeleton } from '../components/Skeleton';
 import { PerfTrace } from '../common/PerfTrace';
+import { DiagBeacon } from '../common/diag/DiagBeacon';
+import { DiagEnv } from '../common/diag/DiagEnv';
 
 interface FollowSets {
   ids: Set<string>;
@@ -281,6 +283,8 @@ export struct HomeTab {
   // （离屏期间 @StorageLink 同步不重绘，故用 tick + 本地 @State 兜底，同 fontTick 范式）
   @StorageLink('columnModeTick') @Watch('onColumnModeTick') columnModeTick: number = 0;
   @State columnMode: number = 0;
+  /** 阔直屏专属档位（2026-12-11，§8.7）：@StorageProp 直接订阅，切档自动重建（含首帧同步） */
+  @StorageProp('widebarColumnMode') widebarColumnMode: number = 0;
   @StorageLink('darkTick') @Watch('onDarkTick') darkTick: number = 0;
   @State isDark: boolean = false;
   // 使用习惯：首页推荐仅显示关注吧的帖子（开关变化时自动刷新推荐流）
@@ -451,6 +455,8 @@ export struct HomeTab {
   }
 
   async aboutToAppear(): Promise<void> {
+    // §DIAG（2026-12-11）：页面进入（feed 与列数在列数变化埋点里另有记录）
+    DiagBeacon.scene('enter', `page=HomeTab&feed=${this.homeFeed}`);
     this.isDark = isDarkMode();
     this.loggedIn = AuthManager.getInstance().isLogin();
     // §MEMLEVEL：向 AppStorage 注册关注流引擎实例，EntryAbility.onMemoryLevel 据此分发内存压力收缩
@@ -487,6 +493,7 @@ export struct HomeTab {
   }
 
   aboutToDisappear(): void {
+    DiagBeacon.scene('leave', 'page=HomeTab');
     display.off('change', this.displayChangeCallback);
     // 左右滑切 feed 的解锁延时器一并清理，避免回调落到已销毁组件
     if (this.feedSwipeLockTimer !== -1) {
@@ -645,6 +652,10 @@ export struct HomeTab {
    */
   private onColumnModeTick(): void {
     this.columnMode = readColumnMode();
+    // 用户显式切档：清空翻档锁，切档结果必须立即生效（§8.7）
+    this.colLastValue = 0;
+    this.colLastAt = 0;
+    this.colFlipLockUntil = 0;
     this.syncCardColumns();
     try {
       this.homeScroller.scrollTo({ xOffset: 0, yOffset: 0 });
@@ -656,7 +667,56 @@ export struct HomeTab {
     this.slotReset(true);
   }
 
+  // ===== 2026-12-11 §8.7 多列稳定性（仅阔直屏专属档位命中时生效）=====
+  /** 上一生效列数 / 变更时刻 / 快速翻转锁定截止时刻（普通字段，不触发重建） */
+  private colLastValue: number = 0;
+  private colLastAt: number = 0;
+  private colFlipLockUntil: number = 0;
+
+  /**
+   * 列数翻档锁（止血）：正常变化（旋转 / 用户切档）立即接受；
+   * 若 400ms 内又翻回去（测量抖动的典型特征），锁定上一个稳定值 1.5s，阻断「1 列 ↔ 多列」来回跳。
+   * 仅 `isWideBarColumnDev()` 生效，其它形态原样返回（逐像素不变）。
+   */
+  private latchWidebarColumns(next: number): number {
+    if (!isWideBarColumnDev()) {
+      return next;
+    }
+    // 档位优先（§8.7 二修）：门禁命中时列数由「档位 + 横竖屏」唯一确定，
+    // 过渡帧偶发算出的 1 列（假窄窗）一律不采信，直接回落到档位应有列数。
+    let v: number = next;
+    const expect: number = overrideColumnsWidebar(this.widebarColumnMode, this.pageWidth > this.pageHeight);
+    // 仅对「过渡帧假窄窗」（<200vp）兜底：真实自由小窗 / 分屏仍按闸门回落 1 列
+    if (expect > 0 && v <= 1 && this.pageWidth > 0 && this.pageWidth < 200) {
+      v = expect;
+    }
+    const now: number = Date.now();
+    if (this.colLastValue <= 0) {
+      this.colLastValue = v;
+      this.colLastAt = now;
+      return v;
+    }
+    if (v === this.colLastValue) {
+      return v;
+    }
+    if (now < this.colFlipLockUntil) {
+      return this.colLastValue;
+    }
+    if (now - this.colLastAt < 400) {
+      this.colFlipLockUntil = now + 1500;
+      return this.colLastValue;
+    }
+    this.colLastValue = v;
+    this.colLastAt = now;
+    return v;
+  }
+
+  /** 列数（对外出口）：门禁命中时先过翻档锁，其它形态直通 computeHomeColumns() */
   private homeColumns(): number {
+    return this.latchWidebarColumns(this.computeHomeColumns());
+  }
+
+  private computeHomeColumns(): number {
     // 窗口闸门最前（2026-09-17 小窗 / 分屏适配）：窗口宽 <600（自由多窗小窗 / 分屏窄窗）一律回落
     // 手机单列档——必须放在设备恒值分支（阔直屏 / 大折叠直接 return this.columns）之前，
     // 否则设备恒值分支会绕过宽度兜底（小窗里 display 仍是横屏大屏 → 旧逻辑恒 3 列）
@@ -667,7 +727,13 @@ export struct HomeTab {
     }
     // 「列数调整」（2026-09-18，个性化 → 列数调整）：仅大屏形态（平板 / 阔直屏 / 大折叠展开）生效，
     // 窄窗与手机档已由上面的窗口闸门返回不受影响；默认档 ov=0 → 原样走下面自动适配分支（逐像素零回归）
-    if (isLargeScreenForm(this.isWideFormDevice)) {
+    // 阔直屏专属档位（2026-12-11，§8.7）：Pura X View 等命中设备只看专属键，旧通用键不生效
+    if (isWideBarColumnDev()) {
+      const wov: number = overrideColumnsWidebar(this.widebarColumnMode, this.pageWidth > this.pageHeight);
+      if (wov > 0) {
+        return wov;
+      }
+    } else if (isLargeScreenForm(this.isWideFormDevice)) {
       const ov: number = overrideColumns(this.columnMode, this.pageWidth > this.pageHeight);
       if (ov > 0) {
         return ov;
@@ -711,6 +777,9 @@ export struct HomeTab {
     const next: number = this.homeColumns();
     if (AppStorage.get<number>(CARD_COLUMNS_KEY) !== next) {
       AppStorage.setOrCreate(CARD_COLUMNS_KEY, next);
+      // §DIAG（2026-12-11）：列数变化（容器会在 List ↔ WaterFlow 间切换，是「跳闪」类问题的关键线索）。
+      // 窗口值统一取 DiagEnv（= onAreaChange 回填的视口值），与 env 首行同源，避免同名不同义。
+      DiagBeacon.scene('cols', `page=HomeTab&to=${next}&winW=${Math.round(DiagEnv.getWindowW())}&winH=${Math.round(DiagEnv.getWindowH())}&feed=${this.homeFeed}`);
     }
   }
 
@@ -740,16 +809,67 @@ export struct HomeTab {
    * 左右外边距由外层普通 Column 的 padding 承担，**不放 item 内**——三列都扣 32 会把
    * 卡片间空隙放大成 columnsGap + 32 = 44vp。
    */
-  private homeCardWidthVp(): number {
+  /**
+   * 多列容器左右边距（vp）：门禁命中（Pura X View 专属档位）用 12，与吧主页同源；
+   * 其它形态保持 16（逐像素不变）。卡宽 / 槽宽 / 预取估算一律经本函数取边距，避免多套数字。
+   */
+  private multiPad(): number {
+    return isWideBarColumnDev() ? Spacing.md : Spacing.lg;
+  }
+
+  /** 卡宽整数像素对齐（门禁内用）：消除 1fr 取整带来的 1px 级列间缝隙不均 */
+  private pixelAlign(v: number): number {
+    try {
+      const dens: number = display.getDefaultDisplaySync().densityPixels;
+      if (dens > 0) {
+        return Math.floor(v * dens) / dens;
+      }
+    } catch (e) {
+      // 忽略：取不到密度时原样返回
+    }
+    return v;
+  }
+
+  /**
+   * 门禁开关（§8.7 五修）：阔直屏专属档位多列时，**列距搬进卡内**——
+   * `columnsGap = 0`、卡宽 = 实测容器宽 ÷ 列数、每张卡外层左右各 6vp padding。
+   * 这样缝隙是常量 12vp（与任何宽度误差无关），卡宽与列槽同源，残差只落在最右一列右缘 ≤1px。
+   * 门禁外（平板 / 折叠 / Pura X 展开 / X Max / 手机）全部保持原写法。
+   */
+  private widebarGapInCard(): boolean {
+    return isWideBarColumnDev() && this.homeColumns() > 1;
+  }
+
+  /** 门禁内 item 外层左右内边距（6vp ×2 = 视觉缝隙 12vp）；门禁外 0 */
+  private itemSidePad(): number {
+    return this.widebarGapInCard() ? 6 : 0;
+  }
+
+  private homeCardWidthVp(useFollow: boolean): number {
     const cols: number = Math.max(1, this.homeColumns());
-    const base: number = this.wfWidthVp > 0
-      ? this.wfWidthVp
-      : Math.max(120, (this.pageWidth > 0 ? this.pageWidth : 360) - Spacing.lg * 2);
+    const pageBase: number = Math.max(120, (this.pageWidth > 0 ? this.pageWidth : 360) - this.multiPad() * 2);
+    if (this.widebarGapInCard()) {
+      // 门禁内：基准 = **本 feed 自己的 WaterFlow 实测宽**（历史 2026-12-08 虚拟化改造已验证：
+      // pageWidth 推算会让卡窄于槽、缝隙被放大；实测宽原样当 vp 用才正确），
+      // 且公式里**没有列距项**（columnsGap=0）→ 卡宽 ≡ 列槽；像素对齐消除 1fr 取整。
+      const measured: number = useFollow ? this.folWidthVp : this.recWidthVp;
+      const base: number = measured > 0 ? measured : pageBase;
+      return this.pixelAlign(Math.max(120, base / cols));
+    }
+    // 门禁外：维持现状（共用实测宽优先，缺省回落窗口基准，公式含列距）
+    const base: number = this.wfWidthVp > 0 ? this.wfWidthVp : pageBase;
     return Math.max(120, (base - Spacing.md * (cols - 1)) / cols);
   }
 
-  /** 多列 WaterFlow 实测内容宽（vp）：onAreaChange 回填，原样使用（勿再 px2vp） */
+  /** 多列 WaterFlow 实测内容宽（vp）：onAreaChange 回填，原样使用（勿再 px2vp）。门禁外仍用本共用值 */
   @State private wfWidthVp: number = 0;
+  /**
+   * 门禁内专用：推荐流 / 关注流**各自**的实测宽（vp）。
+   * 两条 feed 常驻（隐藏那条仍会量面积），共用一个值会被隐藏那条污染 → 卡宽基准偏离真实容器。
+   * 仅当前 feed 的 onAreaChange 写入，隐藏 / 停靠那条不写。
+   */
+  @State private recWidthVp: number = 0;
+  @State private folWidthVp: number = 0;
 
   /**
    * 列索引数组：供顶部/底部让位「按列数铺空白 FlowItem」用。
@@ -1690,6 +1810,7 @@ export struct HomeTab {
                 firstImage: item.firstImage ?? '',
                 images: item.images ?? [],
                 imageThumbs: item.imageThumbs ?? [],
+                imageOrigins: item.imageOrigins ?? [],
                 createTime: item.createTime,
                 isTop: item.isTop,
                 isGood: item.isGood,
@@ -1742,6 +1863,9 @@ export struct HomeTab {
     .onReachEnd(() => {
       // [FEEDMORE] 诊断：触底事件本身是否派发
       console.info(`[FEEDMORE] reachEnd loadState=${this.loadState} loading=${this.homeLoadingMore} hasMore=${this.homeHasMore} stalled=${this.homeStalledPages}`);
+      // §DIAG（P2）：触底事件是否派发 + 当时的加载状态（「滑到底不动」的第一现场）
+      DiagBeacon.event('data', 'feedmore',
+        `kind=reachEnd&page=HomeTab&feed=${this.homeFeed}&state=${this.loadState}&loading=${this.homeLoadingMore ? 1 : 0}&hasMore=${this.homeHasMore ? 1 : 0}&stalled=${this.homeStalledPages}`);
       if (this.loadState === LoadState.Success && !this.homeLoadingMore) {
         this.loadMoreHomeThreads();
       }
@@ -1775,8 +1899,9 @@ export struct HomeTab {
       ForEach(this.colSlotIndexes(), (i: number) => {
         FlowItem() {
           Column()
-            .width(this.homeCardWidthVp())
+            .width(this.homeCardWidthVp(false))
             .height(HOME_MULTI_TOP_SPACER)
+            .padding({ left: this.itemSidePad(), right: this.itemSidePad() })
         }
       }, (i: number) => `top_${i}`)
       LazyForEach(this.recDataSource, (item: ThreadItem) => {
@@ -1800,6 +1925,7 @@ export struct HomeTab {
                 firstImage: item.firstImage ?? '',
                 images: item.images ?? [],
                 imageThumbs: item.imageThumbs ?? [],
+                imageOrigins: item.imageOrigins ?? [],
                 createTime: item.createTime,
                 isTop: item.isTop,
                 isGood: item.isGood,
@@ -1813,8 +1939,9 @@ export struct HomeTab {
             })
           }
           // 数值宽度：FlowItem 内 width('100%') 会取 WaterFlow 整宽（见 homeCardWidthVp 注释）
-          // 左右外边距已由外层 Column 承担，item 内不再加 padding（否则三列都扣 32 → 卡片间空隙 44vp）
-          .width(this.homeCardWidthVp())
+          // 左右外边距已由外层 Column 承担；门禁内（阔直屏专属档位）item 外层左右各 6vp = 视觉缝隙 12vp
+          .width(this.homeCardWidthVp(false))
+          .padding({ left: this.itemSidePad(), right: this.itemSidePad() })
         }
       }, (item: ThreadItem) => `${item.tid}_${item.author}_${item.isLiked ? 1 : 0}_${item.likeCount ?? 0}`)
       // 预加载/触底加载进行中的占位尾卡
@@ -1828,9 +1955,10 @@ export struct HomeTab {
               .fontSize(13)
               .fontColor('#8A8A8A')
           }
-          .width(this.homeCardWidthVp())
+          .width(this.homeCardWidthVp(false))
           .height(56)
           .justifyContent(FlexAlign.Center)
+          .padding({ left: this.itemSidePad(), right: this.itemSidePad() })
         }
       }
       // 底部让位（悬浮底栏）：空白 FlowItem —— 不能用容器 padding（裁剪区会让内容在底栏上缘被剔除）
@@ -1838,8 +1966,9 @@ export struct HomeTab {
       ForEach(this.colSlotIndexes(), (i: number) => {
         FlowItem() {
           Column()
-            .width(this.homeCardWidthVp())
+            .width(this.homeCardWidthVp(false))
             .height(150)
+            .padding({ left: this.itemSidePad(), right: this.itemSidePad() })
         }
       }, (i: number) => `bottom_${i}`)
     }
@@ -1848,7 +1977,7 @@ export struct HomeTab {
     // 列模板必须与 homeColumns() 单点同源（禁止直绑 this.columns）；本 SDK 的 columnsTemplate/columnsGap/rowsGap 是链式属性
     // 必须用 1fr：固定 vp 轨道在本 SDK 不生效（实测退化成单列）
     .columnsTemplate(this.homeColumnsTemplate())
-    .columnsGap(Spacing.md)
+    .columnsGap(this.widebarGapInCard() ? 0 : Spacing.md)
     .rowsGap(Spacing.md)
     .cachedCount(HOME_MULTI_CACHED_COUNT)
     .scrollBar(BarState.Off)
@@ -1858,8 +1987,14 @@ export struct HomeTab {
     .onAreaChange((oldValue: Area, newValue: Area) => {
       // 实测内容宽原样当 vp 用（该处 Area.width 已是 vp，再 px2vp 会把 1408 压成 704 → 卡片窄一半）
       const w: number = Number(newValue.width);
-      if (w > 0 && w !== this.wfWidthVp) {
+      // §8.7 止血：实测宽加 4vp 死区，避免 1~2vp 抖动反复触发重建（首帧 0 → 实测值仍放行）
+      if (w > 0 && (this.wfWidthVp <= 0 || Math.abs(w - this.wfWidthVp) > 4)) {
         this.wfWidthVp = w;
+      }
+      // 门禁内专用：仅当前 feed（推荐）写入自己的实测宽，隐藏 / 停靠时绝不污染（§8.7 五修）
+      if (this.homeFeed === HomeFeed.Recommended && w > 0
+        && (this.recWidthVp <= 0 || Math.abs(w - this.recWidthVp) > 1)) {
+        this.recWidthVp = w;
       }
       this.onHomeViewportAreaChange(oldValue, newValue);
     })
@@ -1875,7 +2010,8 @@ export struct HomeTab {
     // 必须用 margin（改布局边界）；translate 只改绘制位置、剔除窗口不变，无效。
     .width('100%')
     .layoutWeight(1)
-    .padding({ left: Spacing.lg, right: Spacing.lg })
+    // 2026-12-11：门禁命中（阔直屏专属档位）边距 12，与吧主页同源；其它形态仍 16（逐像素不变）
+    .padding({ left: this.multiPad(), right: this.multiPad() })
     .margin({ top: -HOME_MULTI_TOP_LIFT })
   }
 
@@ -1893,8 +2029,9 @@ export struct HomeTab {
         ForEach(this.colSlotIndexes(), (i: number) => {
           FlowItem() {
             Column()
-              .width(this.homeCardWidthVp())
+              .width(this.homeCardWidthVp(true))
               .height(HOME_MULTI_TOP_SPACER)
+              .padding({ left: this.itemSidePad(), right: this.itemSidePad() })
           }
         }, (i: number) => `top_${i}`)
         LazyForEach(this.folDataSource, (item: ThreadItem) => {
@@ -1918,6 +2055,7 @@ export struct HomeTab {
                   firstImage: item.firstImage ?? '',
                   images: item.images ?? [],
                   imageThumbs: item.imageThumbs ?? [],
+                  imageOrigins: item.imageOrigins ?? [],
                   createTime: item.createTime,
                   isTop: item.isTop,
                   isGood: item.isGood,
@@ -1931,7 +2069,8 @@ export struct HomeTab {
               })
             }
             // 数值宽度：FlowItem 内 width('100%') 会取 WaterFlow 整宽（见 homeCardWidthVp 注释）
-            .width(this.homeCardWidthVp())
+            .width(this.homeCardWidthVp(true))
+            .padding({ left: this.itemSidePad(), right: this.itemSidePad() })
           }
         }, (item: ThreadItem) => `${item.tid}_${item.author}_${item.isLiked ? 1 : 0}_${item.likeCount ?? 0}`)
         // 预加载/触底加载进行中的占位尾卡（关注流独立状态）
@@ -1945,17 +2084,19 @@ export struct HomeTab {
                 .fontSize(13)
                 .fontColor('#8A8A8A')
             }
-            .width(this.homeCardWidthVp())
+            .width(this.homeCardWidthVp(true))
             .height(56)
             .justifyContent(FlexAlign.Center)
+            .padding({ left: this.itemSidePad(), right: this.itemSidePad() })
           }
         }
         // 底部让位（悬浮底栏）：按列数铺空白 FlowItem
         ForEach(this.colSlotIndexes(), (i: number) => {
           FlowItem() {
             Column()
-              .width(this.homeCardWidthVp())
+              .width(this.homeCardWidthVp(true))
               .height(150)
+              .padding({ left: this.itemSidePad(), right: this.itemSidePad() })
           }
         }, (i: number) => `bottom_${i}`)
       }
@@ -1963,7 +2104,7 @@ export struct HomeTab {
       .height('100%')
       // 列模板必须与 homeColumns() 单点同源；必须用 1fr（固定 vp 轨道在本 SDK 不生效）
       .columnsTemplate(this.homeColumnsTemplate())
-      .columnsGap(Spacing.md)
+      .columnsGap(this.widebarGapInCard() ? 0 : Spacing.md)
       .rowsGap(Spacing.md)
       .cachedCount(HOME_MULTI_CACHED_COUNT)
       .scrollBar(BarState.Off)
@@ -1976,6 +2117,11 @@ export struct HomeTab {
         if (w > 0 && w !== this.wfWidthVp) {
           this.wfWidthVp = w;
         }
+        // 门禁内专用：仅当前 feed（关注）写入自己的实测宽，隐藏 / 停靠时绝不污染（§8.7 五修）
+        if (this.homeFeed === HomeFeed.Following && w > 0
+          && (this.folWidthVp <= 0 || Math.abs(w - this.folWidthVp) > 1)) {
+          this.folWidthVp = w;
+        }
         this.onHomeViewportAreaChange(oldValue, newValue);
       })
       .onScroll((xOffset: number, yOffset: number) => this.onHomeScroll(xOffset, yOffset))
@@ -1987,7 +2133,8 @@ export struct HomeTab {
     }
     .width('100%')
     .layoutWeight(1)
-    .padding({ left: Spacing.lg, right: Spacing.lg })
+    // 2026-12-11：门禁命中（阔直屏专属档位）边距 12，与吧主页同源；其它形态仍 16（逐像素不变）
+    .padding({ left: this.multiPad(), right: this.multiPad() })
     .margin({ top: -HOME_MULTI_TOP_LIFT })
   }
 
@@ -2019,6 +2166,7 @@ export struct HomeTab {
                 firstImage: item.firstImage ?? '',
                 images: item.images ?? [],
                 imageThumbs: item.imageThumbs ?? [],
+                imageOrigins: item.imageOrigins ?? [],
                 createTime: item.createTime,
                 isTop: item.isTop,
                 isGood: item.isGood,
@@ -3235,7 +3383,7 @@ export struct HomeTab {
     }
     const cols: number = Math.max(1, this.homeColumns());
     const count: number = following ? this.folThreads.length : this.threads.length;
-    const availW: number = Math.max(160, this.pageWidth - Spacing.lg * 2 - Spacing.md * (cols - 1));
+    const availW: number = Math.max(160, this.pageWidth - this.multiPad() * 2 - Spacing.md * (cols - 1));
     return PrefetchGate.estimateWaterfallContentH(count, cols, availW, Spacing.md);
   }
 
@@ -3266,6 +3414,8 @@ export struct HomeTab {
       this.homeViewportH = newValue.height as number;
     }
     // 窗口实宽 / 实高（Area 已是 vp）：小窗 / 分屏 / 自由多窗下 display ≠ 窗口，必须以窗口为准
+    // §DIAG（2026-12-11）：顺带回填诊断环境里的窗口尺寸（关闭诊断时首行短路，零成本）
+    DiagBeacon.updateWindow(Number(newValue.width), Number(newValue.height));
     this.checkFormChange(Number(newValue.width), Number(newValue.height));
     // 视口变化后补一次「不满一屏」判定（首屏 / 旋转 / 切 feed 后可能既不滚动也无触底事件）
     this.checkUnderfillPrefetch();
@@ -3506,6 +3656,7 @@ export struct HomeTab {
                             firstImage: item.firstImage ?? '',
                             images: item.images ?? [],
                             imageThumbs: item.imageThumbs ?? [],
+                            imageOrigins: item.imageOrigins ?? [],
                             createTime: item.createTime,
                             isTop: item.isTop,
                             isGood: item.isGood,
@@ -3579,6 +3730,7 @@ export struct HomeTab {
                       firstImage: item.firstImage ?? '',
                       images: item.images ?? [],
                       imageThumbs: item.imageThumbs ?? [],
+                      imageOrigins: item.imageOrigins ?? [],
                       createTime: item.createTime,
                       isTop: item.isTop,
                       isGood: item.isGood,
@@ -3717,6 +3869,7 @@ export struct HomeTab {
                             firstImage: item.firstImage ?? '',
                             images: item.images ?? [],
                             imageThumbs: item.imageThumbs ?? [],
+                            imageOrigins: item.imageOrigins ?? [],
                             createTime: item.createTime,
                             isTop: item.isTop,
                             isGood: item.isGood,
@@ -3788,6 +3941,7 @@ export struct HomeTab {
                       firstImage: item.firstImage ?? '',
                       images: item.images ?? [],
                       imageThumbs: item.imageThumbs ?? [],
+                      imageOrigins: item.imageOrigins ?? [],
                       createTime: item.createTime,
                       isTop: item.isTop,
                       isGood: item.isGood,

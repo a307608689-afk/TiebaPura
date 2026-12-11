@@ -18,7 +18,7 @@
 
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { display } from '@kit.ArkUI';
-import { Theme, Spacing, Radius, isDarkMode, setDarkMode as applyAppDarkMode, syncDarkFromConfig, resetConfigurationToFollowSystem, ImmBlur, ImmMaterial, MaterialManager, fs, tabletTopFadeStop, columnModeLabel } from '../common/Theme';
+import { Theme, Spacing, Radius, isDarkMode, setDarkMode as applyAppDarkMode, syncDarkFromConfig, resetConfigurationToFollowSystem, ImmBlur, ImmMaterial, MaterialManager, fs, tabletTopFadeStop, columnModeLabel, columnModeLabelWidebar, isWideBarColumnDev } from '../common/Theme';
 import { UsageHabitsManager } from '../service/UsageHabitsManager';
 import { BRAND_BLUE } from '../common/Constants';
 
@@ -42,12 +42,23 @@ struct ColumnModeDialog {
   @Link fontScale: number;
   /** 当前档位（0/1/2）：选中项高亮用 */
   @Link mode: number;
+  /** true = Pura X View 专属档位（2026-12-11，§8.7）：标签「迷你多列」、说明文案随档变化 */
+  @Prop widebar: boolean = false;
   /** 选定档位回调（写 AppStorage + 落盘 + 广播 columnModeTick） */
   onPick: (mode: number) => void = () => {};
   onDismiss: () => void = () => {};
 
-  /** 档位说明（选项副文案） */
+  /** 档位说明（选项副文案）：阔直屏专属档走独立文案（档 2 = 迷你多列 / 窄卡精简） */
   private optionNote(m: number): string {
+    if (this.widebar) {
+      if (m === 1) {
+        return '竖屏 2 列 · 横屏 3 列';
+      }
+      if (m === 2) {
+        return '竖屏 3 列 · 横屏 4 列 · 窄卡精简';
+      }
+      return '竖屏 1 列 · 横屏 3 列';
+    }
     if (m === 1) {
       return '竖屏 2 列 · 横屏 3 列';
     }
@@ -66,7 +77,7 @@ struct ColumnModeDialog {
         .textAlign(TextAlign.Center)
         .width('100%')
 
-      Text('仅在大屏设备（平板 / 阔直屏 / 折叠屏展开）生效，手机不受影响')
+      Text(this.widebar ? '仅对本机（Pura X View 等阔直屏直板）生效，其它设备不显示本档' : '仅在大屏设备（平板 / 阔直屏 / 折叠屏展开）生效，手机不受影响')
         .fontSize(fs(12, this.fontScale))
         .fontColor(Theme.textTertiary(this.isDark))
         .textAlign(TextAlign.Center)
@@ -75,7 +86,7 @@ struct ColumnModeDialog {
       ForEach(COLUMN_MODE_OPTIONS, (m: number) => {
         Row({ space: Spacing.sm }) {
           Column({ space: 2 }) {
-            Text(columnModeLabel(m))
+            Text(this.widebar ? columnModeLabelWidebar(m) : columnModeLabel(m))
               .fontSize(fs(15, this.fontScale))
               .fontWeight(this.mode === m ? FontWeight.Bold : FontWeight.Medium)
               .fontColor(Theme.textPrimary(this.isDark))
@@ -142,6 +153,11 @@ struct PersonalizedPage {
    */
   @StorageLink('columnMode') columnMode: number = 0;
   /**
+   * Pura X View 专属档位（2026-12-11，§8.7）：仅 `isWideBarColumnDev()` 命中时本行显示专属候选与文案；
+   * 其它设备该值恒 0 且不参与渲染（新键零读取）。
+   */
+  @StorageLink('widebarColumnMode') widebarColumnMode: number = 0;
+  /**
    * 「帖子沉浸式阅读」开关（默认关）：详情页 / 楼中楼页向下滑动自动收起顶栏与底栏，向上滑动或回到顶部恢复。
    * 真源与 UsageHabitsManager 共用（写走 setImmersiveReading：AppStorage + 落盘），页面开关只作显示。
    */
@@ -175,6 +191,32 @@ struct PersonalizedPage {
     onWillDismiss: () => { }
   });
 
+  /**
+   * Pura X View 专属档位弹窗控制器（几何与通用弹窗逐项相同，仅 `widebar: true`）：
+   * 选项 = 默认 / 竖二横三 / 迷你多列，说明文案与选项副文案随档变化（§8.7）。
+   */
+  private widebarColumnModeController: CustomDialogController = new CustomDialogController({
+    builder: ColumnModeDialog({
+      isDark: $isDark,
+      fontScale: $fontScale,
+      mode: $widebarColumnMode,
+      widebar: true,
+      onPick: (m: number) => { this.pickWidebarColumnMode(m); },
+      onDismiss: () => { this.closeWidebarColumnMode(); }
+    }),
+    autoCancel: true,
+    alignment: DialogAlignment.Bottom,
+    offset: { dx: 0, dy: -110 },
+    maskColor: '#06000000',
+    cornerRadius: 32,
+    width: this.dialogCardWidth(),
+    customStyle: false,
+    systemMaterial: ImmMaterial.dialog(),
+    openAnimation: { duration: 220, curve: Curve.EaseOut },
+    closeAnimation: { duration: 200, curve: Curve.EaseInOut },
+    onWillDismiss: () => { }
+  });
+
   aboutToAppear(): void {
     MaterialManager.init();
     this.isDark = isDarkMode();
@@ -197,6 +239,29 @@ struct PersonalizedPage {
   /** 关闭「列数调整」弹窗 */
   private closeColumnMode(): void {
     this.columnModeController.close();
+  }
+
+  /** Pura X View 专属档位选定：写 manager（AppStorage + 落盘 + 广播 columnModeTick） */
+  private pickWidebarColumnMode(mode: number): void {
+    UsageHabitsManager.getInstance().setWidebarColumnMode(mode).catch(() => {
+    });
+    this.closeWidebarColumnMode();
+  }
+
+  /** 关闭专属档位弹窗 */
+  private closeWidebarColumnMode(): void {
+    this.widebarColumnModeController.close();
+  }
+
+  /** 专属档位「本机实际列数」回显（与 overrideColumnsWidebar 同源：0 = 竖1横3 / 1 = 竖2横3 / 2 = 竖3横4） */
+  private widebarEffectiveHint(): string {
+    if (this.widebarColumnMode === 1) {
+      return '本机：竖 2 列 / 横 3 列';
+    }
+    if (this.widebarColumnMode === 2) {
+      return '本机：竖 3 列 / 横 4 列 · 窄卡精简';
+    }
+    return '本机：竖 1 列 / 横 3 列';
   }
 
   /**
@@ -369,7 +434,7 @@ struct PersonalizedPage {
                 .fontSize(fs(18, this.fontScale))
                 .fontWeight(FontWeight.Medium)
                 .fontColor(Theme.textPrimary(this.isDark))
-              Text('平板 / 阔直屏 / 折叠屏展开的列表列数')
+              Text(isWideBarColumnDev() ? this.widebarEffectiveHint() : '平板 / 阔直屏 / 折叠屏展开的列表列数')
                 .fontSize(fs(12, this.fontScale))
                 .fontColor(Theme.textSecondary(this.isDark))
             }
@@ -377,7 +442,7 @@ struct PersonalizedPage {
             .alignItems(HorizontalAlign.Start)
             .margin({ left: Spacing.xs })
 
-            Text(columnModeLabel(this.columnMode))
+            Text(isWideBarColumnDev() ? columnModeLabelWidebar(this.widebarColumnMode) : columnModeLabel(this.columnMode))
               .fontSize(fs(14, this.fontScale))
               .fontColor(Theme.textTertiary(this.isDark))
 
@@ -390,7 +455,14 @@ struct PersonalizedPage {
           .backgroundColor(Theme.bgCard(this.isDark))
           .borderRadius(Radius.lg)
           .margin({ top: Spacing.sm })
-          .onClick(() => { this.columnModeController.open(); })
+          .onClick(() => {
+            // 门禁命中（Pura X View 等阔直屏直板）用专属候选，其它设备保持通用候选（§8.7）
+            if (isWideBarColumnDev()) {
+              this.widebarColumnModeController.open();
+            } else {
+              this.columnModeController.open();
+            }
+          })
 
           // 帖子沉浸式阅读：详情页向下滑动自动收起顶栏与底栏（向上滑动 / 回到顶部恢复）。
           // 与上方「跟随系统深色模式」开关同模式：Toggle 只作显示（hitTestBehavior(None)），

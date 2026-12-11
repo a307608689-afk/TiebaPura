@@ -16,10 +16,10 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { connection } from '@kit.NetworkKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { CacheManager } from '../cache/CacheManager';
 import { CACHE_KEY } from '../common/Constants';
+import { isOnWifi } from '../common/NetInfo';
 import { AuthManager } from './AuthManager';
 import { FavSyncStore, FavSyncConfig, SyncState } from './FavSyncStore';
 
@@ -243,20 +243,12 @@ export class FavSyncManager {
    * getDefaultNet 抛权限异常，catch 按 false 处理，明明在 WiFi 也提示「当前非 WiFi」）。
    */
   private async wifiState(): Promise<boolean | null> {
-    try {
-      const net: connection.NetHandle = await connection.getDefaultNet();
-      if (!net || net.netId === 0) {
-        hilog.warn(0x0000, TAG, 'wifiState: no default net');
-        return false;
-      }
-      const caps: connection.NetCapabilities = await connection.getNetCapabilities(net);
-      const isWifi: boolean = caps.bearerTypes.indexOf(connection.NetBearType.BEARER_WIFI) >= 0;
-      hilog.info(0x0000, TAG, 'wifiState=%{public}s bearers=%{public}s',
-        isWifi ? '1' : '0', JSON.stringify(caps.bearerTypes));
-      return isWifi;
-    } catch (e) {
-      hilog.error(0x0000, TAG, 'wifiState query failed: %{public}s', JSON.stringify(e));
-      return null;
+    const state: boolean | null = await isOnWifi();
+    if (state === null) {
+      hilog.error(0x0000, TAG, 'wifiState query failed');
+    } else {
+      hilog.info(0x0000, TAG, 'wifiState=%{public}s', state ? '1' : '0');
     }
+    return state;
   }
 }

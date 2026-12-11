@@ -25,7 +25,7 @@ import { image } from '@kit.ImageKit';
 import { TiebaService, ThreadDetailResult, HOT_RANK_PAGES, ForumSignState } from '../service/TiebaService';
 import { ForumSignStore } from '../service/ForumSignStore';
 import { ThreadItem, ForumHeaderInfo, ForumSearchData, ThreadDetail, PagedResult } from '../model/DataModel';
-import { Theme, Spacing, Radius, Breakpoint, CARD_COLUMNS_KEY, isDarkMode, ImmBlur, ImmMaterial, MaterialManager, fs, isWideBarDevice, isLargeFoldDevice, isWideFormDevice as detectWideFormDevice, readColumnMode, overrideColumns, isLargeScreenForm, isWideBarFullscreen } from '../common/Theme';
+import { Theme, Spacing, Radius, Breakpoint, CARD_COLUMNS_KEY, isDarkMode, ImmBlur, ImmMaterial, MaterialManager, fs, isWideBarDevice, isLargeFoldDevice, isWideFormDevice as detectWideFormDevice, readColumnMode, overrideColumns, isLargeScreenForm, isWideBarFullscreen, isWideBarColumnDev, overrideColumnsWidebar } from '../common/Theme';
 import { CacheManager } from '../cache/CacheManager';
 import { CACHE_KEY, CACHE_TTL } from '../common/Constants';
 import { accountKey } from '../service/AccountScope';
@@ -39,6 +39,8 @@ import { LoadingView, EmptyView, ErrorView, ThreadCard, ThreadItemData, ThreadSh
 import { FeedImagePreviewHost, FeedImagePreviewController } from '../components/FeedImagePreviewHost';
 import { ThreadListSkeleton } from '../components/Skeleton';
 import { PerfTrace } from '../common/PerfTrace';
+import { DiagBeacon } from '../common/diag/DiagBeacon';
+import { DiagEnv } from '../common/diag/DiagEnv';
 
 enum LoadState {
   Loading, Success, Empty, Error,
@@ -794,6 +796,8 @@ struct ThreadList {
   // （离屏期间 @StorageLink 同步不重绘，故用 tick + 本地 @State 兜底，同 fontTick 范式）
   @StorageLink('columnModeTick') @Watch('onColumnModeTick') columnModeTick: number = 0;
   @State columnMode: number = 0;
+  /** 阔直屏专属档位（2026-12-11，§8.7）：@StorageProp 直接订阅，切档自动重建（含首帧同步） */
+  @StorageProp('widebarColumnMode') widebarColumnMode: number = 0;
   /** API26+ 沉浸光感能力：true 时顶栏走官方 title 槽位、FAB 走「空 tabBar 壳」槽位，
    *  否则回退页面主体自绘玻璃（与 ThreadDetail 同判据） */
   @State materialSupported: boolean = false;
@@ -833,6 +837,8 @@ struct ThreadList {
   private pushingToGoodPage: boolean = false;
 
   onPageShow(): void {
+    // §DIAG（2026-12-11）：页面进入（带列数 / 容器类型 / 搜索态，便于长帧归因）
+    DiagBeacon.scene('enter', `page=ThreadList&cols=${this.threadColumns()}&search=${this.searchMode ? 1 : 0}&wide=${this.pageWidth > 0 && this.pageWidth < 600 ? 0 : 1}`);
     // P0-2 归因打点（2026-12-06）：返回本页时复位帧统计页面上下文——此前缺这一行，从帖子返回后的
     // 吧主页帧统计全被错归到 ThreadDetail 头上（真机日志 ThreadDetail 152 条 / ThreadList 仅 3 条）。
     PerfTrace.setPage('ThreadList');
@@ -857,6 +863,7 @@ struct ThreadList {
 
   /** 退页清理尾部提示延时器：避免定时回调落到已销毁组件（@State 写入告警 / 空引用） */
   aboutToDisappear(): void {
+    DiagBeacon.scene('leave', 'page=ThreadList');
     this.clearLoadingHintTimer();
     // 左右滑切排序的解锁延时器一并清理，避免回调落到已销毁组件
     if (this.swipeLockTimer !== -1) {
@@ -2166,6 +2173,8 @@ struct ThreadList {
     }
     // FSTAT 深度关联打点（2026-09-28 量化「越滑越卡」）：列表条数变化即打一行，与帧统计按时间对齐
     console.info(`[FSTAT] listN=${next.length}`);
+    // §DIAG（P2）：数据量变化（换血/追加/加载更多都会经过这里），与帧事件按时间对齐
+    DiagBeacon.event('data', 'list', `page=ThreadList&n=${next.length}&state=${this.loadState}&more=${this.loadingMore ? 1 : 0}`);
     // 数据量变化 → 主体 section 的 itemsCount 必须同步（数量不匹配会让 WaterFlow 无法滚动）
     this.syncSections();
     // 多列分桶镜像同步（点赞/追加/换血都经 onThreadsChanged → 这里，桶指纹随卡 key 刷新）
@@ -3634,6 +3643,8 @@ struct ThreadList {
   private onViewportAreaChange(_old: Area, n: Area): void {
     this.viewportH = n.height as number;
     this.viewportW = n.width as number;
+    // §DIAG（2026-12-11）：回填诊断环境窗口尺寸（关闭时首行短路）
+    DiagBeacon.updateWindow(n.width as number, n.height as number);
     // 单列档虚拟化（2026-09-23）：列数翻档（旋转/折叠/小窗拖拽）会改变 WaterFlow 分段结构
     //（单列四段 / 多列两段），这里补一次幂等重算（lastSectionKey 去重，配置未变零开销）；
     // onListFormAreaChange 已有同类兜底，双保险防「子节点数 == Σ itemsCount」失配。
@@ -4112,6 +4123,7 @@ struct ThreadList {
                               abstract: item.abstract,
                               firstImage: item.firstImage ?? '', images: item.images ?? [],
                               imageThumbs: item.imageThumbs ?? [],
+                              imageOrigins: item.imageOrigins ?? [],
                               createTime: item.createTime, isTop: item.isTop, isGood: item.isGood,
                             } as ThreadItemData,
                             onTap: (tid: string) => this.openThread(tid),
@@ -4270,6 +4282,7 @@ struct ThreadList {
                           abstract: item.abstract,
                           firstImage: item.firstImage ?? '', images: item.images ?? [],
                           imageThumbs: item.imageThumbs ?? [],
+                          imageOrigins: item.imageOrigins ?? [],
                           createTime: item.createTime, isTop: item.isTop, isGood: item.isGood,
                         } as ThreadItemData,
                         onTap: (tid: string) => this.openThread(tid),
@@ -5442,8 +5455,15 @@ struct ThreadList {
    */
   private threadCardWidthVp(): number {
     const cols: number = Math.max(1, this.threadColumns());
-    const base: number = this.wfWidthVp > 0 ? this.wfWidthVp : Math.max(120, this.pageWidth - 24);
-    return Math.max(120, (base - Spacing.md * (cols - 1)) / cols);
+    const pageBase: number = Math.max(120, this.pageWidth - 24);
+    const base: number = this.wfWidthVp > 0 ? this.wfWidthVp : pageBase;
+    const w: number = Math.max(120, (base - Spacing.md * (cols - 1)) / cols);
+    // 门禁内卡宽钳制（§8.7）：仅当实测宽明显异常（> 窗口基准 +4vp）才钳到列槽宽；
+    // 平时不做减法，保证卡宽 ≡ 列槽、列间距严格 12（与首页同口径，防残差堆到缝隙上）。
+    if (isWideBarColumnDev() && cols > 1 && base > pageBase + 4) {
+      return Math.min(w, this.widebarCardWidthCap(cols));
+    }
+    return w;
   }
 
   /**
@@ -5541,6 +5561,7 @@ struct ThreadList {
                           abstract: item.abstract,
                           firstImage: item.firstImage ?? '', images: item.images ?? [],
                           imageThumbs: item.imageThumbs ?? [],
+                          imageOrigins: item.imageOrigins ?? [],
                           createTime: item.createTime, isTop: item.isTop, isGood: item.isGood,
                         } as ThreadItemData,
                         onTap: (tid: string) => this.openThread(tid),
@@ -5580,7 +5601,8 @@ struct ThreadList {
             .edgeEffect(EdgeEffect.Spring)
             .onAreaChange((oldValue: Area, newValue: Area) => {
               const w: number = Number(newValue.width);
-              if (w > 0 && w !== this.wfWidthVp) {
+              // §8.7 止血：实测宽加 4vp 死区，避免 1~2vp 抖动反复触发重建（首帧 0 → 实测值仍放行）
+              if (w > 0 && (this.wfWidthVp <= 0 || Math.abs(w - this.wfWidthVp) > 4)) {
                 this.wfWidthVp = w;
               }
               this.onViewportAreaChange(oldValue, newValue);
@@ -5829,6 +5851,10 @@ struct ThreadList {
    */
   private onColumnModeTick(): void {
     this.columnMode = readColumnMode();
+    // 用户显式切档：清空翻档锁，切档结果必须立即生效（§8.7）
+    this.colLastValue = 0;
+    this.colLastAt = 0;
+    this.colFlipLockUntil = 0;
     this.syncCardColumns();
     this.syncSections();
     this.syncColBuckets();
@@ -5838,20 +5864,72 @@ struct ThreadList {
     }
   }
 
+  // ===== 2026-12-11 §8.7 多列稳定性（仅阔直屏专属档位命中时生效）=====
+  /** 上一生效列数 / 变更时刻 / 快速翻转锁定截止时刻（普通字段，不触发重建） */
+  private colLastValue: number = 0;
+  private colLastAt: number = 0;
+  private colFlipLockUntil: number = 0;
+
+  /**
+   * 列数翻档锁（止血）：正常变化（旋转 / 用户切档）立即接受；
+   * 400ms 内又翻回去（测量抖动特征）→ 锁定上一个稳定值 1.5s，阻断「1 列 ↔ 多列」来回跳。
+   * 仅 `isWideBarColumnDev()` 生效，其它形态原样返回（逐像素不变）。
+   */
+  private latchWidebarColumns(next: number): number {
+    if (!isWideBarColumnDev()) {
+      return next;
+    }
+    // 档位优先（§8.7 二修）：门禁命中时列数由「档位 + 横竖屏」唯一确定，
+    // 过渡帧偶发算出的 1 列（假窄窗）一律不采信，直接回落到档位应有列数。
+    let v: number = next;
+    const expect: number = overrideColumnsWidebar(this.widebarColumnMode, this.isLandscape);
+    // 仅对「过渡帧假窄窗」（<200vp）兜底：真实自由小窗 / 分屏仍按闸门回落 1 列
+    if (expect > 0 && v <= 1 && this.pageWidth > 0 && this.pageWidth < 200) {
+      v = expect;
+    }
+    const now: number = Date.now();
+    if (this.colLastValue <= 0) {
+      this.colLastValue = v;
+      this.colLastAt = now;
+      return v;
+    }
+    if (v === this.colLastValue) {
+      return v;
+    }
+    if (now < this.colFlipLockUntil) {
+      return this.colLastValue;
+    }
+    if (now - this.colLastAt < 400) {
+      this.colFlipLockUntil = now + 1500;
+      return this.colLastValue;
+    }
+    this.colLastValue = v;
+    this.colLastAt = now;
+    return v;
+  }
+
+  /** 门禁内卡宽上限 = 列槽宽（不做额外减法：卡宽严格等于槽宽，缝隙才严格 12vp） */
+  private widebarCardWidthCap(cols: number): number {
+    const w: number = this.currentWidth > 0 ? this.currentWidth : 360;
+    const slot: number = (w - 24 - Spacing.md * (cols - 1)) / cols;
+    return Math.max(120, slot);
+  }
+
   private threadColumns(): number {
     // 派生缓存（2026-09-19，零风险）：本函数每次 build 被调 5~10 次，而内部整条设备判定链
     // （isWideBarFullscreen → isWideBarDevice / isLargeScreenForm → isWideBarDevice + isLargeFoldDevice
     //  / isLargeFoldDevice / isWideBarDevice）每次都会调 display.isFoldable() / getFoldStatus() /
     // getDefaultDisplaySync()，结果却只由 pageWidth / pageHeight / columnMode 决定。
     // 折叠屏展开↔折叠必然改变窗口尺寸 ⇒ 键必变 ⇒ 不会漏翻档。
-    const key: string = `${this.pageWidth}|${this.pageHeight}|${this.columnMode}`;
+    const key: string = `${this.pageWidth}|${this.pageHeight}|${this.columnMode}|${this.widebarColumnMode}`;
     if (key === this.colCacheKey) {
-      return this.colCacheValue;
+      // 缓存只存「原始值」，翻档锁每次求值都过一遍（锁定期内返回上一个稳定值，不进缓存）
+      return this.latchWidebarColumns(this.colCacheValue);
     }
     const cols: number = this.computeThreadColumns();
     this.colCacheKey = key;
     this.colCacheValue = cols;
-    return cols;
+    return this.latchWidebarColumns(cols);
   }
 
   /** 列数真值计算（无缓存）：仅供 threadColumns() 调用，勿直接调用以免绕过缓存 */
@@ -5865,7 +5943,13 @@ struct ThreadList {
     }
     // 「列数调整」（2026-09-18，个性化 → 列数调整）：仅大屏形态（平板 / 阔直屏 / 大折叠展开）生效，
     // 窄窗与手机档已由上面的窗口闸门返回不受影响；默认档 ov=0 → 原样走下面自动适配分支（逐像素零回归）
-    if (isLargeScreenForm(this.isWideFormDevice)) {
+    // 阔直屏专属档位（2026-12-11，§8.7）：Pura X View 等命中设备只看专属键，旧通用键不生效
+    if (isWideBarColumnDev()) {
+      const wov: number = overrideColumnsWidebar(this.widebarColumnMode, this.isLandscape);
+      if (wov > 0) {
+        return wov;
+      }
+    } else if (isLargeScreenForm(this.isWideFormDevice)) {
       const ov: number = overrideColumns(this.columnMode, this.isLandscape);
       if (ov > 0) {
         return ov;
@@ -5900,6 +5984,9 @@ struct ThreadList {
     const next: number = this.threadColumns();
     if (AppStorage.get<number>(CARD_COLUMNS_KEY) !== next) {
       AppStorage.setOrCreate(CARD_COLUMNS_KEY, next);
+      // §DIAG（2026-12-11）：列数变化（List ↔ WaterFlow 切换的关键线索）。
+      // 窗口值统一取 DiagEnv（视口值），与 env 首行同源。
+      DiagBeacon.scene('cols', `page=ThreadList&to=${next}&winW=${Math.round(DiagEnv.getWindowW())}&winH=${Math.round(DiagEnv.getWindowH())}&search=${this.searchMode ? 1 : 0}`);
     }
   }
 
@@ -5976,14 +6063,17 @@ struct ThreadList {
     const abs: string = item.abstract ?? '';
     if (abs.length > 0) {
       const cpl2: number = Math.max(10, Math.floor(colWidth / 14));
-      h += Math.min(Math.ceil(abs.length / cpl2), 2) * 20 + 6;
+      h += Math.min(Math.ceil(abs.length / cpl2), colWidth < 180 ? 1 : 2) * 20 + 6;
     }
     const n: number = (item.images ?? []).length;
+    // 窄卡档（§8.7）：卡宽 <180 → 宫格 2 列、摘要 1 行（与 ThreadCard.cardTier 同源）
+    const narrow: boolean = colWidth < 180;
     if (n === 1) {
       h += Math.min(colWidth / 1.6, 220) + 6;
     } else if (n > 1) {
-      const cellH: number = Math.min(colWidth / 3, 140);
-      h += Math.ceil(n / 3) * cellH + 6;
+      const cols: number = narrow ? 2 : 3;
+      const cellH: number = narrow ? (colWidth / 2) : Math.min(colWidth / 3, 140);
+      h += Math.ceil(n / cols) * cellH + 6;
     }
     return h;
   }
@@ -6121,6 +6211,7 @@ struct ThreadList {
                         abstract: item.abstract,
                         firstImage: item.firstImage ?? '', images: item.images ?? [],
                         imageThumbs: item.imageThumbs ?? [],
+                        imageOrigins: item.imageOrigins ?? [],
                         createTime: item.createTime, isTop: item.isTop, isGood: item.isGood,
                       } as ThreadItemData,
                       onTap: (tid: string) => this.openThread(tid),
@@ -6158,6 +6249,7 @@ struct ThreadList {
                 abstract: item.abstract,
                 firstImage: item.firstImage ?? '', images: item.images ?? [],
                 imageThumbs: item.imageThumbs ?? [],
+                imageOrigins: item.imageOrigins ?? [],
                 createTime: item.createTime, isTop: item.isTop, isGood: item.isGood,
               } as ThreadItemData,
               onTap: (tid: string) => this.openThread(tid),
