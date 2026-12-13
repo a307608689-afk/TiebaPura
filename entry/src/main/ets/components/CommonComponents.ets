@@ -1213,7 +1213,7 @@ export struct ThreadCard {
     }
     // 与详情页 ImageGrid 点击同口径：点击即拉（基础档插队 + 720 高清档并行），
     // 预览首图同步直出/高清升级都吃这条在途链
-    ImageCache.warmImages([url], 1, 1);
+    ImageCache.warmImages([ImageCache.toThumbUrl(url)], 1, 1, 'g_');
     ImageCache.resolvePreview(url).catch((): void => {});
     this.pendingImageTap = true;
     this.onImageTap(info);

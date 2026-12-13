@@ -1964,11 +1964,13 @@ export class TiebaService {
       }
     }
     // 先 head 后 tail：闸门是 FIFO，首屏天然排在滚动预热之前
+    // 2026-12-12：预热必须落 g_ 命名空间（与 ThreadGridImage 显示侧同空间），否则文件写进
+    // 默认空间、显示侧永远不命中（无效预热），还会与「原图档」同 HASH 撞名污染原图。
     if (head.length > 0) {
-      ImageCache.warmImages(head);
+      ImageCache.warmImages(head, DETAIL_WARM_HEAD_IMAGES, 0, 'g_');
     }
     if (tail.length > 0) {
-      ImageCache.warmImages(tail, DETAIL_WARM_TAIL_IMAGES);
+      ImageCache.warmImages(tail, DETAIL_WARM_TAIL_IMAGES, 0, 'g_');
     }
   }
 

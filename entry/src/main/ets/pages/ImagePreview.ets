@@ -134,6 +134,15 @@ export struct PreviewView {
   private originalNetCheckedAt: number = 0;
   /** 原图已落地的 URL（终态保护：原图成功后晚到的 720 不覆盖，防画质回退） */
   private origDoneUrls: Set<string> = new Set<string>();
+  /**
+   * 初始图双层（2026-12-12 方案 3）：底层交接位图永不换 src，高清档（原图/720）落地后
+   * 在**顶层新建 Image 节点**加载，加载完成才撤底层 —— Image 任何 src 变化都会清空一帧，
+   * 只有「旧节点保帧 + 新节点加载」能绕开（方案 1 的 opacity、方案 2 的 PixelMap 同类型
+   * 替换都治不了，已用真机证伪）。
+   */
+  @State overlaySrc: string = '';
+  /** 顶层高清已绘制（撤底层的时机，onComplete 后置位） */
+  @State overlayReady: boolean = false;
   @State currentIndex: number = 0;
   /** 打开时的初始图索引（交接位图只服务这一页） */
   private initialIndex: number = -1;
@@ -310,6 +319,9 @@ export struct PreviewView {
       clearTimeout(t);
     });
     this.hdRetryTimers.clear();
+    // 双层状态复位（顶层图片节点随组件销毁；交接位图归宿主管，不碰）
+    this.overlaySrc = '';
+    this.overlayReady = false;
     this.restoreStatusBar();
   }
 
@@ -335,40 +347,75 @@ export struct PreviewView {
         Swiper() {
           ForEach(this.urls, (url: string, idx: number) => {
             Stack() {
-              // 图片节点常驻：缩放/平移只改属性，节点永不销毁重建，
-              // 双击放大/缩回瞬间不再重新解码位图，消除"闪一下"
-              // src 三级解析（P1/P4）：本地高清 > 本地基础档 > 原始 URL 直连（改前行为）；
-              // 后台解析落地后经 imageSources 整体赋值热替换，布局/手势/几何零改动
-              Image(this.displaySrc(idx))
-                .width('100%')
-                .height('100%')
-                .objectFit(ImageFit.Contain)
-                .onComplete((event) => {
-                  // 初始图真实上屏：通知宿主撤飞行层遮罩（预览首帧稳定后才露全貌）
-                  if (idx === this.initialIndex) {
-                    this.onReady();
-                  }
-                  if (!event || event.loadingStatus !== 1) {
-                    return;
-                  }
-                  // 贴吧图床对无 UA/Referer 的直连请求返回 200×200 / 238×238 贴字 logo
-                  // （HTTP 200，onError 不触发）→ 命中即不上屏（保持透明），按失败兜底重 kick 一次
-                  const ph: boolean = (event.width === 200 && event.height === 200)
-                    || (event.width === 238 && event.height === 238);
-                  if (ph) {
-                    this.handlePlaceholder(idx);
-                    return;
-                  }
-                  // 真图：淡入上屏（加载期为黑底+转圈，替代旧 logo 突现）
-                  this.markImageReady(url);
-                })
-                .onError(() => { this.handleImageError(idx); })
-                // 未就绪保持透明：opacity+animation 必须放在 scale/translate 之前——
-                // animation 只作用于其上方属性，放后面会把缩放/平移手势也变成动画（破坏跟手性）
-                .opacity(this.isPageReady(idx) ? 1 : 0)
-                .animation({ duration: 180, curve: Curve.EaseOut })
-                .scale({ x: this.getScale(idx), y: this.getScale(idx) })
-                .translate({ x: this.getPanX(idx), y: this.getPanY(idx) })
+              // ===== 初始图双层（2026-12-12 方案 3）=====
+              // 底层交接位图（PixelMap）永不换 src 保帧；高清档（原图/720）落地后由**顶层新建节点**
+              // 加载，onComplete 后才撤底层 —— Image 任何 src 变化都会清空一帧，只有这一路径能根治。
+              // 第二张起实测 string→string 换源不闪，保持原单层逻辑零改动。
+              if (this.isInitialDualLayer(idx)) {
+                // 底层常驻、永不隐藏/移除：任何"撤层"时机（条件渲染或 opacity 0）都会在
+                // 顶层纹理未上传完成时空出一帧（真机日志：overlay set → ready 仅 1~3ms，
+                // 1.8MB 原图不可能就绪，立即撤底层即闪）。底层保持可见，顶层就绪后再淡入覆盖。
+                Image(this.initialPmSrc())
+                  .width('100%')
+                  .height('100%')
+                  .objectFit(ImageFit.Contain)
+                  .onComplete(() => {
+                    // 底层位图首帧即真实上屏：通知宿主撤飞行层遮罩
+                    if (idx === this.initialIndex) {
+                      this.onReady();
+                    }
+                  })
+                  .scale({ x: this.getScale(idx), y: this.getScale(idx) })
+                  .translate({ x: this.getPanX(idx), y: this.getPanY(idx) })
+                if (this.overlaySrc.length > 0) {
+                  Image(this.overlaySrc)
+                    .width('100%')
+                    .height('100%')
+                    .objectFit(ImageFit.Contain)
+                    .onComplete(() => { this.onOverlayComplete(url); })
+                    .onError(() => { this.onOverlayError(); })
+                    // 就绪前完全透明（不遮挡底层保帧），就绪后 120ms 淡入覆盖（变清晰而非跳变）
+                    .opacity(this.overlayReady ? 1 : 0)
+                    .animation({ duration: 120, curve: Curve.EaseOut })
+                    .scale({ x: this.getScale(idx), y: this.getScale(idx) })
+                    .translate({ x: this.getPanX(idx), y: this.getPanY(idx) })
+                }
+              } else {
+                // 图片节点常驻：缩放/平移只改属性，节点永不销毁重建，
+                // 双击放大/缩回瞬间不再重新解码位图，消除"闪一下"
+                // src 三级解析（P1/P4）：本地高清 > 本地基础档 > 原始 URL 直连（改前行为）；
+                // 后台解析落地后经 imageSources 整体赋值热替换，布局/手势/几何零改动
+                Image(this.displaySrc(idx))
+                  .width('100%')
+                  .height('100%')
+                  .objectFit(ImageFit.Contain)
+                  .onComplete((event) => {
+                    // 初始图真实上屏：通知宿主撤飞行层遮罩（预览首帧稳定后才露全貌）
+                    if (idx === this.initialIndex) {
+                      this.onReady();
+                    }
+                    if (!event || event.loadingStatus !== 1) {
+                      return;
+                    }
+                    // 贴吧图床对无 UA/Referer 的直连请求返回 200×200 / 238×238 贴字 logo
+                    // （HTTP 200，onError 不触发）→ 命中即不上屏（保持透明），按失败兜底重 kick 一次
+                    const ph: boolean = (event.width === 200 && event.height === 200)
+                      || (event.width === 238 && event.height === 238);
+                    if (ph) {
+                      this.handlePlaceholder(idx);
+                      return;
+                    }
+                    // 真图：淡入上屏（加载期为黑底+转圈，替代旧 logo 突现）
+                    this.markImageReady(url);
+                  })
+                  .onError(() => { this.handleImageError(idx); })
+                  // 未就绪保持透明：opacity+animation 必须放在 scale/translate 之前——
+                  // animation 只作用于其上方属性，放后面会把缩放/平移手势也变成动画（破坏跟手性）
+                  .opacity(this.isPageReady(idx) ? 1 : 0)
+                  .animation({ duration: 180, curve: Curve.EaseOut })
+                  .scale({ x: this.getScale(idx), y: this.getScale(idx) })
+                  .translate({ x: this.getPanX(idx), y: this.getPanY(idx) })
+              }
 
               // 加载中指示层：当前页未就绪时居中转圈（黑底无图，logo 永不上屏）
               if (idx === this.currentIndex && !this.isPageReady(idx)) {
@@ -643,11 +690,10 @@ export struct PreviewView {
   private displaySrc(idx: number): string | image.PixelMap {
     if (idx === this.initialIndex && this.initialPixelMap !== null
       && !this.initialPmSwapped && this.initialPixelMapPath.length > 0) {
-      const url: string = this.urls[idx] ?? '';
-      const cur: string | undefined = this.imageSources[url];
-      if (cur === undefined || cur === this.initialPixelMapPath) {
-        return this.initialPixelMap;
-      }
+      // 2026-12-12 方案 2：初始图在「升级完成」前恒用交接位图（不再被 360 基础档落地打断）——
+      // 保证与原图位图的替换是 PixelMap → PixelMap，而不是 PixelMap → string → PixelMap 两次换源。
+      // 不开原图时 720 落地路径与位图来源同文件、initialPmSwapped 不置位，行为与改前一致。
+      return this.initialPixelMap;
     }
     return this.srcOf(idx);
   }
@@ -706,7 +752,17 @@ export struct PreviewView {
       return true;
     }
     const url: string = this.urls[idx] ?? '';
-    return url.length > 0 && this.imageReady[url] === true;
+    if (url.length === 0) {
+      return false;
+    }
+    // 2026-12-12「加载完再闪一下」修复：已有本地源（imageSources 命中）即视为可显示，
+    // 不再依赖 onComplete 的 imageReady —— 否则「交接位图 → 原图 string」切换瞬间
+    // initialPmSwapped 置位后本函数回落到 imageReady，opacity 1→0→1 淡出淡入（就是那一闪）。
+    // 本地文件损坏仍由 onError 撤 imageSources 后回到未就绪（转圈 + 重试），不会白屏。
+    if (this.imageSources[url] !== undefined) {
+      return true;
+    }
+    return this.imageReady[url] === true;
   }
 
   /**
@@ -783,6 +839,76 @@ export struct PreviewView {
    *    P3：高清档只在 includeHd=true（当前图）时拉取；邻图滑到成为当前图时由翻页回调补拉。
    * 每条链各占一个闸门槽位（priority：当前图 1 插队 / 邻图 0），失败静默回落直连。
    */
+  /** 初始图 url（越界返回空串） */
+  private initialUrlOf(): string {
+    return this.initialIndex >= 0 && this.initialIndex < this.urls.length
+      ? this.urls[this.initialIndex] : '';
+  }
+
+  /**
+   * 是否走双层：仅「初始图 + 宿主给了交接位图 + 开着原图开关 + 该图确有原图档」。
+   * 不开原图 / 无原图档时保持单层旧逻辑（360→720 换源实测不闪，零回归）。
+   */
+  private isInitialDualLayer(idx: number): boolean {
+    if (idx !== this.initialIndex || this.initialPixelMap === null
+      || this.initialPixelMapPath.length === 0 || !this.showOriginal) {
+      return false;
+    }
+    const url: string = this.urls[idx] ?? '';
+    return url.length > 0 && this.originalOf(url).length > 0;
+  }
+
+  /** 底层位图 src（isInitialDualLayer 为真时非空；类型收窄用） */
+  private initialPmSrc(): image.PixelMap {
+    return this.initialPixelMap as image.PixelMap;
+  }
+
+  /**
+   * 设置初始图顶层高清源（2026-12-12 方案 3）：与底层同文件则跳过（无需替换）。
+   * 顶层用新建 Image 节点加载，加载完成才撤底层 → 全程无同节点换源，零清空帧。
+   */
+  private setOverlaySrc(url: string, fileUri: string): void {
+    // imageSources 同步（保存到图库 / 切页回来等非显示路径使用）
+    this.setLocalSrc(url, fileUri, true);
+    if (url !== this.initialUrlOf() || !this.isInitialDualLayer(this.initialIndex)) {
+      return;
+    }
+    if (fileUri === this.initialPixelMapPath || this.overlaySrc === fileUri) {
+      return;
+    }
+    // 顶层只允许设置一次：原图落地后不再被任何档替换（防同节点二次换源）
+    if (this.overlaySrc.length > 0) {
+      return;
+    }
+    this.overlayReady = false;
+    this.overlaySrc = fileUri;
+  }
+
+  /**
+   * 顶层高清加载完成：延迟一拍再淡入。onComplete 早于纹理真正上屏
+   * （真机日志：overlay set → ready 仅 1~3ms，且每次连触发两次、间隔 7~21ms），
+   * 立即显示仍会空一帧；60ms 足够纹理上传，配合底层常驻做到零空窗。
+   */
+  private onOverlayComplete(url: string): void {
+    if (this.overlaySrc.length === 0 || this.overlayReady) {
+      return;
+    }
+    const src: string = this.overlaySrc;
+    setTimeout(() => {
+      if (this.overlaySrc !== src || this.overlayReady) {
+        return;
+      }
+      this.overlayReady = true;
+      this.markImageReady(url);
+    }, 60);
+  }
+
+  /** 顶层高清加载失败：撤顶层、保留底层（不降级、不闪） */
+  private onOverlayError(): void {
+    this.overlaySrc = '';
+    this.overlayReady = false;
+  }
+
   /**
    * 原图直链查询（2026-12-11）：按 url 定位同序原图档；无更高清档返回空串。
    * 判定「更高清」用 o !== url：服务端只给 originSrc 的图（URL 本身无 w 参数）原图与省流档同源，
@@ -869,7 +995,8 @@ export struct PreviewView {
     const origSync: string | null = origUrl.length > 0 ? ImageCache.getOriginalCachedPath(origUrl) : null;
     const hdSync: string | null = ImageCache.getPreviewCachedPath(url);
     if (origSync !== null) {
-      this.setLocalSrc(url, origSync, true);
+      // 初始图走双层顶层（原图已在盘 = 二次打开场景，也零换源）；其余页普通换源
+      this.setOverlaySrc(url, origSync);
       this.hdDoneUrls.add(url);
       this.origDoneUrls.add(url);
       this.hdAttempts.set(url, 1);
@@ -959,7 +1086,8 @@ export struct PreviewView {
             done = true;
             if (fromOriginal) {
               this.origDoneUrls.add(url);
-              this.setLocalSrc(url, hd, true);
+              // 初始图走双层顶层（新建节点加载，零换源）；其余页普通换源
+              this.setOverlaySrc(url, hd);
             } else if (!this.origDoneUrls.has(url)) {
               // 原图已是终态时，晚到的 720 不覆盖（防画质回退）；无原图则正常上屏
               this.setLocalSrc(url, hd, true);
@@ -1249,26 +1377,39 @@ export struct PreviewView {
       const dest = await fileIo.open(createdUri, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE);
       try {
         const imageUrl: string = this.urls[this.currentIndex];
-        // 预览提速 P4：高清档已落地 → 直接拷贝本地文件，零网络等待且保存的是预览终态字节；
-        // 未落地维持原网络请求兜底。2026-12-11：开关开且原图已落地时优先拷原图（保存 = 最高画质）
-        const origUrl: string = this.showOriginal ? this.originalOf(imageUrl) : '';
-        let hdPath: string | null = origUrl.length > 0 ? ImageCache.getOriginalCachedPath(origUrl) : null;
-        if (hdPath === null) {
-          hdPath = ImageCache.getPreviewCachedPath(imageUrl);
+        // 2026-12-12：保存链与「默认显示原图」开关解耦 —— 保存始终优先原图（最高画质）：
+        // ① o_ 原图本地（零网络拷贝）→ ② pv_ 720 本地 → ③ 下载原图 URL → ④ 下载 720 兜底。
+        const origUrl: string = this.originalOf(imageUrl);
+        const hasOrigin: boolean = origUrl.length > 0;
+        let localPath: string | null = hasOrigin ? ImageCache.getOriginalCachedPath(origUrl) : null;
+        if (localPath === null) {
+          localPath = ImageCache.getPreviewCachedPath(imageUrl);
         }
-        if (hdPath !== null) {
+        if (localPath !== null) {
           const srcFile: fileIo.File =
-            fileIo.openSync(hdPath.substring('file://'.length), fileIo.OpenMode.READ_ONLY);
+            fileIo.openSync(localPath.substring('file://'.length), fileIo.OpenMode.READ_ONLY);
           try {
             await fileIo.copyFile(srcFile.fd, dest.fd);
           } finally {
             fileIo.closeSync(srcFile);
           }
         } else {
-          const bytes: ArrayBuffer = await HttpClient.getBinary(imageUrl, {
+          const headers: Record<string, string> = {
             'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
             'Referer': 'https://tieba.baidu.com/'
-          });
+          };
+          let bytes: ArrayBuffer = new ArrayBuffer(0);
+          if (hasOrigin) {
+            try {
+              bytes = await HttpClient.getBinary(origUrl, headers);
+            } catch (e) {
+              bytes = new ArrayBuffer(0);
+            }
+          }
+          if (bytes.byteLength === 0) {
+            // 原图不可用 / 无原图档：回落 720 档（比省流 URL 清晰）
+            bytes = await HttpClient.getBinary(ImageCache.toPreviewUrl(imageUrl), headers);
+          }
           if (bytes.byteLength === 0) {
             throw new Error('图片内容为空');
           }

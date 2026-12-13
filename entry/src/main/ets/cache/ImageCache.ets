@@ -671,19 +671,15 @@ export class ImageCache {
   /**
    * 原图档解析（2026-12-11「默认显示原图」）：加载服务端下发的未压缩原图。
    *
-   * 必须独立 `o_` 命名空间：urlToFileName 按图片 HASH 归一，原图 URL 与 400/720 档
-   * 会算出**同一个文件名**——不隔离会与详情宫格（g_）/预览高清（pv_）/默认空间互撞，
-   * 出现「开了原图却命中省流文件」或反向覆盖。
-   *
-   * URL 本身无宽度参数时它已经是原图（pb 的 originSrc 兜底场景）→ 复用默认空间，
-   * 与 resolvePreview 同口径，避免同一份原图存两遍。
+   * **必须独立 `o_` 命名空间（2026-12-12 真机证伪后修正）**：urlToFileName 按图片 HASH 归一，
+   * 原图 URL（无宽度参数）与 400/960 省流档会算出同一个 `img_<hash>.jpg`；而默认空间被
+   * warmImages（详情宫格点击即预热，走默认空间）等链路写入省流档 —— 同 HASH 直接命中
+   * 低清文件，表现为「开了原图反而变模糊」（真机日志实证：原图显示的是 default 前缀字节）。
+   * 之前"无 w 参数复用默认空间"的优化因此作废，O 前缀彻底隔离。
    */
   static async resolveOriginal(url: string): Promise<string> {
     if (!url || (!url.startsWith('http://') && !url.startsWith('https://'))) {
       return url;
-    }
-    if (!ImageCache.hasWidthParam(url)) {
-      return ImageCache.resolve(url);
     }
     return ImageCache.resolve(url, false, 'o_');
   }
@@ -693,15 +689,7 @@ export class ImageCache {
     if (!url || (!url.startsWith('http://') && !url.startsWith('https://'))) {
       return null;
     }
-    if (!ImageCache.hasWidthParam(url)) {
-      return ImageCache.getVerifiedCachedPath(url);
-    }
     return ImageCache.getCachedPath(url, 'o_');
-  }
-
-  /** URL 是否带 CDN 宽度参数（w%3D400 / w=580 两形态）；无参数 = 本身就是原图 */
-  private static hasWidthParam(url: string): boolean {
-    return /w(?:%3D|=)\d+/i.test(url);
   }
 
   /**
@@ -711,7 +699,7 @@ export class ImageCache {
    * 已在缓存的跳过；失败静默（resolve 内部自会处理占位识别与镜像候选）。
    * priority：并发闸门优先级（P3 点击即拉传 1 插队；后台预热默认 0）。调用点零改动兼容。
    */
-  static warmImages(urls: string[], cap: number = IMAGE_WARM_MAX, priority: number = 0): void {
+  static warmImages(urls: string[], cap: number = IMAGE_WARM_MAX, priority: number = 0, ns: string = ''): void {
     let warmed: number = 0;
     for (const u of urls) {
       if (warmed >= cap) {
@@ -720,7 +708,7 @@ export class ImageCache {
       if (!u || u.length === 0) {
         continue;
       }
-      if (ImageCache.getCachedPath(u) !== null) {
+      if (ImageCache.getCachedPath(u, ns) !== null) {
         continue; // 已在缓存，无需预热
       }
       warmed++;
@@ -730,7 +718,7 @@ export class ImageCache {
           return; // 排队期间被取消（如帖子退页）：放弃，未占槽不 release
         }
         try {
-          await ImageCache.resolve(u);
+          await ImageCache.resolve(u, false, ns);
         } catch (e) {
           /* 静默：预热失败不影响任何显示路径 */
         } finally {
