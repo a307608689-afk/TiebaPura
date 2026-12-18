@@ -1,6 +1,6 @@
 # TiebaPura 隐私政策
 
-> **状态**：📖 参考 · 隐私政策正文，勿改路径 · 最后更新：2026-12-07 · 归属：`05-release/` · 索引：[docs/README.md](../README.md)
+> **状态**：📖 参考 · 隐私政策正文，勿改路径 · 最后更新：2026-12-18 · 归属：`05-release/` · 索引：[docs/README.md](../README.md)
 
 **生效日期：2026 年 9 月 11 日**
 **最后更新：2026 年 12 月 7 日**
@@ -53,6 +53,20 @@ TiebaPura（以下简称"本应用"）由个人开发者 a307608689-afk（以下
 **特别说明**：保存图片到相册通过 HarmonyOS `SaveButton` 安全控件实现，**不申请 `WRITE_IMAGEVIDEO` 永久写相册权限**，您每次点击"保存"时会单独触发系统授权。
 
 **关于通知**：本应用不申请任何通知类权限。仅在您**主动点按"一键签到 / 后台签到"**时，才会申请开启系统通知开关，用于在签到完成后向您反馈结果。该开关属于系统级用户授权，您可随时在系统"设置 → 应用 → TiebaPura → 通知"中关闭；关闭后仅收不到签到结果提醒，不影响签到本身及其他任何功能。本应用不会利用通知发送广告、营销或推广内容，也不会进行与服务无关的定时推送。
+
+### 1.4 Android 端权限说明（TiebaPura-Android）
+
+Android 端（[TiebaPura-Android](https://github.com/a307608689-afk/TiebaPura-Android)）仅申请以下系统权限，且全部用于实现核心功能：
+
+| 权限名称 | 用途 | 申请时机 |
+| --- | --- | --- |
+| `android.permission.INTERNET`（网络访问） | 访问百度贴吧接口、加载图片与头像 | 安装时声明 |
+| `android.permission.ACCESS_NETWORK_STATE`（网络状态） | 读取当前网络类型（Wi-Fi / 移动数据），用于「仅 Wi-Fi 同步」门禁判断（仅读取网络类型，不涉及位置与流量内容） | 安装时声明，启动与网络变化时读取 |
+| `android.permission.FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_DATA_SYNC`（前台服务） | 保证「一键签到」后台任务在执行期间不被中断 | 安装时声明，任务运行期间启用 |
+| `android.permission.POST_NOTIFICATIONS`（通知） | 签到完成结果提醒 | 仅在您主动点按「一键签到 / 后台签到」时申请，可随时在系统设置中关闭 |
+| `android.permission.WRITE_EXTERNAL_STORAGE`（旧版存储，maxSdkVersion 28） | 仅 Android 8~9 上保存图片到相册所需 | Android 10+ 分区存储下无需该权限 |
+
+除上述权限外，Android 端不申请通讯录、位置、相机、麦克风、短信、电话等任何其他权限。保存图片通过系统相册接口（MediaStore / Photo Picker）实现，不申请永久写相册权限。登录 Cookie 与云盘（WebDAV）凭据均通过 Android `EncryptedSharedPreferences` 加密存储。
 
 ---
 
@@ -130,7 +144,7 @@ TiebaPura（以下简称"本应用"）由个人开发者 a307608689-afk（以下
 ## 六、第三方服务
 <a id="privacy-7"></a>
 
-本应用涉及的第三方服务仅为百度贴吧（tieba.baidu.com）官方公开接口，**不嵌入任何其他第三方 SDK**。百度贴吧作为接口提供方，其自身的隐私实践（包括日志记录、行为分析、数据共享等）由百度公司管理。
+本应用涉及的第三方服务仅为百度贴吧（tieba.baidu.com）官方公开接口，**不嵌入任何其他第三方 SDK**。此外，Android 端「收藏与表情同步」支持用户**自行配置的 WebDAV 网盘**（如坚果云）：仅在你主动开启同步并填写自己的网盘地址与凭据后，应用才会按该配置直连你的网盘，凭据加密保存在本机、不经过任何第三方转接。百度贴吧作为接口提供方，其自身的隐私实践（包括日志记录、行为分析、数据共享等）由百度公司管理。
 
 ---
 
@@ -190,3 +204,4 @@ TiebaPura（以下简称"本应用"）由个人开发者 a307608689-afk（以下
 | 服务名称 | 用途 | 隐私政策链接 |
 | --- | --- | --- |
 | 百度贴吧（tieba.baidu.com） | 提供贴吧公开内容的浏览、检索、签到、收藏、发帖等接口 | <https://www.baidu.com/duty/yinsiquan.html> |
+| 用户自行配置的 WebDAV 网盘（如坚果云） | Android 端「收藏与表情云同步」（仅用户主动开启并填写自己的网盘配置后启用） | 以所选网盘服务商公布的隐私政策为准 |

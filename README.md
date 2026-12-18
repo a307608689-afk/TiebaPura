@@ -6,6 +6,8 @@
 
 **当前版本：`v2.0.3`** · 2026-12-13
 
+> **平台版本**：HarmonyOS 端 = 本仓库（ArkTS / ArkUI） · Android 端 = [TiebaPura-Android](https://github.com/a307608689-afk/TiebaPura-Android)（Kotlin / Jetpack Compose，同 GPL-3.0）
+
 > **⚠️ 非官方声明**
 >
 > 本项目是**第三方非官方开源项目**，**与百度公司及其关联企业无任何关系**，未获得百度在授权、
@@ -251,6 +253,7 @@ Copyright (C) 2026  a307608689-afk
 | [TiebaLite](https://github.com/min09577/TiebaLite) | GPL-3.0 | 贴吧接口路径、Protobuf 字段模型、用户信息页交互范式 |
 | [aiotieba](https://github.com/lumina37/aiotieba) | Unlicense | 接口公共参数、签名算法、请求 / 响应结构对照 |
 | [tbclient.protobuf](https://github.com/n0099/tbclient.protobuf) | 未声明 | Protobuf 消息定义的结构性参照（仅供比对，未复制文件） |
+| [tieba_mobile_emotions](https://github.com/microlong666/tieba_mobile_emotions) | 未声明 | 贴吧黄豆表情的运行时加载源（jsDelivr CDN 引用；素材版权归百度，仅运行时加载、不随包分发） |
 
 同时感谢华为官方能力：ArkUI / HDS 的沉浸光感材质（`systemMaterial`）、
 `SymbolGlyph` 系统符号、悬浮玻璃底栏与安全区适配均基于官方接口实现。
