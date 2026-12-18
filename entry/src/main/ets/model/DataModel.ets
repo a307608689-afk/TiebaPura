@@ -367,6 +367,18 @@ export interface PagedResult<T> {
   list: T[];
   hasMore: boolean;
   page: number;
+  /**
+   * 过滤前的原始条数（目前仅 frs proto 路径写入），用于两处判定：
+   * ① hasMore 口径 —— 广告（field 113）剔除后 kept 可能 <20，不能用 kept 判"还有下一页"；
+   * ② 调用方判"服务端确实给了数据" —— 整页全是广告时 list 为空但 rawCount>0，不应触发降级。
+   */
+  rawCount?: number;
+  /**
+   * 本页因 field 113（广告/直播卡）被剔除的条数（仅 frs proto 路径写入）。
+   * 用途：调用方据此区分"整页全是广告被剔空"（服务端确实给了数据，**不应**降级到 modern JSON，
+   * 否则广告会从无 113 判据的 JSON 路径原样回来）与"服务端异常空响应"（仍应降级）。
+   */
+  adDropped?: number;
 }
 
 // 关注列表分页响应（v1.13：含关注总数，供副标题「共关注 N 个吧友」）

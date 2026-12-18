@@ -435,6 +435,14 @@ export class TiebaProtoDecoder {
     const reader = new ProtoReader(data);
     while (reader.hasNext()) {
       const tag = reader.readTag(); if (tag === null) break;
+      // field 113 = ala_info（信息流广告 / 直播卡）：**只判存在性，不解子消息**。
+      // 离线实测该字段长 7~8KB，若落进下方 readBytes + TextDecoder 分支会白白解码一遍二进制，
+      // 故此处直接 skip（wireType 0/1/2/5 均由 ProtoReader.skip 正确推进游标）。
+      if (tag.fieldNumber === 113) {
+        result.hasAlaInfo = true;
+        reader.skip(tag.wireType);
+        continue;
+      }
       if (tag.wireType === 2) {
         const bytes = reader.readBytes();
         // author：不同 proto 版本字段号不同（17 为旧版，18 为标准版），兼容两者

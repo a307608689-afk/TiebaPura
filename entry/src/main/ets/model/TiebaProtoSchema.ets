@@ -358,6 +358,13 @@ export interface ThreadInfoMessage {
   tabName?: string;
   isDeleted?: number;
   hotNum?: number;
+  /**
+   * field 113（官方 ala_info）是否出现 —— **只判存在性，不解子消息**。
+   * 2026-12-17 离线解包实证（cmd=301001 + _client_version 12.64.1.1，408 条样本）：
+   * 带 113 的 42 条标题全是引流/直播话术，366 条正常帖零命中 → 信息流广告 + 直播卡判据。
+   * 存在即整条剔除（含直播卡，用户口径：不要出现任何直播卡）。
+   */
+  hasAlaInfo?: boolean;
 }
 
 export interface VideoInfoMessage {

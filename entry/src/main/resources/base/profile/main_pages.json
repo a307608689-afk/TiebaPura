@@ -23,6 +23,7 @@
     "pages/SettingsMore",
     "pages/AccountManager",
     "pages/MemeManager",
-    "pages/SyncSettings"
+    "pages/SyncSettings",
+    "pages/OssLicenses"
   ]
 }

@@ -27,6 +27,7 @@ import { picker, fileIo } from '@kit.CoreFileKit';
  * 原「帖子极速开启」开关已于 2026-12-06 随该功能整体移除（feed 预取链路一并删除）。
  * 2026-12-06：新增「新手指引」行——pushUrl 重放首次启动引导页（pages/Onboarding），
  * 走完/跳过由引导页 router.back() 返回本页；重放不重置隐私同意状态。
+ * 2026-12-18：新增「开源致谢」行——pushUrl 打开 pages/OssLicenses（开源引用与致谢页）。
  */
 @Entry
 @Component
@@ -201,6 +202,42 @@ struct SettingsMorePage {
             .onClick(() => {
               this.getUIContext().getRouter().pushUrl({ url: 'pages/Onboarding' }).catch(() => {
                 this.getUIContext().getPromptAction().showToast({ message: '新手指引打开失败，请稍后重试' });
+              });
+            })
+
+          // 「开源致谢」：打开开源引用与致谢页（项目清单 + 协议兼容性说明，2026-12-18）
+          Row({ space: Spacing.md }) {
+            SymbolGlyph($r('sys.symbol.doc'))
+              .fontColor([Theme.brand()])
+              .fontSize(fs(22, this.fontScale))
+
+            Column({ space: 2 }) {
+              Text('开源致谢')
+                .fontSize(fs(16, this.fontScale))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Theme.textPrimary(this.isDark))
+              Text('本应用的开源协议与所参考的开源项目清单，点击项目卡片可在浏览器打开仓库')
+                .fontSize(fs(13, this.fontScale))
+                .fontColor(Theme.textSecondary(this.isDark))
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+              .margin({ left: Spacing.xs })
+
+            SymbolGlyph($r('sys.symbol.chevron_right'))
+              .fontColor([$r('sys.color.icon_secondary')])
+              .fontSize(fs(18, this.fontScale))
+          }
+            .width('100%')
+            .padding({ left: Spacing.lg, right: Spacing.lg, top: Spacing.md, bottom: Spacing.md })
+            .backgroundColor(Theme.bgCard(this.isDark))
+            .borderRadius(Radius.lg)
+            .accessibilityText('开源致谢，查看开源引用与致谢页')
+            .onClick(() => {
+              this.getUIContext().getRouter().pushUrl({ url: 'pages/OssLicenses' }).catch(() => {
+                this.getUIContext().getPromptAction().showToast({ message: '开源致谢页打开失败，请稍后重试' });
               });
             })
 

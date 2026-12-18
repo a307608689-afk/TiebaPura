@@ -39,6 +39,8 @@ import {
   GlobalForumResult, GlobalForumSearchData, GlobalPostResult, GlobalPostSearchData,
   GlobalUserResult, GlobalUserSearchData, ForumSearchData
 } from '../model/DataModel';
+import { DiagBeacon } from '../common/diag/DiagBeacon';
+import { DIAG_CAT_REQ } from '../common/diag/DiagTypes';
 
 /** 拉黑精细化开关：分别控制 禁止私信/禁止关注/禁止互动 */
 export interface BlacklistPermOptions {
@@ -152,6 +154,8 @@ interface ModernThreadRecord {
   create_time?: string;
   last_replyer?: string;
   topic_user_name?: string;
+  /** 推荐流广告标记（首页 c/f/excellent/personalized JSON；==1 即整条剔除，防御性判据） */
+  is_tiebaplus_ad?: string | number;
 }
 
 interface ModernForumInfo {
@@ -1355,8 +1359,12 @@ export class TiebaService {
     } else {
       try {
         const protoResult = await this.requestForumThreadsProto(forumName, page, sortType, isGoodMode, enrichAuthors, goodClassId, isPrefetch);
-        if (protoResult.list.length > 0) {
-          console.info(`[FRS] proto OK kw=${forumName} sort=${sortType} n=${protoResult.list.length} cost=${Date.now() - t0}ms`);
+        // 整页全是广告被剔空（list 空但 adDropped>0）属"服务端确实给了数据"，直接返回空列表，
+        // **不能**落到下方 modern 降级：JSON 路径无 field 113 判据，广告会原样回来且多一次请求。
+        // 服务端异常空响应（list 空且 adDropped=0）仍按原逻辑降级，行为不变。
+        if (protoResult.list.length > 0 || (protoResult.adDropped ?? 0) > 0) {
+          console.info(`[FRS] proto OK kw=${forumName} sort=${sortType} n=${protoResult.list.length} ` +
+            `raw=${protoResult.rawCount ?? 0} ad=${protoResult.adDropped ?? 0} cost=${Date.now() - t0}ms`);
           this.protoFailStreak = 0;
           return protoResult;
         }
@@ -1644,7 +1652,25 @@ export class TiebaService {
       this.cachedGoodClassifyKw = forumName;
       console.info(`[FRS] good_classify kw=${forumName} n=${this.cachedGoodClassify.length}`);
     }
-    const threadList = decoded.data?.threadList ?? [];
+    const rawThreadList: ThreadInfoMessage[] = decoded.data?.threadList ?? [];
+    // 广告/直播卡剔除（field 113 = ala_info，**存在即整条删**；2026-12-17 离线解包实证：
+    // 408 条样本中 42 条带 113 全是引流/直播话术，366 条正常帖零命中）。
+    // 本出口同时服务：吧主页四档 / 热度榜 / 精选分类页 / 吧列表预取 / 首页「仅推荐关注的吧」供给池。
+    const adTids: string[] = [];
+    const threadList: ThreadInfoMessage[] = rawThreadList.filter((item: ThreadInfoMessage): boolean => {
+      if (item.hasAlaInfo === true) {
+        adTids.push(`${item.threadId ?? item.id ?? ''}`);
+        return false;
+      }
+      return true;
+    });
+    const rawCount: number = rawThreadList.length;
+    // 诊断：按页一条汇总（DiagBeacon 环形缓冲标准档 4000 条，逐条打点会被冲掉）；
+    // drop>0 才证明过滤真生效（服务端不下发广告时 drop 恒为 0）。
+    DiagBeacon.event(DIAG_CAT_REQ, 'frs_ad',
+      `kw=${forumName}&sort=${sortType}&page=${page}&raw=${rawCount}&kept=${threadList.length}&drop=${adTids.length}&tids=${adTids.join(',')}`);
+    console.info(`[ADDIAG] kw=${forumName} sort=${sortType} page=${page} raw=${rawCount} ` +
+      `kept=${threadList.length} drop=${adTids.length} tids=${adTids.join(',')}`);
     const userList = decoded.data?.userList ?? [];
     const globalForumAvatar: string = decoded.data?.forum?.avatar ?? '';
     const list: ThreadItem[] = threadList.map((item: ThreadInfoMessage): ThreadItem => {
@@ -1702,19 +1728,24 @@ export class TiebaService {
       };
     }).filter((item) => item.tid.length > 0 && (!isGood || item.isGood === true));
     const pageInfo = decoded.data?.page;
+    // hasMore 用**过滤前**条数判：广告是 rn 名额之外额外插入的（实测第一页 20+2、第二页 13+2），
+    // 剔除后 kept 可能 <20（实测第二页 13），沿用 list.length 会误判"无更多"导致翻页断流。
+    const hasMore: boolean = pageInfo?.hasMore === 1 || rawCount >= 20;
     // proto 列表的 name_show 也可能过期/缺失，与首页一致用 profile 实时昵称校准
     // enrichAuthors=false 时由调用方先渲染再后台校准，不阻塞首屏
     if (list.length > 0) {
       if (enrichAuthors) {
         const enriched: ThreadItem[] = await this.enrichHomeAuthors(list);
-        return { list: enriched, hasMore: pageInfo?.hasMore === 1 || list.length >= 20, page };
+        return { list: enriched, hasMore: hasMore, page, rawCount: rawCount, adDropped: adTids.length };
       }
-      return { list, hasMore: pageInfo?.hasMore === 1 || list.length >= 20, page };
+      return { list, hasMore: hasMore, page, rawCount: rawCount, adDropped: adTids.length };
     }
     return {
       list,
-      hasMore: pageInfo?.hasMore === 1 || list.length >= 20,
+      hasMore: hasMore,
       page,
+      rawCount: rawCount,
+      adDropped: adTids.length,
     };
   }
 
@@ -4320,6 +4351,11 @@ export class TiebaService {
     }
     const list: ThreadItem[] = [];
     for (const item of threadRecords) {
+      // 推荐流广告（防御性判据）：is_tiebaplus_ad == 1 整条剔除。
+      // 本函数同时服务首页推荐流（fetchHomeThreads）与吧主页 proto 降级后的 modern JSON 两条路径。
+      if (Number(item.is_tiebaplus_ad ?? 0) === 1) {
+        continue;
+      }
       const tid: string = `${item.tid ?? item.thread_id ?? item.threadId ?? item.id ?? ''}`.trim();
       if (tid.length === 0) {
         continue;
@@ -6021,7 +6057,7 @@ export class TiebaService {
         const result = await HttpClient.getWithRedirectCookiesSafe(url, initCookie, TiebaService.DESKTOP_UA);
         console.info(`[STOKEN] ${url} → 最终=${result.finalUrl}, Set-Cookie 数=${result.setCookies.length}`);
         if (result.setCookies.length > 0) {
-          console.info(`[STOKEN] Set-Cookie 样本: ${result.setCookies.slice(0, 4).map((c: string): string => c.substring(0, 60)).join(' | ')}`);
+          console.info(`[STOKEN] Set-Cookie 键名: ${result.setCookies.slice(0, 4).map((c: string): string => c.split(';')[0].split('=')[0].trim()).join(', ')}`);
         }
         mergedCookie = this.applySetCookies(mergedCookie, result.setCookies);
         for (const raw of result.setCookies) {
@@ -7556,7 +7592,7 @@ export class TiebaService {
         hilog.info(0x0000, TiebaService.TAG,
           '[收藏A] 变体[%{public}s] data=%{public}s sign=%{public}s stoken=%{public}s tbs=%{public}s cuid=%{public}s',
           v.label, v.data, formA.sign, stoken.length > 0 ? `***(${stoken.length})` : 'EMPTY',
-          tbs.length > 0 ? `${tbs.substring(0, 8)}...(${tbs.length})` : 'EMPTY', cuid);
+          tbs.length > 0 ? `***(${tbs.length})` : 'EMPTY', cuid);
         let respA = '';
         try {
           respA = await HttpClient.postForm('https://tiebac.baidu.com/c/c/post/addstore', formA,
@@ -7646,7 +7682,7 @@ export class TiebaService {
     }
 
     const webErrInfo: string = this.extractWebWriteError(webResp) || '服务端无明确返回';
-    console.error(`[收藏失败] web端点错误: ${webErrInfo}, STOKEN可用: ${stoken.length > 0}, BDUSS前16位: ${bduss.substring(0, 16)}`);
+    console.error(`[收藏失败] web端点错误: ${webErrInfo}, STOKEN可用: ${stoken.length > 0}, BDUSS长度: ${bduss.length}`);
     if (stoken.length === 0) {
       throw new Error(`云端收藏失败：${webErrInfo.substring(0, 80)}。登录态缺少 STOKEN，请到"我的"页面重新登录后重试`);
     }
@@ -7872,7 +7908,9 @@ export class TiebaService {
       const payload = JSON.parse(resp) as Record<string, Object>;
       const tbs: string = this.readString(payload, ['tbs']);
       const isLogin: number = this.readNumber(payload, ['is_login']);
-      console.info(`[webTbs] cookie=${cookie.substring(0, 30)}... tbs=${tbs.substring(0, 8)}... is_login=${isLogin}`);
+      // 只打键名与长度：Cookie / tbs 均为凭据，不进日志（明文或片段都不打）
+      const cookieKeys: string = cookie.split(';').map((p: string): string => p.trim().split('=')[0]).join(',');
+      console.info(`[webTbs] cookieKeys=${cookieKeys} len=${cookie.length} tbsLen=${tbs.length} is_login=${isLogin}`);
       if (tbs.length > 0 && isLogin === 1) {
         this.webTbsCache = tbs;
         this.webTbsAt = Date.now();
@@ -7911,7 +7949,7 @@ export class TiebaService {
       if (!cookie.includes('BDUSS=')) {
         continue;
       }
-      console.info(`[webTbs] 探测方案 ${i + 1}/${variants.length}: ${cookie.substring(0, 40)}...`);
+      console.info(`[webTbs] 探测方案 ${i + 1}/${variants.length}: keys=${cookie.split(';').map((p: string): string => p.trim().split('=')[0]).join(',')} len=${cookie.length}`);
       const tbs = await this.tryFetchWebTbsWithCookie(cookie);
       if (tbs.length > 0) {
         return tbs;

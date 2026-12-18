@@ -984,8 +984,8 @@ struct SyncSettings {
     const account: string = (await cm.get(CACHE_KEY.SYNC_ACCOUNT)) ?? '';
     const password: string = (await cm.get(CACHE_KEY.SYNC_APP_PASSWORD)) ?? '';
     // 诊断：值行显示「未设置」却过了前置检查的矛盾抓因（只打长度，不打明文）
-    hilog.info(0x0000, 'SyncPage', 'testConn accountLen=%{public}d passwordLen=%{public}d uiAccount=[%{public}s] uiPwdSet=%{public}s',
-      account.length, password.length, this.syncAccount, this.syncPasswordSet ? '1' : '0');
+    hilog.info(0x0000, 'SyncPage', 'testConn accountLen=%{public}d passwordLen=%{public}d uiAccountLen=%{public}d uiPwdSet=%{public}s',
+      account.length, password.length, this.syncAccount.length, this.syncPasswordSet ? '1' : '0');
     if (account.length === 0 || password.length === 0) {
       ToastUtil.show(this.getUIContext(), '请先配置坚果云账号与应用密码', ToastType.Info);
       return;

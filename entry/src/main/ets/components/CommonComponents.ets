@@ -1071,8 +1071,9 @@ export struct ThreadCard {
    * 2026-09-20 宫格秒加载：多图宫格显示 URL 三级解析（单图分支不用，保持 bigPic 直连）。
    * ① 本地缓存 file://（HASH 归一真图，全尺寸解码——autoResize 真机实测对百分比尺寸本地图解码失败已回退）；
    * ② 官方 srcPic 缩略图（首页 feed media.srcPic，几十 KB 级直连秒出，原版贴吧 App 同源）；
-   * ③ 原图 bigPic（960 宽变体）——srcPic 缺失 / 已标记加载失败时回退。
+   * ③ bigPic 的 360 档（toThumbUrl）——srcPic 缺失 / 已标记加载失败时回退。
    * 闸门下载落地后 cachedImageMap 命中即自动升级高清本地图；布局/尺寸/占位检测零改动。
+   * 2026-12-17（起步档对齐）：③ 由 960 改为 360，与本地 g_ 档同档（见 gridNetworkUrl 注释）。
    */
   private gridDisplayUrl(img: string, idx: number): string {
     const cached: string | undefined = this.cachedImageMap[img];
@@ -1091,7 +1092,7 @@ export struct ThreadCard {
       }
     }
     this.shineNoteSrc(img, idx, 'B');
-    return img;
+    return ImageCache.toThumbUrl(img);
   }
 
   /**
@@ -1114,9 +1115,11 @@ export struct ThreadCard {
   }
 
   /**
-   * 2026-12-05 换源防闪（双层结构底层）：宫格网络直连源（srcPic 优先、失败回退原图 bigPic）。
+   * 2026-12-05 换源防闪（双层结构底层）：宫格网络直连源（srcPic 优先、失败回退 bigPic 档）。
    * 与 gridDisplayUrl 的唯一区别 = 不看 cachedImageMap —— 底层始终挂网络源，
    * 本地层（顶层）挂载/完成都不会改动它，换源过程零节点重建、零空白帧。
+   * 2026-12-17（起步档对齐）：回退源由 bigPic（960，实测均值 207KB）改为 toThumbUrl 的 360 档，
+   * 与顶层本地 g_ 360 同档 —— 起步流量与解码成本下降、换源不再「由清变糊」，最终清晰度不变。
    */
   private gridNetworkUrl(img: string, idx: number): string {
     if (this.gridThumbFallbacks[img] !== true) {
@@ -1128,7 +1131,7 @@ export struct ThreadCard {
         }
       }
     }
-    return img;
+    return ImageCache.toThumbUrl(img);
   }
 
   /** 2026-12-05 换源防闪：本地图（顶层）完成上屏 → 记录并移除底层直连层（释放其解码内存） */
