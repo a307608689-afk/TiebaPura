@@ -6,7 +6,10 @@
 
 **当前版本：`v2.0.3`** · 2026-12-13
 
-> **平台版本**：HarmonyOS 端 = 本仓库（ArkTS / ArkUI） · Android 端 = [TiebaPura-Android](https://github.com/a307608689-afk/TiebaPura-Android)（Kotlin / Jetpack Compose，同 GPL-3.0）
+| 平台 | 仓库 | 技术栈 |
+|---|---|---|
+| HarmonyOS 端（本仓库） | 本仓库 | ArkTS / ArkUI |
+| Android 端 | [TiebaPura-Android](https://github.com/a307608689-afk/TiebaPura-Android) | Kotlin / Jetpack Compose |
 
 > **⚠️ 非官方声明**
 >
