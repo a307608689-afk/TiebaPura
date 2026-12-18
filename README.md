@@ -4,7 +4,7 @@
 [![Platform](https://img.shields.io/badge/Platform-HarmonyOS%207%20%2F%20API%2026-000000.svg)](#)
 [![Language](https://img.shields.io/badge/Language-ArkTS%20%2F%20ArkUI-3178C6.svg)](#)
 
-**当前版本：`v2.0.3`** · 2026-12-13
+**当前版本：`v2.0.4`** · 2026-12-18
 
 | 平台 | 仓库 | 技术栈 |
 |---|---|---|
