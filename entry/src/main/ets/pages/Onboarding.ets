@@ -19,8 +19,9 @@
 import { curves, display, window } from '@kit.ArkUI';
 import { common, ConfigurationConstant, Want } from '@kit.AbilityKit';
 import {
-  Theme, Spacing, Radius, isDarkMode, initDarkMode, setDarkMode as applyAppDarkMode,
-  syncDarkFromConfig, resetConfigurationToFollowSystem, ImmBlur, ImmMaterial, MaterialManager, fs
+  Theme, Spacing, Radius, Breakpoint, Content, isWideFormDevice, isDarkMode, initDarkMode,
+  setDarkMode as applyAppDarkMode, syncDarkFromConfig, resetConfigurationToFollowSystem,
+  ImmBlur, ImmMaterial, MaterialManager, fs
 } from '../common/Theme';
 import { CACHE_KEY, PRIVACY_POLICY_VERSION, PRIVACY_POLICY_URL } from '../common/Constants';
 import { CacheManager } from '../cache/CacheManager';
@@ -96,6 +97,14 @@ struct Onboarding {
   @State currentHeight: number = 800;
   /** 底部安全区（vp）：三源取最大（手势 / 三键 / 混合导航），全屏布局下底栏避让用 */
   @State bottomSafe: number = 0;
+  /** 大屏形态（平板 / 2in1 / 折叠 / 阔直屏）—— 形态闸门与宽度闸门双条件判横屏多列 */
+  private wideForm: boolean = isWideFormDevice();
+  /** 标题带高度（vp）：竖屏 108 原值；横屏矮窗压到 96 省高度 */
+  @State titleH: number = ONB_TITLE_H;
+  /** 隐私弹窗正文滚动区最大高度（vp）：随窗口尺寸实时更新（横屏矮窗防溢出屏幕顶部） */
+  @State dialogScrollH: number = 420;
+  /** 步骤内容滚动器（横竖切换时回顶，防停留在半截滚动位） */
+  private bodyScroller: Scroller = new Scroller();
 
   // ===== F1 双槽过场态（Index.switchTab 同构）=====
   @State stepIndex: number = 0;
@@ -147,9 +156,12 @@ struct Onboarding {
       const d = display.getDefaultDisplaySync();
       this.currentWidth = this.getUIContext().px2vp(d.width);
       this.currentHeight = this.getUIContext().px2vp(d.height);
+      this.titleH = this.computeTitleH();
+      this.dialogScrollH = this.computeDialogScrollH();
     } catch (e) {
       // 窗口未 attach：onAreaChange 兜底
     }
+    this.wideForm = isWideFormDevice();
     // Manager 前置 init（幂等）：引导页排在 Index 之前，必须自己恢复持久化值再读写，
     // 防「预填缺省值」与「写入被异步恢复覆盖」两个时序坑
     try {
@@ -223,9 +235,62 @@ struct Onboarding {
 
   // ===== 几何 =====
 
-  /** 主体卡宽度：宽屏 400 封顶居中，窄屏屏宽 − 32（规范内容页边距 16 口径） */
+  // ===== 几何（平板 / 横屏适配：手机竖屏逐像素原值不变）=====
+
+  /** 大屏横屏：形态闸门（isWideFormDevice）+ 窗口宽 ≥ sm(600) + 宽 > 高（不用宽度阈值，防手机横屏误判） */
+  private isWideLandscape(): boolean {
+    return this.wideForm && this.currentWidth >= Breakpoint.sm && this.currentWidth > this.currentHeight;
+  }
+
+  /** 横屏三栏档（≥ md 840）：个性化设置三卡并排 / 内容与阅读左右两栏 */
+  private isWideThreeCol(): boolean {
+    return this.isWideLandscape() && this.currentWidth >= Breakpoint.md;
+  }
+
+  /** 窄窗下限：防分屏 / 自由多窗时卡片超宽溢出窗口（最小 200） */
+  private windowFloor(): number {
+    return Math.max(200, this.currentWidth - 32);
+  }
+
+  /** 主体卡宽度：手机竖屏 / 平板竖屏原值（400 封顶居中或屏宽 − 32）；
+   *  大屏横屏放宽到 Content.maxWidth(1000) 封顶居中（左右边距 ≈ (窗宽 − 内容宽)/2，≥ 32） */
   private cardW(): number {
-    return Math.min(400, Math.max(this.currentWidth - 32, 260));
+    if (this.isWideLandscape()) {
+      return Math.min(Content.maxWidth, Math.max(this.currentWidth - 64, 260));
+    }
+    return Math.min(400, this.windowFloor());
+  }
+
+  /** 底部按钮壳宽：多列横屏不跟内容拉成 1000（480 封顶，与宿主底栏 / 大折叠弹窗口径）；
+   *  手机 / 竖屏 = cardW 原值 */
+  private barW(): number {
+    if (this.isWideLandscape()) {
+      return Math.min(480, Math.max(this.currentWidth - 64, 260));
+    }
+    return Math.min(400, this.windowFloor());
+  }
+
+  /** 横屏光斑尺寸（按内容宽缩放，防偏左） */
+  private blobMainSize(): number {
+    return this.isWideLandscape() ? 420 : 300;
+  }
+
+  private blobSubSize(): number {
+    return this.isWideLandscape() ? 320 : 240;
+  }
+
+  /** 横屏顶部标题带高度：矮窗压到 96 省出内容高度（仍容得下标题 20 + 副题 13 + 顶部 44）；竖屏 108 原值 */
+  private computeTitleH(): number {
+    return this.isWideLandscape() ? 96 : ONB_TITLE_H;
+  }
+
+  /** 隐私弹窗正文滚动区最大高度（vp）：竖屏 / 手机原值 420；横屏矮窗按可用高度收敛
+   *  （底部距底 110 + 弹窗标题/日期/按钮/内边距约占 190），防溢出屏幕顶部 */
+  private computeDialogScrollH(): number {
+    if (this.currentWidth > this.currentHeight) {
+      return Math.max(160, Math.min(420, this.currentHeight - 300));
+    }
+    return 420;
   }
 
   /** 滚动内容底部留白 = 底栏浮层高（圆点 6 + 间距 16 + 壳 56）+ 安全区避让 + 呼吸；
@@ -451,6 +516,7 @@ struct Onboarding {
     builder: PrivacyFullDialog({
       isDark: $isDark,
       fontScale: $fontScale,
+      maxScrollH: this.dialogScrollH,
       onOpenOnline: (): void => {
         this.openPrivacyPolicy();
       }
@@ -482,8 +548,13 @@ struct Onboarding {
         // 装饰光斑层（页面 body 元素的 manualGlass 兜底玻璃需要「可模糊的内容」——
         // 两团品牌色径向光斑垫在底色上，主体卡与底部玻璃压在其上磨砂透光感成立）
         Column() {
-          this.onbBlob(300, (this.currentWidth - 300) / 2, 110, this.isDark ? '#2E3173FF' : '#1F3173FF')
-          this.onbBlob(240, -60, this.currentHeight - 430, this.isDark ? '#243173FF' : '#1A3173FF')
+          this.onbBlob(this.blobMainSize(),
+            this.isWideLandscape() ? this.currentWidth - this.blobMainSize() - 40 : (this.currentWidth - 300) / 2,
+            this.isWideLandscape() ? 70 : 110, this.isDark ? '#2E3173FF' : '#1F3173FF')
+          this.onbBlob(this.blobSubSize(),
+            this.isWideLandscape() ? 48 : -60,
+            this.isWideLandscape() ? this.currentHeight - 340 : this.currentHeight - 430,
+            this.isDark ? '#243173FF' : '#1A3173FF')
         }
           .width('100%')
           .height('100%')
@@ -497,7 +568,7 @@ struct Onboarding {
                 this.stepContent(this.prevStep, false)
               }
                 .width('100%')
-                .padding({ top: ONB_TITLE_H + 8, bottom: this.chromePad() })
+                .padding({ top: this.titleH + 8, bottom: this.chromePad() })
             }
               .width('100%')
               .height('100%')
@@ -509,12 +580,12 @@ struct Onboarding {
               .hitTestBehavior(HitTestMode.None)
               .zIndex(0)
           }
-          Scroll() {
+          Scroll(this.bodyScroller) {
             Column() {
               this.currentStepContent(true)
             }
               .width('100%')
-              .padding({ top: ONB_TITLE_H + 8, bottom: this.chromePad() })
+              .padding({ top: this.titleH + 8, bottom: this.chromePad() })
           }
             .width('100%')
             .height('100%')
@@ -562,7 +633,7 @@ struct Onboarding {
               .barBackgroundColor(Color.Transparent)
               .barBackgroundBlurStyle(BlurStyle.NONE)
               .backgroundColor(Color.Transparent)
-              .width(this.cardW())
+              .width(this.barW())
               .height(ONB_BAR_SHELL_H)
           }
             .width('100%')
@@ -579,13 +650,34 @@ struct Onboarding {
         .backgroundColor(Theme.bg(this.isDark))
         .onAreaChange((_old: Area, nv: Area) => {
           // 窗口尺寸实时兜底（旋转 / 小窗拖拽）；Area.width/height 是 Length，取数值口径
-          this.currentWidth = Number(nv.width);
-          this.currentHeight = Number(nv.height);
+          const nw: number = Number(nv.width);
+          const nh: number = Number(nv.height);
+          const wasWide: boolean = this.isWideLandscape();
+          this.currentWidth = nw;
+          this.currentHeight = nh;
+          const nowTitleH: number = this.computeTitleH();
+          if (nowTitleH !== this.titleH) {
+            this.titleH = nowTitleH;
+          }
+          const nowDlgH: number = this.computeDialogScrollH();
+          if (nowDlgH !== this.dialogScrollH) {
+            this.dialogScrollH = nowDlgH;
+          }
+          // 旋转改变档位：滚动位置回顶（防停在半截滚动位）+ 底部安全区重算（横竖屏手势条位置不同）
+          const nowWide: boolean = this.isWideLandscape();
+          if (nowWide !== wasWide) {
+            try {
+              this.bodyScroller.scrollTo({ xOffset: 0, yOffset: 0, animation: false });
+            } catch (e) {
+              // 滚动器未就绪时忽略
+            }
+            this.initBottomSafe();
+          }
         })
     }
       .title({ builder: (): void => {
         this.onbTitleBar()
-      }, height: ONB_TITLE_H }, { barStyle: BarStyle.STACK, backgroundColor: Color.Transparent })
+      }, height: this.titleH }, { barStyle: BarStyle.STACK, backgroundColor: Color.Transparent })
       .mode(NavigationMode.Stack)
       .hideTitleBar(false)
       .hideBackButton(true)
@@ -636,42 +728,49 @@ struct Onboarding {
     }
   }
 
-  /** Navigation title 槽：左侧步骤标题+副题，右上角「跳过」玻璃胶囊（第 2~4 页；第 1 页无跳过） */
+  /** Navigation title 槽：左侧步骤标题+副题，右上角「跳过」玻璃胶囊（第 2~4 页；第 1 页无跳过）。
+   *  外层居中容器 + 内层与主体卡同宽（cardW）→ 标题左缘 / 跳过右缘与卡片左右缘对齐；
+   *  手机竖屏 cardW = 屏宽 − 32，与改动前左右 16vp 内距逐像素等价 */
   @Builder
   onbTitleBar() {
-    Row({ space: Spacing.md }) {
-      Column({ space: 2 }) {
-        Text(this.stepTitle())
-          .fontSize(fs(20, this.fontScale))
-          .fontWeight(FontWeight.Bold)
-          .fontColor(Theme.textPrimary(this.isDark))
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(this.stepSubtitle())
-          .fontSize(fs(13, this.fontScale))
-          .fontColor(Theme.textSecondary(this.isDark))
-          .maxLines(1)
-          .textOverflow({ overflow: TextOverflow.Ellipsis })
-      }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
+    Row() {
+      Row({ space: Spacing.md }) {
+        Column({ space: 2 }) {
+          Text(this.stepTitle())
+            .fontSize(fs(20, this.fontScale))
+            .fontWeight(FontWeight.Bold)
+            .fontColor(Theme.textPrimary(this.isDark))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Text(this.stepSubtitle())
+            .fontSize(fs(13, this.fontScale))
+            .fontColor(Theme.textSecondary(this.isDark))
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
 
-      if (this.stepIndex >= 1) {
-        OnbCapsuleBtn({
-          label: '跳过',
-          primary: false,
-          dark: this.isDark,
-          fontScale: this.fontScale,
-          minW: 64,
-          onAction: (): void => {
-            this.finishToMain();
-          }
-        })
+        if (this.stepIndex >= 1) {
+          OnbCapsuleBtn({
+            label: '跳过',
+            primary: false,
+            dark: this.isDark,
+            fontScale: this.fontScale,
+            minW: 64,
+            onAction: (): void => {
+              this.finishToMain();
+            }
+          })
+        }
       }
+        .width(this.cardW())
+        .height(this.titleH)
+        .padding({ top: 44 })
     }
       .width('100%')
-      .height(ONB_TITLE_H)
-      .padding({ left: Spacing.lg, right: Spacing.lg, top: 44 })
+      .height(this.titleH)
+      .justifyContent(FlexAlign.Center)
   }
 
   // ===== 步骤分发 =====
@@ -716,83 +815,117 @@ struct Onboarding {
       cardWidth: this.cardW(),
       fx: this.appearFx(110, anim)
     }) {
-      // intro（开发者 ID 弱化为 tertiary，句子更干净）
-      Text() {
-        Span('本应用是第三方非官方百度贴吧客户端，由个人开发者 ')
-        Span('a307608689-afk')
-          .fontColor(Theme.textTertiary(this.isDark))
-        Span(' 独立开发，与百度公司无任何关联。')
+      if (this.isWideLandscape()) {
+        // 横屏双栏：左 = intro + 脚注说明（窄栏控行宽），右 = 隐私要点白卡（5 条 + 链接整行）
+        Row({ space: 20 }) {
+          Column() {
+            this.privacyIntro(anim)
+            this.privacyFootnotes(anim)
+          }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+          Column() {
+            this.privacyPoints(anim)
+          }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+        }
+          .width('100%')
+          .alignItems(VerticalAlign.Top)
+      } else {
+        this.privacyIntro(anim)
+        this.privacyPoints(anim)
+        this.privacyFootnotes(anim)
       }
+    }
+  }
+
+  /** 隐私页 intro 段（开发者声明） */
+  @Builder
+  privacyIntro(anim: boolean) {
+    Text() {
+      Span('本应用是第三方非官方百度贴吧客户端，由个人开发者 ')
+      Span('a307608689-afk')
+        .fontColor(Theme.textTertiary(this.isDark))
+      Span(' 独立开发，与百度公司无任何关联。')
+    }
+      .fontSize(fs(14, this.fontScale))
+      .fontColor(Theme.textSecondary(this.isDark))
+      .lineHeight(fs(22, this.fontScale))
+      .width('100%')
+      .textAlign(TextAlign.Start)
+      .transition(this.appearFx(55, anim))
+  }
+
+  /** 隐私页要点白卡（与 2/3/4 页区块同语言：bgCard + 圆角 16 + 0.5 描边提层次） */
+  @Builder
+  privacyPoints(anim: boolean) {
+    Column({ space: 14 }) {
+      Text('为向您提供服务，我们会：')
         .fontSize(fs(14, this.fontScale))
         .fontColor(Theme.textSecondary(this.isDark))
         .lineHeight(fs(22, this.fontScale))
         .width('100%')
         .textAlign(TextAlign.Start)
-        .transition(this.appearFx(55, anim))
 
-      // 要点白卡（与 2/3/4 页区块同语言：bgCard + 圆角 16 + 0.5 描边提层次）
-      Column({ space: 14 }) {
-        Text('为向您提供服务，我们会：')
+      this.bulletRow('仅在您的设备本地保存登录态、收藏、浏览历史等数据，不上传至我们控制的服务器；', 170, anim)
+      this.bulletRow('为实现贴吧内容的浏览与检索，必要的请求参数会发送至百度贴吧官方接口；', 200, anim)
+      this.bulletRow('不申请通讯录、位置、相册、麦克风等与功能无关的任何权限；', 230, anim)
+      this.bulletRow('不含任何第三方广告、统计或推送 SDK；', 260, anim)
+      this.bulletRow('不进行用户画像与个性化推荐。', 290, anim)
+
+      Divider()
+        .color(Theme.divider(this.isDark))
+        .strokeWidth(0.5)
+        .margin({ top: 2, bottom: 2 })
+
+      // 链接整行入口（左文字 + 右箭头，整行可点；左对齐）
+      Row({ space: Spacing.sm }) {
+        Text('查看完整《隐私政策》')
           .fontSize(fs(14, this.fontScale))
-          .fontColor(Theme.textSecondary(this.isDark))
-          .lineHeight(fs(22, this.fontScale))
-          .width('100%')
-          .textAlign(TextAlign.Start)
-
-        this.bulletRow('仅在您的设备本地保存登录态、收藏、浏览历史等数据，不上传至我们控制的服务器；', 170, anim)
-        this.bulletRow('为实现贴吧内容的浏览与检索，必要的请求参数会发送至百度贴吧官方接口；', 200, anim)
-        this.bulletRow('不申请通讯录、位置、相册、麦克风等与功能无关的任何权限；', 230, anim)
-        this.bulletRow('不含任何第三方广告、统计或推送 SDK；', 260, anim)
-        this.bulletRow('不进行用户画像与个性化推荐。', 290, anim)
-
-        Divider()
-          .color(Theme.divider(this.isDark))
-          .strokeWidth(0.5)
-          .margin({ top: 2, bottom: 2 })
-
-        // 链接整行入口（左文字 + 右箭头，整行可点；左对齐）
-        Row({ space: Spacing.sm }) {
-          Text('查看完整《隐私政策》')
-            .fontSize(fs(14, this.fontScale))
-            .fontColor(Theme.brand())
-            .layoutWeight(1)
-          SymbolGlyph($r('sys.symbol.chevron_right'))
-            .fontColor([Theme.textTertiary(this.isDark)])
-            .fontSize(fs(16, this.fontScale))
-        }
-          .width('100%')
-          .padding({ top: 2, bottom: 2 })
-          .onClick(() => {
-            this.openPrivacyFull();
-          })
+          .fontColor(Theme.brand())
+          .layoutWeight(1)
+        SymbolGlyph($r('sys.symbol.chevron_right'))
+          .fontColor([Theme.textTertiary(this.isDark)])
+          .fontSize(fs(16, this.fontScale))
       }
         .width('100%')
-        .alignItems(HorizontalAlign.Start)
-        .padding(20)
-        .backgroundColor(Theme.bgCard(this.isDark))
-        .borderRadius(16)
-        .border({ width: 0.5, color: Theme.divider(this.isDark) })
-        .margin({ top: Spacing.md })
-        .transition(this.appearFx(120, anim))
-
-      Text('点击「同意并继续」表示您已阅读并同意上述政策；若不同意，您将无法使用本应用。')
-        .fontSize(fs(12, this.fontScale))
-        .fontColor(Theme.textTertiary(this.isDark))
-        .lineHeight(fs(20, this.fontScale))
-        .width('100%')
-        .textAlign(TextAlign.Start)
-        .margin({ top: 14 })
-        .transition(this.appearFx(170, anim))
-
-      Text(`生效日期 / 最后更新：2026 年 9 月 11 日 · 政策版本 v${PRIVACY_POLICY_VERSION}`)
-        .fontSize(fs(11, this.fontScale))
-        .fontColor(Theme.textTertiary(this.isDark))
-        .lineHeight(fs(18, this.fontScale))
-        .width('100%')
-        .textAlign(TextAlign.Start)
-        .margin({ top: 6 })
-        .transition(this.appearFx(210, anim))
+        .padding({ top: 2, bottom: 2 })
+        .onClick(() => {
+          this.openPrivacyFull();
+        })
     }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+      .padding(20)
+      .backgroundColor(Theme.bgCard(this.isDark))
+      .borderRadius(16)
+      .border({ width: 0.5, color: Theme.divider(this.isDark) })
+      .margin({ top: Spacing.md })
+      .transition(this.appearFx(120, anim))
+  }
+
+  /** 隐私页脚注（同意语义说明 + 生效日期/版本） */
+  @Builder
+  privacyFootnotes(anim: boolean) {
+    Text('点击「同意并继续」表示您已阅读并同意上述政策；若不同意，您将无法使用本应用。')
+      .fontSize(fs(12, this.fontScale))
+      .fontColor(Theme.textTertiary(this.isDark))
+      .lineHeight(fs(20, this.fontScale))
+      .width('100%')
+      .textAlign(TextAlign.Start)
+      .margin({ top: 14 })
+      .transition(this.appearFx(170, anim))
+
+    Text(`生效日期 / 最后更新：2026 年 9 月 11 日 · 政策版本 v${PRIVACY_POLICY_VERSION}`)
+      .fontSize(fs(11, this.fontScale))
+      .fontColor(Theme.textTertiary(this.isDark))
+      .lineHeight(fs(18, this.fontScale))
+      .width('100%')
+      .textAlign(TextAlign.Start)
+      .margin({ top: 6 })
+      .transition(this.appearFx(210, anim))
   }
 
   /** 要点条目（品牌小圆点 + 独立段落：条距 14、行高 22，列表松散工整） */
@@ -826,20 +959,61 @@ struct Onboarding {
       cardWidth: this.cardW(),
       fx: this.appearFx(110, anim)
     }) {
-      Column({ space: Spacing.md }) {
-        // 段一 · 软件特点
-        this.featureRow($r('sys.symbol.sun_max_fill'), '沉浸光感界面', '官方级磨砂玻璃质感', 0, 100, anim)
-        this.featureRow($r('sys.symbol.paperplane'), '看帖更快', '预取与图片加速', 1, 140, anim)
-        this.featureRow($r('sys.symbol.grid'), '全形态适配', '手机、平板、折叠屏', 2, 180, anim)
+      if (this.isWideLandscape()) {
+        // 横屏 2 列网格（2 + 2 + 1）：单卡宽度收敛 ~490，整块一屏放下
+        Column({ space: Spacing.md }) {
+          Row({ space: Spacing.md }) {
+            Column() {
+              this.featureRow($r('sys.symbol.sun_max_fill'), '沉浸光感界面', '官方级磨砂玻璃质感', 0, 100, anim)
+            }
+              .layoutWeight(1)
+            Column() {
+              this.featureRow($r('sys.symbol.paperplane'), '看帖更快', '预取与图片加速', 1, 140, anim)
+            }
+              .layoutWeight(1)
+          }
+            .width('100%')
+            .alignItems(VerticalAlign.Top)
 
-        // 段二 · 收藏与云同步（方案甲：全部同构成标准特点卡——分类行演示缩进右侧示意）
-        this.featureRow($r('sys.symbol.folder_fill'), '收藏分类', '像文件夹一样整理收藏', 4, 420, anim)
+          Row({ space: Spacing.md }) {
+            Column() {
+              this.featureRow($r('sys.symbol.grid'), '全形态适配', '手机、平板、折叠屏', 2, 180, anim)
+            }
+              .layoutWeight(1)
+            Column() {
+              this.featureRow($r('sys.symbol.folder_fill'), '收藏分类', '像文件夹一样整理收藏', 4, 420, anim)
+            }
+              .layoutWeight(1)
+          }
+            .width('100%')
+            .alignItems(VerticalAlign.Top)
 
-        // 云同步介绍（纯介绍，不做选择）：与上面三张特点卡完全同构；指路压成副题下一行三级灰
-        this.featureRow($r('sys.symbol.arrow_clockwise'), '云同步', '多设备备份与同步', 3, 500, anim,
-          '设置 → 数据同步中开启')
+          Row({ space: Spacing.md }) {
+            Column() {
+              this.featureRow($r('sys.symbol.arrow_clockwise'), '云同步', '多设备备份与同步', 3, 500, anim,
+                '设置 → 数据同步中开启')
+            }
+              .layoutWeight(1)
+          }
+            .width('100%')
+        }
+          .width('100%')
+      } else {
+        Column({ space: Spacing.md }) {
+          // 段一 · 软件特点
+          this.featureRow($r('sys.symbol.sun_max_fill'), '沉浸光感界面', '官方级磨砂玻璃质感', 0, 100, anim)
+          this.featureRow($r('sys.symbol.paperplane'), '看帖更快', '预取与图片加速', 1, 140, anim)
+          this.featureRow($r('sys.symbol.grid'), '全形态适配', '手机、平板、折叠屏', 2, 180, anim)
+
+          // 段二 · 收藏与云同步（方案甲：全部同构成标准特点卡——分类行演示缩进右侧示意）
+          this.featureRow($r('sys.symbol.folder_fill'), '收藏分类', '像文件夹一样整理收藏', 4, 420, anim)
+
+          // 云同步介绍（纯介绍，不做选择）：与上面三张特点卡完全同构；指路压成副题下一行三级灰
+          this.featureRow($r('sys.symbol.arrow_clockwise'), '云同步', '多设备备份与同步', 3, 500, anim,
+            '设置 → 数据同步中开启')
+        }
+          .width('100%')
       }
-        .width('100%')
     }
   }
 
@@ -1114,148 +1288,184 @@ struct Onboarding {
       cardWidth: this.cardW(),
       fx: this.appearFx(110, anim)
     }) {
-      // 深色模式（三档；选中即写入既有键，整页换肤演示）
-      Column({ space: Spacing.xs }) {
-        Row({ space: Spacing.sm }) {
-          SymbolGlyph($r('sys.symbol.moon_fill'))
-            .fontColor([Theme.brand()])
-            .fontSize(fs(16, this.fontScale))
-          Text('深色模式')
-            .fontSize(fs(15, this.fontScale))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Theme.textPrimary(this.isDark))
-        }
-          .width('100%')
-          .padding({ top: Spacing.xs, bottom: 6 })
-
-        this.optionRow('跟随系统', (): boolean => {
-          return this.selDark === 0;
-        }, (): void => {
-          this.applyDarkChoice(0);
-        }, 180, anim)
-        this.optionRow('浅色', (): boolean => {
-          return this.selDark === 1;
-        }, (): void => {
-          this.applyDarkChoice(1);
-        }, 235, anim)
-        this.optionRow('深色', (): boolean => {
-          return this.selDark === 2;
-        }, (): void => {
-          this.applyDarkChoice(2);
-        }, 290, anim)
-      }
-        .width('100%')
-        .padding(Spacing.md)
-        .backgroundColor(Theme.bgElevated(this.isDark))
-        .borderRadius(Radius.md)
-        .transition(this.appearFx(120, anim))
-
-      // 沉浸阅读（布尔开关映射；有无 chrome 迷你对比示意）
-      Column({ space: Spacing.xs }) {
-        Row({ space: Spacing.sm }) {
-          SymbolGlyph($r('sys.symbol.book_pages'))
-            .fontColor([Theme.brand()])
-            .fontSize(fs(16, this.fontScale))
-          Text('沉浸阅读')
-            .fontSize(fs(15, this.fontScale))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Theme.textPrimary(this.isDark))
-        }
-          .width('100%')
-          .padding({ top: Spacing.xs, bottom: 6 })
-
-        Text('看帖时自动隐藏顶栏与底栏，专注内容')
-          .fontSize(fs(12, this.fontScale))
-          .fontColor(Theme.textTertiary(this.isDark))
-          .width('100%')
-          .textAlign(TextAlign.Start)
-
-        // 迷你对比示意：左=开启后（纯内容）右=关闭（有顶栏/底栏）
-        Row({ space: Spacing.md }) {
-          Column({ space: 6 }) {
-            Row() {
-              this.childContentBars(false)
-            }
-              .height(46)
-              .width('100%')
-              .borderRadius(10)
-              .backgroundColor(Theme.bg(this.isDark))
-              .padding({ left: 10, right: 10 })
-            Text('开启后')
-              .fontSize(fs(11, this.fontScale))
-              .fontColor(Theme.textTertiary(this.isDark))
+      if (this.isWideThreeCol()) {
+        // 横屏三栏（≥840）：三张设置卡并排，单卡约 315vp，整块一屏放下免滚
+        Row({ space: Spacing.lg }) {
+          Column() {
+            this.darkModeCard(anim)
           }
             .layoutWeight(1)
 
-          Column({ space: 6 }) {
-            Row() {
-              this.childContentBars(true)
-            }
-              .height(46)
-              .width('100%')
-              .borderRadius(10)
-              .backgroundColor(Theme.bg(this.isDark))
-              .padding({ left: 10, right: 10 })
-            Text('关闭时')
-              .fontSize(fs(11, this.fontScale))
-              .fontColor(Theme.textTertiary(this.isDark))
+          Column() {
+            this.immersiveCard(anim)
+          }
+            .layoutWeight(1)
+
+          Column() {
+            this.forumSortCard(anim)
           }
             .layoutWeight(1)
         }
           .width('100%')
-          .margin({ top: 4 })
-          .transition(this.appearFx(180, anim))
-
-        this.optionRow('开启', (): boolean => {
-          return this.selImmersive;
-        }, (): void => {
-          this.applyImmersiveChoice(true);
-        }, 235, anim)
-        this.optionRow('关闭', (): boolean => {
-          return !this.selImmersive;
-        }, (): void => {
-          this.applyImmersiveChoice(false);
-        }, 290, anim)
+          .alignItems(VerticalAlign.Top)
+      } else {
+        this.darkModeCard(anim)
+        this.immersiveCard(anim)
+        this.forumSortCard(anim)
       }
-        .width('100%')
-        .padding(Spacing.md)
-        .backgroundColor(Theme.bgElevated(this.isDark))
-        .borderRadius(Radius.md)
-        .margin({ top: Spacing.md })
-        .transition(this.appearFx(170, anim))
-
-      // 吧主页默认进入
-      Column({ space: Spacing.xs }) {
-        Row({ space: Spacing.sm }) {
-          SymbolGlyph($r('sys.symbol.line_3_horizontal'))
-            .fontColor([Theme.brand()])
-            .fontSize(fs(16, this.fontScale))
-          Text('吧主页默认进入')
-            .fontSize(fs(15, this.fontScale))
-            .fontWeight(FontWeight.Medium)
-            .fontColor(Theme.textPrimary(this.isDark))
-        }
-          .width('100%')
-          .padding({ top: Spacing.xs, bottom: 6 })
-
-        this.optionRow('热门', (): boolean => {
-          return this.selForumSort === 0;
-        }, (): void => {
-          this.applyForumSortChoice(0);
-        }, 235, anim)
-        this.optionRow('最新', (): boolean => {
-          return this.selForumSort === 1;
-        }, (): void => {
-          this.applyForumSortChoice(1);
-        }, 290, anim)
-      }
-        .width('100%')
-        .padding(Spacing.md)
-        .backgroundColor(Theme.bgElevated(this.isDark))
-        .borderRadius(Radius.md)
-        .margin({ top: Spacing.md })
-        .transition(this.appearFx(220, anim))
     }
+  }
+
+  /** 深色模式卡（三档；选中即写入既有键，整页换肤演示） */
+  @Builder
+  darkModeCard(anim: boolean) {
+    Column({ space: Spacing.xs }) {
+      Row({ space: Spacing.sm }) {
+        SymbolGlyph($r('sys.symbol.moon_fill'))
+          .fontColor([Theme.brand()])
+          .fontSize(fs(16, this.fontScale))
+        Text('深色模式')
+          .fontSize(fs(15, this.fontScale))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Theme.textPrimary(this.isDark))
+      }
+        .width('100%')
+        .padding({ top: Spacing.xs, bottom: 6 })
+
+      this.optionRow('跟随系统', (): boolean => {
+        return this.selDark === 0;
+      }, (): void => {
+        this.applyDarkChoice(0);
+      }, 180, anim)
+      this.optionRow('浅色', (): boolean => {
+        return this.selDark === 1;
+      }, (): void => {
+        this.applyDarkChoice(1);
+      }, 235, anim)
+      this.optionRow('深色', (): boolean => {
+        return this.selDark === 2;
+      }, (): void => {
+        this.applyDarkChoice(2);
+      }, 290, anim)
+    }
+      .width('100%')
+      .padding(Spacing.md)
+      .backgroundColor(Theme.bgElevated(this.isDark))
+      .borderRadius(Radius.md)
+      .margin({ top: Spacing.md })
+      .transition(this.appearFx(120, anim))
+  }
+
+  /** 沉浸阅读卡（布尔开关映射；有无 chrome 迷你对比示意） */
+  @Builder
+  immersiveCard(anim: boolean) {
+    Column({ space: Spacing.xs }) {
+      Row({ space: Spacing.sm }) {
+        SymbolGlyph($r('sys.symbol.book_pages'))
+          .fontColor([Theme.brand()])
+          .fontSize(fs(16, this.fontScale))
+        Text('沉浸阅读')
+          .fontSize(fs(15, this.fontScale))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Theme.textPrimary(this.isDark))
+      }
+        .width('100%')
+        .padding({ top: Spacing.xs, bottom: 6 })
+
+      Text('看帖时自动隐藏顶栏与底栏，专注内容')
+        .fontSize(fs(12, this.fontScale))
+        .fontColor(Theme.textTertiary(this.isDark))
+        .width('100%')
+        .textAlign(TextAlign.Start)
+
+      // 迷你对比示意：左=开启后（纯内容）右=关闭（有顶栏/底栏）
+      Row({ space: Spacing.md }) {
+        Column({ space: 6 }) {
+          Row() {
+            this.childContentBars(false)
+          }
+            .height(46)
+            .width('100%')
+            .borderRadius(10)
+            .backgroundColor(Theme.bg(this.isDark))
+            .padding({ left: 10, right: 10 })
+          Text('开启后')
+            .fontSize(fs(11, this.fontScale))
+            .fontColor(Theme.textTertiary(this.isDark))
+        }
+          .layoutWeight(1)
+
+        Column({ space: 6 }) {
+          Row() {
+            this.childContentBars(true)
+          }
+            .height(46)
+            .width('100%')
+            .borderRadius(10)
+            .backgroundColor(Theme.bg(this.isDark))
+            .padding({ left: 10, right: 10 })
+          Text('关闭时')
+            .fontSize(fs(11, this.fontScale))
+            .fontColor(Theme.textTertiary(this.isDark))
+        }
+          .layoutWeight(1)
+      }
+        .width('100%')
+        .margin({ top: 4 })
+        .transition(this.appearFx(180, anim))
+
+      this.optionRow('开启', (): boolean => {
+        return this.selImmersive;
+      }, (): void => {
+        this.applyImmersiveChoice(true);
+      }, 235, anim)
+      this.optionRow('关闭', (): boolean => {
+        return !this.selImmersive;
+      }, (): void => {
+        this.applyImmersiveChoice(false);
+      }, 290, anim)
+    }
+      .width('100%')
+      .padding(Spacing.md)
+      .backgroundColor(Theme.bgElevated(this.isDark))
+      .borderRadius(Radius.md)
+      .margin({ top: Spacing.md })
+      .transition(this.appearFx(170, anim))
+  }
+
+  /** 吧主页默认进入卡 */
+  @Builder
+  forumSortCard(anim: boolean) {
+    Column({ space: Spacing.xs }) {
+      Row({ space: Spacing.sm }) {
+        SymbolGlyph($r('sys.symbol.line_3_horizontal'))
+          .fontColor([Theme.brand()])
+          .fontSize(fs(16, this.fontScale))
+        Text('吧主页默认进入')
+          .fontSize(fs(15, this.fontScale))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Theme.textPrimary(this.isDark))
+      }
+        .width('100%')
+        .padding({ top: Spacing.xs, bottom: 6 })
+
+      this.optionRow('热门', (): boolean => {
+        return this.selForumSort === 0;
+      }, (): void => {
+        this.applyForumSortChoice(0);
+      }, 235, anim)
+      this.optionRow('最新', (): boolean => {
+        return this.selForumSort === 1;
+      }, (): void => {
+        this.applyForumSortChoice(1);
+      }, 290, anim)
+    }
+      .width('100%')
+      .padding(Spacing.md)
+      .backgroundColor(Theme.bgElevated(this.isDark))
+      .borderRadius(Radius.md)
+      .margin({ top: Spacing.md })
+      .transition(this.appearFx(220, anim))
   }
 
   /** 迷你示意条（沉浸阅读对比）：showChrome = 右盒（带顶栏 / 底栏细条） */
@@ -1314,178 +1524,204 @@ struct Onboarding {
       cardWidth: this.cardW(),
       fx: this.appearFx(110, anim)
     }) {
-      Column({ space: Spacing.md }) {
-        // 仅推荐关注的吧：三层分组（标题行 / 说明 + 示意 / 控件组），层距 12、组内 4
-        Column({ space: 12 }) {
-          Row({ space: Spacing.sm }) {
-            SymbolGlyph($r('sys.symbol.hand'))
-              .fontColor([Theme.brand()])
-              .fontSize(fs(16, this.fontScale))
-            Text('仅推荐关注的吧')
-              .fontSize(fs(15, this.fontScale))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Theme.textPrimary(this.isDark))
+      if (this.isWideThreeCol()) {
+        // 横屏 ≥840：两张卡左右并排，单卡约 490vp，整块一屏放下
+        Row({ space: Spacing.lg }) {
+          Column() {
+            this.onlyFollowCard(anim)
           }
-            .width('100%')
+            .layoutWeight(1)
 
-          Text('首页推荐流只显示你关注的吧（需登录）')
-            .fontSize(fs(12, this.fontScale))
+          Column() {
+            this.fontSizeCard(anim)
+          }
+            .layoutWeight(1)
+        }
+          .width('100%')
+          .alignItems(VerticalAlign.Top)
+      } else {
+        Column({ space: Spacing.md }) {
+          this.onlyFollowCard(anim)
+          this.fontSizeCard(anim)
+        }
+          .width('100%')
+      }
+    }
+  }
+
+  /** 仅推荐关注的吧卡（三层分组：标题行 / 说明 + 示意 / 控件组，层距 12、组内 4） */
+  @Builder
+  onlyFollowCard(anim: boolean) {
+    Column({ space: 12 }) {
+      Row({ space: Spacing.sm }) {
+        SymbolGlyph($r('sys.symbol.hand'))
+          .fontColor([Theme.brand()])
+          .fontSize(fs(16, this.fontScale))
+        Text('仅推荐关注的吧')
+          .fontSize(fs(15, this.fontScale))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Theme.textPrimary(this.isDark))
+      }
+        .width('100%')
+
+      Text('首页推荐流只显示你关注的吧（需登录）')
+        .fontSize(fs(12, this.fontScale))
+        .fontColor(Theme.textTertiary(this.isDark))
+        .width('100%')
+        .textAlign(TextAlign.Start)
+
+      // 迷你示意：两个「小屏幕」容器（左=全站推荐多色点，右=只看关注仅一颗点亮）
+      Row({ space: Spacing.md }) {
+        Column({ space: 8 }) {
+          Row({ space: 6 }) {
+            Row().width(10).height(10).borderRadius(5).backgroundColor(Theme.brand())
+            Row().width(10).height(10).borderRadius(5).backgroundColor(Theme.textTertiary(this.isDark))
+            Row().width(10).height(10).borderRadius(5).backgroundColor(Theme.divider(this.isDark))
+          }
+          Text('全站推荐')
+            .fontSize(fs(11, this.fontScale))
             .fontColor(Theme.textTertiary(this.isDark))
-            .width('100%')
-            .textAlign(TextAlign.Start)
-
-          // 迷你示意：两个「小屏幕」容器（左=全站推荐多色点，右=只看关注仅一颗点亮）
-          Row({ space: Spacing.md }) {
-            Column({ space: 8 }) {
-              Row({ space: 6 }) {
-                Row().width(10).height(10).borderRadius(5).backgroundColor(Theme.brand())
-                Row().width(10).height(10).borderRadius(5).backgroundColor(Theme.textTertiary(this.isDark))
-                Row().width(10).height(10).borderRadius(5).backgroundColor(Theme.divider(this.isDark))
-              }
-              Text('全站推荐')
-                .fontSize(fs(11, this.fontScale))
-                .fontColor(Theme.textTertiary(this.isDark))
-            }
-              .layoutWeight(1)
-              .height(56)
-              .borderRadius(10)
-              .backgroundColor(Theme.bg(this.isDark))
-              .justifyContent(FlexAlign.Center)
-              .alignItems(HorizontalAlign.Center)
-
-            Column({ space: 8 }) {
-              Row({ space: 6 }) {
-                Row().width(10).height(10).borderRadius(5).backgroundColor(Theme.brand())
-                Row().width(10).height(10).borderRadius(5).backgroundColor(Theme.divider(this.isDark))
-                Row().width(10).height(10).borderRadius(5).backgroundColor(Theme.divider(this.isDark))
-              }
-              Text('只看关注')
-                .fontSize(fs(11, this.fontScale))
-                .fontColor(Theme.textTertiary(this.isDark))
-            }
-              .layoutWeight(1)
-              .height(56)
-              .borderRadius(10)
-              .backgroundColor(Theme.bg(this.isDark))
-              .justifyContent(FlexAlign.Center)
-              .alignItems(HorizontalAlign.Center)
-          }
-            .width('100%')
-            .transition(this.appearFx(180, anim))
-
-          Column({ space: 4 }) {
-            this.optionRow('开启', (): boolean => {
-              return this.selOnlyFollow;
-            }, (): void => {
-              this.applyOnlyFollowChoice(true);
-            }, 235, anim)
-            this.optionRow('关闭', (): boolean => {
-              return !this.selOnlyFollow;
-            }, (): void => {
-              this.applyOnlyFollowChoice(false);
-            }, 290, anim)
-          }
-            .width('100%')
         }
-          .width('100%')
-          .padding(14)
-          .backgroundColor(Theme.bgElevated(this.isDark))
-          .borderRadius(16)
-          .border({ width: 0.5, color: Theme.divider(this.isDark) })
-          .transition(this.appearFx(120, anim))
+          .layoutWeight(1)
+          .height(56)
+          .borderRadius(10)
+          .backgroundColor(Theme.bg(this.isDark))
+          .justifyContent(FlexAlign.Center)
+          .alignItems(HorizontalAlign.Center)
 
-        // 字体大小：胶囊轨道 6 档 + 档位标签胶囊 + 真预览区（改档整页与预览即时缩放）
-        Column({ space: 12 }) {
-          Row({ space: Spacing.sm }) {
-            SymbolGlyph($r('sys.symbol.textformat'))
-              .fontColor([Theme.brand()])
-              .fontSize(fs(16, this.fontScale))
-            Text('字体大小')
-              .fontSize(fs(15, this.fontScale))
-              .fontWeight(FontWeight.Medium)
-              .fontColor(Theme.textPrimary(this.isDark))
-            Blank()
-            // 档位标签胶囊（品牌 10% 底 + 品牌字，与轨道呼应）
-            Text(FontSizeManager.labelOf(this.fontLevel))
-              .fontSize(fs(12, this.fontScale))
-              .fontColor(Theme.brand())
-              .padding({ left: 10, right: 10, top: 3, bottom: 3 })
-              .backgroundColor(this.isDark ? '#333173FF' : '#1A3173FF')
-              .borderRadius(999)
+        Column({ space: 8 }) {
+          Row({ space: 6 }) {
+            Row().width(10).height(10).borderRadius(5).backgroundColor(Theme.brand())
+            Row().width(10).height(10).borderRadius(5).backgroundColor(Theme.divider(this.isDark))
+            Row().width(10).height(10).borderRadius(5).backgroundColor(Theme.divider(this.isDark))
           }
-            .width('100%')
-
-          Column({ space: 8 }) {
-            // 胶囊轨道：底线 + 6 刻度（选中点品牌色放大，弹性(0.34,1) 220 档——形变类）
-            Stack() {
-              Row()
-                .width('100%')
-                .height(2)
-                .borderRadius(1)
-                .backgroundColor(Theme.divider(this.isDark))
-              Row() {
-                ForEach([0, 1, 2, 3, 4, 5], (lv: number) => {
-                  Column() {
-                    Row()
-                      .width(this.fontLevel === lv ? 16 : 8)
-                      .height(this.fontLevel === lv ? 16 : 8)
-                      .borderRadius(this.fontLevel === lv ? 8 : 4)
-                      .backgroundColor(this.fontLevel === lv ? Theme.brand() : Theme.textTertiary(this.isDark))
-                      .animation({ duration: 220, curve: curves.springMotion(0.34, 1) })
-                  }
-                    .layoutWeight(1)
-                    .height(32)
-                    .justifyContent(FlexAlign.Center)
-                    .onClick(() => {
-                      this.applyFontLevel(lv);
-                    })
-                }, (lv: number) => `onb_font_${lv}`)
-              }
-                .width('100%')
-            }
-              .width('100%')
-              .height(32)
-
-            Row() {
-              Text('极小')
-                .fontSize(fs(11, this.fontScale))
-                .fontColor(Theme.textTertiary(this.isDark))
-              Blank()
-              Text('极大')
-                .fontSize(fs(11, this.fontScale))
-                .fontColor(Theme.textTertiary(this.isDark))
-            }
-              .width('100%')
-          }
-            .width('100%')
-
-          // 真预览区：两行示例文字按当前字号渲染，改档时明显变大变小
-          Column({ space: 6 }) {
-            Text('帖子正文预览')
-              .fontSize(fs(14, this.fontScale))
-              .fontColor(Theme.textPrimary(this.isDark))
-              .width('100%')
-              .textAlign(TextAlign.Start)
-            Text('吧名 · 楼主 · 3 分钟前')
-              .fontSize(fs(12, this.fontScale))
-              .fontColor(Theme.textTertiary(this.isDark))
-              .width('100%')
-              .textAlign(TextAlign.Start)
-          }
-            .width('100%')
-            .padding(12)
-            .borderRadius(10)
-            .backgroundColor(Theme.bg(this.isDark))
+          Text('只看关注')
+            .fontSize(fs(11, this.fontScale))
+            .fontColor(Theme.textTertiary(this.isDark))
         }
-          .width('100%')
-          .padding(14)
-          .backgroundColor(Theme.bgElevated(this.isDark))
-          .borderRadius(16)
-          .border({ width: 0.5, color: Theme.divider(this.isDark) })
-          .transition(this.appearFx(170, anim))
+          .layoutWeight(1)
+          .height(56)
+          .borderRadius(10)
+          .backgroundColor(Theme.bg(this.isDark))
+          .justifyContent(FlexAlign.Center)
+          .alignItems(HorizontalAlign.Center)
+      }
+        .width('100%')
+        .transition(this.appearFx(180, anim))
+
+      Column({ space: 4 }) {
+        this.optionRow('开启', (): boolean => {
+          return this.selOnlyFollow;
+        }, (): void => {
+          this.applyOnlyFollowChoice(true);
+        }, 235, anim)
+        this.optionRow('关闭', (): boolean => {
+          return !this.selOnlyFollow;
+        }, (): void => {
+          this.applyOnlyFollowChoice(false);
+        }, 290, anim)
       }
         .width('100%')
     }
+      .width('100%')
+      .padding(14)
+      .backgroundColor(Theme.bgElevated(this.isDark))
+      .borderRadius(16)
+      .border({ width: 0.5, color: Theme.divider(this.isDark) })
+      .transition(this.appearFx(120, anim))
+  }
+
+  /** 字体大小卡：胶囊轨道 6 档 + 档位标签胶囊 + 真预览区（改档整页与预览即时缩放） */
+  @Builder
+  fontSizeCard(anim: boolean) {
+    Column({ space: 12 }) {
+      Row({ space: Spacing.sm }) {
+        SymbolGlyph($r('sys.symbol.textformat'))
+          .fontColor([Theme.brand()])
+          .fontSize(fs(16, this.fontScale))
+        Text('字体大小')
+          .fontSize(fs(15, this.fontScale))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Theme.textPrimary(this.isDark))
+        Blank()
+        // 档位标签胶囊（品牌 10% 底 + 品牌字，与轨道呼应）
+        Text(FontSizeManager.labelOf(this.fontLevel))
+          .fontSize(fs(12, this.fontScale))
+          .fontColor(Theme.brand())
+          .padding({ left: 10, right: 10, top: 3, bottom: 3 })
+          .backgroundColor(this.isDark ? '#333173FF' : '#1A3173FF')
+          .borderRadius(999)
+      }
+        .width('100%')
+
+      Column({ space: 8 }) {
+        // 胶囊轨道：底线 + 6 刻度（选中点品牌色放大，弹性(0.34,1) 220 档——形变类）
+        Stack() {
+          Row()
+            .width('100%')
+            .height(2)
+            .borderRadius(1)
+            .backgroundColor(Theme.divider(this.isDark))
+          Row() {
+            ForEach([0, 1, 2, 3, 4, 5], (lv: number) => {
+              Column() {
+                Row()
+                  .width(this.fontLevel === lv ? 16 : 8)
+                  .height(this.fontLevel === lv ? 16 : 8)
+                  .borderRadius(this.fontLevel === lv ? 8 : 4)
+                  .backgroundColor(this.fontLevel === lv ? Theme.brand() : Theme.textTertiary(this.isDark))
+                  .animation({ duration: 220, curve: curves.springMotion(0.34, 1) })
+              }
+                .layoutWeight(1)
+                .height(32)
+                .justifyContent(FlexAlign.Center)
+                .onClick(() => {
+                  this.applyFontLevel(lv);
+                })
+            }, (lv: number) => `onb_font_${lv}`)
+          }
+            .width('100%')
+        }
+          .width('100%')
+          .height(32)
+
+        Row() {
+          Text('极小')
+            .fontSize(fs(11, this.fontScale))
+            .fontColor(Theme.textTertiary(this.isDark))
+          Blank()
+          Text('极大')
+            .fontSize(fs(11, this.fontScale))
+            .fontColor(Theme.textTertiary(this.isDark))
+        }
+          .width('100%')
+      }
+        .width('100%')
+
+      // 真预览区：两行示例文字按当前字号渲染，改档时明显变大变小
+      Column({ space: 6 }) {
+        Text('帖子正文预览')
+          .fontSize(fs(14, this.fontScale))
+          .fontColor(Theme.textPrimary(this.isDark))
+          .width('100%')
+          .textAlign(TextAlign.Start)
+        Text('吧名 · 楼主 · 3 分钟前')
+          .fontSize(fs(12, this.fontScale))
+          .fontColor(Theme.textTertiary(this.isDark))
+          .width('100%')
+          .textAlign(TextAlign.Start)
+      }
+        .width('100%')
+        .padding(12)
+        .borderRadius(10)
+        .backgroundColor(Theme.bg(this.isDark))
+    }
+      .width('100%')
+      .padding(14)
+      .backgroundColor(Theme.bgElevated(this.isDark))
+      .borderRadius(16)
+      .border({ width: 0.5, color: Theme.divider(this.isDark) })
+      .transition(this.appearFx(170, anim))
   }
 
   // ===== 底部操作行（C3 空壳 Tabs tabBar 槽位，官方沉浸光感）=====
@@ -1658,6 +1894,8 @@ struct PrivacyFullDialog {
   controller?: CustomDialogController;
   @Link isDark: boolean;
   @Link fontScale: number;
+  /** 正文滚动区最大高度（vp）：宿主构造期按横竖屏算好传入（默认 420 原口径） */
+  @Prop maxScrollH: number = 420;
   onOpenOnline: () => void = (): void => {
   };
 
@@ -1741,7 +1979,7 @@ struct PrivacyFullDialog {
           .width('100%')
       }
         .width('100%')
-        .constraintSize({ maxHeight: 420 })
+        .constraintSize({ maxHeight: this.maxScrollH })
         .scrollBar(BarState.Off)
         .margin({ top: 12 })
 
