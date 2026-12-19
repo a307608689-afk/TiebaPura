@@ -19,7 +19,8 @@
 import { Theme, Spacing, Radius, isDarkMode, ImmBlur, ImmMaterial, MaterialManager, fs, tabletTopFadeStop } from '../common/Theme';
 import { DiagBeacon } from '../common/diag/DiagBeacon';
 import { DiagLevel } from '../common/diag/DiagTypes';
-import { common } from '@kit.AbilityKit';
+import { common, Want, bundleManager } from '@kit.AbilityKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { picker, fileIo } from '@kit.CoreFileKit';
 
 /**
@@ -28,6 +29,8 @@ import { picker, fileIo } from '@kit.CoreFileKit';
  * 2026-12-06：新增「新手指引」行——pushUrl 重放首次启动引导页（pages/Onboarding），
  * 走完/跳过由引导页 router.back() 返回本页；重放不重置隐私同意状态。
  * 2026-12-18：新增「开源致谢」行——pushUrl 打开 pages/OssLicenses（开源引用与致谢页）。
+ * 2026-12-19：新增「问题反馈」行——浏览器打开 GitHub Issues 新建页（预填设备与版本模板），
+ * 并用 Toast 提示报障三要素（版本/复现步骤/诊断日志），补回 12-18 之前缺失的反馈入口。
  */
 @Entry
 @Component
@@ -155,6 +158,61 @@ struct SettingsMorePage {
     });
   }
 
+  /**
+   * 打开问题反馈：跳 GitHub Issues 新建页，URL 预填设备/版本模板（用户不用手打环境信息），
+   * 标题约束为「[Bug] 」开头提示用户补一句现象；正文预置复现步骤/期望/实际占位。
+   * 打开前 Toast 提示报障三要素（版本 / 复现步骤 / 诊断日志），引导先开诊断日志复现再导出。
+   * 不能直传系统信息给服务端——只把用户可公开的系统版本拼进 URL（不含账号/设备序列号）。
+   */
+  private openFeedback(): void {
+    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    if (!ctx) {
+      this.getUIContext().getPromptAction().showToast({ message: '打开失败，请稍后重试' });
+      return;
+    }
+    let ver: string = '';
+    try {
+      const info = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      ver = `${info.versionName}（${info.versionCode}）`;
+    } catch (e) {
+      ver = '未知';
+    }
+    const model: string = `${deviceInfo.marketName ?? deviceInfo.productModel ?? ''}`.trim() || '未知';
+    const api: string = `${deviceInfo.sdkApiVersion ?? ''}`;
+    const where: string = 'HarmonyOS';
+    const title: string = '【请简述问题】';
+    const body: string = [
+      '### 问题描述',
+      '（发生了什么？哪一步出的问题？）',
+      '',
+      '### 复现步骤',
+      '1. ',
+      '2. ',
+      '3. ',
+      '',
+      '### 期望结果 / 实际结果',
+      '期望：',
+      '实际：',
+      '',
+      '### 环境信息（自动填充，无需修改）',
+      `- 版本：v${ver}`,
+      `- 设备：${model}（${where}，API ${api}）`,
+      '',
+      '### 诊断日志',
+      '建议先在「设置 → 更多 → 诊断日志」开启采集，复现问题后导出 JSONL，拖入本 Issue 附件。'
+    ].join('\n');
+    const url: string = 'https://github.com/a307608689-afk/TiebaPura/issues/new'
+      + '?title=' + encodeURIComponent(title)
+      + '&body=' + encodeURIComponent(body);
+    const want: Want = { uri: url, action: 'ohos.want.action.viewData', type: 'text/plain' };
+    this.getUIContext().getPromptAction().showToast({
+      message: '报障请附：①应用版本 ②复现步骤 ③诊断日志（设置→更多→诊断日志导出）'
+    });
+    ctx.startAbility(want).catch((): void => {
+      this.getUIContext().getPromptAction().showToast({ message: '浏览器打开失败，请手动访问 GitHub Issues' });
+    });
+  }
+
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
       // 内容层：全屏沉浸滚动（参数同 UsageHabitsPage / Settings 范式）
@@ -239,6 +297,40 @@ struct SettingsMorePage {
               this.getUIContext().getRouter().pushUrl({ url: 'pages/OssLicenses' }).catch(() => {
                 this.getUIContext().getPromptAction().showToast({ message: '开源致谢页打开失败，请稍后重试' });
               });
+            })
+
+          // 「问题反馈」：GitHub Issues 新建页（预填设备/版本模板，2026-12-19）
+          Row({ space: Spacing.md }) {
+            SymbolGlyph($r('sys.symbol.paperplane'))
+              .fontColor([Theme.brand()])
+              .fontSize(fs(22, this.fontScale))
+
+            Column({ space: 2 }) {
+              Text('问题反馈')
+                .fontSize(fs(16, this.fontScale))
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Theme.textPrimary(this.isDark))
+              Text('遇到问题或有建议，到 GitHub Issues 提交（自动填入版本与设备信息，可附诊断日志）')
+                .fontSize(fs(13, this.fontScale))
+                .fontColor(Theme.textSecondary(this.isDark))
+                .maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+              .margin({ left: Spacing.xs })
+
+            SymbolGlyph($r('sys.symbol.chevron_right'))
+              .fontColor([$r('sys.color.icon_secondary')])
+              .fontSize(fs(18, this.fontScale))
+          }
+            .width('100%')
+            .padding({ left: Spacing.lg, right: Spacing.lg, top: Spacing.md, bottom: Spacing.md })
+            .backgroundColor(Theme.bgCard(this.isDark))
+            .borderRadius(Radius.lg)
+            .accessibilityText('问题反馈，到 GitHub Issues 提交问题')
+            .onClick(() => {
+              this.openFeedback();
             })
 
           // ===== 诊断（2026-12-11）=====
