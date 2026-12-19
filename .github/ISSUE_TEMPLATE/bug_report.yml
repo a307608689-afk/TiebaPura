@@ -1,0 +1,102 @@
+name: 问题反馈（Bug）
+description: 遇到卡顿、闪退、显示异常、功能失效等问题时使用
+title: "[Bug] "
+labels: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先搜索[已有 Issue](https://github.com/a307608689-afk/TiebaPura/issues)，避免重复。
+        报障三要素：**应用版本**、**复现步骤**、**诊断日志**（设置 → 更多 → 诊断日志：开启采集 → 复现问题 → 导出 JSONL，把文件拖入下方输入框）。
+        > 本仓库是 HarmonyOS 端；Android 端请到 [TiebaPura-Android](https://github.com/a307608689-afk/TiebaPura-Android/issues) 反馈。
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 端 / 平台
+      options:
+        - HarmonyOS 端（本仓库）
+        - Android 端（TiebaPura-Android）
+    validations:
+      required: true
+  - type: input
+    id: app_version
+    attributes:
+      label: 应用版本
+      description: 设置 → 更多 或 应用信息 中可见，如 v2.0.4（versionCode 2000004）
+      placeholder: v2.0.4（2000004）
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: 设备与系统
+      description: 机型 + 系统版本 + 屏幕形态（手机 / 平板 / 大折叠 / 阔直屏）
+      placeholder: 例如 Mate 60 Pro · HarmonyOS 7 / API 26 · 手机
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: 问题描述
+      description: 发生了什么？在哪个页面、哪个操作时出现的？
+      placeholder: 简述现象
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 从冷启动开始，一步步写清楚
+      placeholder: |
+        1. 打开 ……
+        2. 点击 ……
+        3. 滑动 ……
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: 出现频率
+      options:
+        - 必现（每次都能复现）
+        - 偶现（偶尔出现）
+        - 仅出现一次
+    validations:
+      required: true
+  - type: dropdown
+    id: diag_log
+    attributes:
+      label: 是否附了诊断日志
+      options:
+        - 已附（导出了 JSONL 并拖入下方区域）
+        - 未附（未开启或未能复现）
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 诊断日志 / 截图 / 录屏
+      description: 把导出的 JSONL 日志、截图或录屏拖到这里（支持直接粘贴图片）
+      placeholder: 将日志或截图拖入本区域
+      render: text
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 检查项
+      options:
+        - label: 已搜索过已有 Issue，确认不是重复反馈
+          required: true
+        - label: 已确认提交内容中不含账号 Cookie / 密码等敏感信息
+          required: true

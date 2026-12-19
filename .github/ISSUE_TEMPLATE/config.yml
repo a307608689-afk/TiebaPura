@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 隐私政策与权限说明
+    url: https://github.com/a307608689-afk/TiebaPura/blob/main/docs/05-release/PRIVACY.md
+    about: 了解应用收集哪些数据、申请哪些权限
+  - name: Android 端仓库（TiebaPura-Android）
+    url: https://github.com/a307608689-afk/TiebaPura-Android
+    about: Android 端的问题与建议请到该仓库反馈
